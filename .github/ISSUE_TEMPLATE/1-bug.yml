@@ -1,0 +1,101 @@
+name: Bug report
+description: Something behaves differently from the design or from what you expected
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data only. Issues here get pasted query results and sync logs, which can carry content that must not be public.
+        For security problems (data crossing repositories, access checks bypassed, content readable after revocation), do not open an issue. Follow SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The behavior you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Where the problem shows up, using the names in the README diagram.
+      multiple: true
+      options:
+        - Knowledge Ingestion
+        - Incremental Sync
+        - Knowledge Governance
+        - Knowledge API
+        - Authorization
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: sources
+    attributes:
+      label: Data sources involved
+      multiple: true
+      options:
+        - GitHub
+        - Jira
+        - Azure DevOps
+        - Confluence
+        - Slack
+        - LINE
+        - None
+    validations:
+      required: true
+  - type: dropdown
+    id: cross-repo
+    attributes:
+      label: Does it involve more than one repository?
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: access
+    attributes:
+      label: Is it related to access checks or revocation?
+      description: If someone can read data they should not, stop and follow SECURITY.md instead.
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps with synthetic data. If you cannot reproduce it, say how often it happens.
+      placeholder: "1. \n2. \n3. "
+    validations:
+      required: true
+  - type: dropdown
+    id: regression
+    attributes:
+      label: Did this work before?
+      options:
+        - It worked before and broke recently
+        - It has always behaved like this
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: Redact before pasting.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate
+          required: true
+        - label: I removed customer content, repository names, credentials and personal data from everything above
+          required: true

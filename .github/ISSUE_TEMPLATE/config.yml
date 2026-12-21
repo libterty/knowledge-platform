@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & ideas
+    url: https://github.com/libterty/knowledge-platform/discussions
+    about: Ask questions and discuss ideas before opening an issue.
+  - name: Report a security vulnerability
+    url: https://github.com/libterty/knowledge-platform/blob/main/SECURITY.md#reporting-a-vulnerability
+    about: Do not open a public issue for security problems. Report them privately as described here.
+  - name: README
+    url: https://github.com/libterty/knowledge-platform/blob/main/README.md
+    about: What the platform is, how it works and what is planned.
