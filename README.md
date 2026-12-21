@@ -1,6 +1,6 @@
 # Knowledge Platform
 
-[English](#english) · [繁體中文](#繁體中文) · [Roadmap · 計畫總覽](https://github.com/libterty/knowledge-platform/issues/1) · [Design docs · 設計文件](design-docs/README.md)
+[English](#english) · [繁體中文](#繁體中文) · [Roadmap](https://github.com/libterty/knowledge-platform/issues/1) · [Design docs](design-docs/README.md)
 
 Knowledge Platform is a proposed service for building a separate, versioned knowledge base for each repository. Its first client is [repo-context-review](https://github.com/libterty/repo-context-review).
 
