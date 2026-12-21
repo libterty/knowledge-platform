@@ -47,5 +47,5 @@ Replay against the baseline, compare old and new outputs in parallel and require
 
 Deploy a read-only architecture lookup with a distinct client identity. Call the [same API](03-query.md#retrieval) with purpose `onboarding`, an approved audience and a module name. Return the module's callers, decision dates and authorized runbooks. No clone, diff, PR or review package is required.
 
-Run both clients against the same snapshot with different readers. Disable review and repeat the onboarding query. Revoke a source and verify both clients drop it. Upgrade the platform with the older client still running, then roll back and repeat the permission checks.
+Run both clients against the same pinned `snapshot` with different readers, then publish a new generation and repeat the pinned query. Disable review and repeat the onboarding query. Revoke a source and verify both clients drop it. Upgrade the platform with the older client still running, then roll back and repeat the permission checks.
 

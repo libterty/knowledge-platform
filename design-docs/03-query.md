@@ -13,6 +13,7 @@ Proposed read-only operation `POST /v1/query`. Authentication supplies the princ
   "repo": "repo-17",
   "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "repo-17/g8",
   "purpose": "review",
   "audience": "self",
   "recipients": [{"type": "model", "provider": "example-model", "region": "example-region"}],
@@ -38,7 +39,7 @@ Proposed read-only operation `POST /v1/query`. Authentication supplies the princ
 }
 ```
 
-1. Resolve the exact revision and cutoff. Restrict candidates by current permissions and historical validity. If the revision is missing, return a coverage gap without substituting the default branch.
+1. Resolve the exact revision and cutoff. An optional `snapshot` pins a published generation so a second client or a [baseline](01-foundations.md#baseline) replay can repeat a query; it must match `revision`, and current permissions still apply. A fenced or purged snapshot returns a gap, never its content. Without `snapshot`, use the latest ready generation for the revision. Restrict candidates by current permissions and historical validity. If the revision is missing, return a coverage gap without substituting the default branch.
 2. Follow exact links and direct readers, then bounded graph neighbors and text matches. Rank by revision match, proximity, approval and freshness. Break ties by stable evidence ID. Keep conflicting evidence or mark the result incomplete.
 3. Deduplicate, enforce the combined excerpt budget and recheck authorization. Return only safe gap descriptions. An inaccessible object and a nonexistent one both return the same empty result, without revealing the names, counts or existence of hidden sources. Ignore stale caches when access cannot be verified.
 

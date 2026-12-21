@@ -30,7 +30,7 @@ Suspension can interrupt any active state. Give each repository a work queue and
 2. Backfill a staging generation. Replay later events per binding. Key operations by binding, object, revision and operation. Refetch the authoritative object if revisions cannot be ordered.
 3. Commit the revision, derived-work outbox and checkpoint together. Retrying a page after a crash must produce the same state. A checkpoint records ingestion progress only.
 4. Reconcile inventory, permissions and missing events on a schedule. Validate derived indexes against the same generation, then atomically publish its manifest. A query pins one manifest throughout.
-5. Prioritize revocations. Fence the old generation immediately and retain a minimal deletion marker. Only a verified new grant and a fresh read can restore access.
+5. Prioritize revocations. Fence the old generation immediately, counting from when the platform learns of the revocation through an event, reconciliation or a live check. If the notification is lost, exposure is bounded by the binding's maximum permission age. Retain a minimal deletion marker. Only a verified new grant and a fresh read can restore access.
 
 [Failed GitHub deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries) require active repair. Simulate a missed push, duplicate delivery and a worker crash. Compare the final manifest with a clean build. Mark unrecoverable intervals as gaps.
 
