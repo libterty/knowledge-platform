@@ -1,0 +1,17 @@
+# Only github-actions for now: the repo has no package manifests yet.
+# Add a language ecosystem (npm, pip, uv, gomod ...) when its manifest exists.
+# Once a month, minor and patch bumps grouped into one PR; a new release waits 7 days (cooldown).
+# The workflows pin actions by commit SHA; dependabot keeps the SHA pin when it bumps them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    labels: [dependencies]
