@@ -6,7 +6,7 @@
 
 [#17](https://github.com/libterty/knowledge-platform/issues/17) · P4
 
-Instrument the first GitHub pilot. Compare one small repo, a large monorepo and many small repos. For each binding record sync lag, gaps, last published SHA, permission age, queue depth, purge backlog and recovery time. Track p95 query latency, citation accuracy and costs for initial build, updates, rebuild and review separately. Use opaque IDs in logs.
+Instrument the first GitHub pilot. Compare one small repo, a large monorepo and many small repos. For each binding record sync lag, gaps, last published SHA, permission age against its maximum, queue depth, purge backlog and recovery time. Track p95 query latency, citation accuracy and costs for initial build, updates, rebuild and review separately. Use opaque IDs in logs.
 
 | Trigger | Owner and response | Recovery condition |
 |---|---|---|

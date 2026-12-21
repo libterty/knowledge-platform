@@ -11,7 +11,7 @@ Start with one deployable application, a worker process and a relational databas
 | Record | Identity and responsibility | Purpose |
 |---|---|---|
 | Repository | tenant + org + provider instance + stable repo ID | Name can change; a transfer needs fresh approval |
-| SourceBinding | repository + binding ID + configuration version | Approved scope, owner, purpose, region and retention |
+| SourceBinding | repository + binding ID + configuration version | Approved scope, owner, purpose, region, retention and maximum permission age |
 | Evidence | binding + object type + native ID + revision + fragment | Source locator, content digest, capture time, validity period, sensitivity and policy epoch |
 | Claim | scoped ID + version + supporting evidence IDs | Statement, status, reviewer, producing version and what it supersedes |
 | Relation | snapshot + typed endpoints + evidence ID | Direction, location, resolution method and confidence |
@@ -42,7 +42,7 @@ This excerpt illustrates identity and time. An issue with ID 42 at `tracker-west
 
 [#3](https://github.com/libterty/knowledge-platform/issues/3) · P0
 
-Bind the authenticated subject to a verified identity per provider, never by email match alone. Derive the allowed scope on the server. Apply the intersection of repository access, source object permissions, purpose, processing location and every intended recipient. A model endpoint counts as a recipient. Refuse protected data if any check is unknown or stale. Treat imported text as untrusted evidence and never execute instructions in it.
+Bind the authenticated subject to a verified identity per provider, never by email match alone. Derive the allowed scope on the server. Apply the intersection of repository access, source object permissions, purpose, processing location and every intended recipient. A model endpoint counts as a recipient. Refuse protected data if any check is unknown or stale. A permission is stale once it is older than the binding's maximum permission age; scheduled reconciliation alone is not enough, so a read past that age is denied or rechecked live against the source. Treat imported text as untrusted evidence and never execute instructions in it.
 
 | Principal | Allowed | Not allowed |
 |---|---|---|
@@ -51,9 +51,9 @@ Bind the authenticated subject to a verified identity per provider, never by ema
 | Reader | Query authorized evidence for a declared purpose | Cannot assert its own identity or widen the audience |
 | Publisher | Recheck audience against approved evidence | Cannot publish private query results as-is |
 
-Partition database rows, object keys, indexes, queues, exports and backups by stable scope. Include snapshot, policy epoch, purpose and audience in cache keys. Filter before retrieval and recheck before release. Mixed summaries inherit every input restriction. An epoch change blocks old reads, including in-flight responses. Then follow reverse lineage to purge derived records, snippets and managed exports. Restore in quarantine and replay the revocation ledger before serving.
+Partition database rows, object keys, indexes, queues, exports and backups by stable scope. Include snapshot, policy epoch, principal (or a digest of its effective permission set), purpose and audience in cache keys. Policy epochs are per scope, so two readers of the same repo can still differ on individual source objects. Filter before retrieval and recheck before release. Mixed summaries inherit every input restriction. An epoch change blocks old reads, including in-flight responses. Then follow reverse lineage to purge derived records, snippets and managed exports. Restore in quarantine and replay the revocation ledger before serving.
 
-Test two tenants, two repos with the same names, an expired grant and a warm cache. Compare denied and missing responses including counts, titles and citations. Record opaque IDs and outcomes only. See [OWASP authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html).
+Test two tenants, two repos with the same names, an expired grant, a permission older than the maximum age, and a warm cache shared by two readers of whom only one can see a restricted object. Compare denied and missing responses including counts, titles and citations. Record opaque IDs and outcomes only. See [OWASP authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html).
 
 ## Baseline
 
