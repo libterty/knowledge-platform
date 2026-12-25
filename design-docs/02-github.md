@@ -4,7 +4,7 @@
 
 ## Inventory
 
-[#5](https://github.com/libterty/knowledge-platform/issues/5) · P1
+[#5](https://github.com/libterty/knowledge-platform/issues/5) · Phase 2
 
 Page through the [GitHub App installation inventory](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation) in metadata-only mode. Upsert by stable ID. Show the authorized subset and estimates for history depth, excluded paths and bytes. The owner approves the customer boundary, region, retention, cost cap and source list. Leave forks, archives and newly discovered repos pending. A rename updates display fields. A transfer suspends the binding and requires fresh approval.
 
@@ -24,7 +24,7 @@ Suspension can interrupt any active state. Give each repository a work queue and
 
 ## Synchronization
 
-[#6](https://github.com/libterty/knowledge-platform/issues/6) · P1
+[#6](https://github.com/libterty/knowledge-platform/issues/6) · Phase 2
 
 1. Verify notifications and durably enqueue the minimum allowed event before acknowledging. Capture a watermark **before** paging through history. Without a reliable cursor, overlap time windows and deduplicate by object and revision.
 2. Backfill a staging generation. Replay later events per binding. Key operations by binding, object, revision and operation. Refetch the authoritative object if revisions cannot be ordered.
@@ -36,7 +36,7 @@ Suspension can interrupt any active state. Give each repository a work queue and
 
 ## Code graph
 
-[#7](https://github.com/libterty/knowledge-platform/issues/7) · P1
+[#7](https://github.com/libterty/knowledge-platform/issues/7) · Phase 2
 
 Pin a commit. Cache parsed files by scope, blob, language, parser version and build configuration. Each edge records the two symbols, relationship, path, lines, revision and resolution method. Classify links as resolved, inferred or unknown. Text matches are candidates. Start with Python syntax and textual references without executing project code.
 
@@ -44,9 +44,9 @@ For a diff, remove obsolete edges, parse changed paths and revisit reverse refer
 
 ## Decisions
 
-[#8](https://github.com/libterty/knowledge-platform/issues/8) · P1
+[#8](https://github.com/libterty/knowledge-platform/issues/8) · Phase 2
 
-Build module summaries from code, tests, decisions, issues, merges and reverts. Record separate claims for observed behavior, approved intent and unresolved hypotheses. Link a claim to the exact evidence versions and superseding decision. Use both validity time and recording time. Rebuild only dependent sections after a change.
+Build module summaries from code, tests, decisions, issues, merges and reverts. Record separate claims for observed behavior, approved intent and unresolved hypotheses. Link a claim to the exact evidence versions and superseding decision. Use both validity time and recording time. Rebuild only dependent sections after a change. A new claim starts as Proposed; [Feedback](06-rollout.md#feedback) describes how it becomes Verified and Approved.
 
 A decision authorizes a new field, but the migration is reverted. Keep the decision and show the old field as the observed behavior at the reverted revision. Without a linked explanation, leave the reason unknown.
 

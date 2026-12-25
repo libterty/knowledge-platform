@@ -4,7 +4,7 @@
 
 ## Retrieval
 
-[#9](https://github.com/libterty/knowledge-platform/issues/9) · P1
+[#9](https://github.com/libterty/knowledge-platform/issues/9) · Phase 2
 
 Proposed read-only operation `POST /v1/query`. Authentication supplies the principal and tenant. The service verifies the requested repo, client, purpose and audience against current policy. An authorized label such as `self` cannot be reused for a PR audience. The request also lists every model that will receive the result; a model is a recipient like any person. If a binding disallows that model (for example `external_model: false`), the response returns the locator without the excerpt and reports the gap. The example uses a synthetic revision.
 
@@ -45,7 +45,7 @@ Proposed read-only operation `POST /v1/query`. Authentication supplies the princ
 
 ## Review adapter
 
-[#10](https://github.com/libterty/knowledge-platform/issues/10) · P1
+[#10](https://github.com/libterty/knowledge-platform/issues/10) · Phase 2
 
 Keep the adapter in [repo-context-review](https://github.com/libterty/repo-context-review). A trusted user or administrator explicitly enables the endpoint. Without that setting there is no network request or additional installation. Send permitted identifiers only. Keep the diff, credentials, staged edits and working tree local. Declare the agent's configured model in `recipients`, because the agent forwards what it reads to that model.
 

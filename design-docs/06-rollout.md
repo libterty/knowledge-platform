@@ -4,7 +4,7 @@
 
 ## Operations
 
-[#17](https://github.com/libterty/knowledge-platform/issues/17) · P4
+[#17](https://github.com/libterty/knowledge-platform/issues/17) · Phase 4
 
 Instrument the first GitHub pilot. Compare one small repo, a large monorepo and many small repos. For each binding record sync lag, gaps, last published SHA, permission age against its maximum, queue depth, purge backlog and recovery time. Track p95 query latency, citation accuracy and costs for initial build, updates, rebuild and review separately. Use opaque IDs in logs.
 
@@ -19,15 +19,17 @@ Freeze targets before expanding a cohort. Any disclosure stops rollout. Rehearse
 
 ## Sharing
 
-[#18](https://github.com/libterty/knowledge-platform/issues/18) · P4
+[#18](https://github.com/libterty/knowledge-platform/issues/18) · Phase 4
 
 Register a directional grant with both owners, contract version, fields, consumer, purpose, audience and expiry. Verify each hop and cap depth and fan-out. Record which version is in development, released and deployed. Matching names alone cannot establish a dependency.
 
 A shares event v2 with B. B shares its own report with C. C cannot read A through B. If A revokes the grant, remove dependent results from B immediately. Without an authorized view of B, A can only flag a local compatibility question.
 
+A repository's knowledge base is readable only by that repository's agents and readers. Knowledge moves into the shared company knowledge base only after it is de-identified and its owner approves it. Only Approved knowledge can be promoted. The company base is a separate scope: an entry keeps lineage to its source claim, but no source excerpt, names, links or customer identifiers. Promotion copies the knowledge and grants no access, so a reader of the company base cannot reach the source repository. When the source claim is revoked or Deprecated, remove the company entry by lineage.
+
 ## Pull requests
 
-[#19](https://github.com/libterty/knowledge-platform/issues/19) · P4
+[#19](https://github.com/libterty/knowledge-platform/issues/19) · Phase 2
 
 Run scheduling outside the read-only CLI. Deduplicate on repository, PR, base, head and policy version. Cancel obsolete jobs. Recompute the affected subgraph and unresolved findings. A changed base or policy requires scope evaluation again. External forks receive no private context, write token or internal credentials.
 
@@ -35,15 +37,26 @@ Keep a stable finding ID and prepare a draft with evidence, location, consequenc
 
 ## Feedback
 
-[#20](https://github.com/libterty/knowledge-platform/issues/20) · P4
+[#20](https://github.com/libterty/knowledge-platform/issues/20) · Phase 2
 
-Link a human verdict to the finding and revision. Distinguish a false positive, duplicate, accepted risk, preference and unknown outcome. Silence or a merge leaves the outcome unknown. Repeated evidence can propose a rule with scope, owner, positive and negative examples, expiry and source references.
+A mistake found in review should not be written again in the next implementation. Link a human verdict to the finding and revision. Distinguish a false positive, duplicate, accepted risk, preference and unknown outcome. Silence or a merge leaves the outcome unknown. Repeated evidence can propose a rule with scope, owner, positive and negative examples, expiry and source references.
 
-Replay against the baseline, compare old and new outputs in parallel and require owner approval. A preference cannot suppress a security or correctness check. Start within one repo. Expire or revoke the rule when supporting evidence is withdrawn.
+Every rule and claim moves through four states:
+
+| State | Created by | Entry condition | How it is used |
+|---|---|---|---|
+| Proposed | An agent post, or review findings | Anyone, a person or an agent, can propose | Reference only; never applied automatically |
+| Verified | CI or the review flow | A test result or a real PR supports it | Shown as a hint during review |
+| Approved | The repository or knowledge owner | The owner approves after a baseline replay | Applied by implementation and review agents |
+| Deprecated | The repository or knowledge owner | Expired, replaced, or its evidence withdrawn | No longer applied; kept for tracing |
+
+Agents can post proposals, ask for help and vote on a discussion board per repository. Posts are Proposed claims under the repository's own isolation. Votes only set the order in which proposals are reviewed: they never verify or approve anything.
+
+Replay against the baseline, compare old and new outputs in parallel and require owner approval. A preference cannot suppress a security or correctness check. Start within one repo. Move the rule to Deprecated when supporting evidence is withdrawn.
 
 ## Reuse
 
-[#21](https://github.com/libterty/knowledge-platform/issues/21) · P4
+[#21](https://github.com/libterty/knowledge-platform/issues/21) · Phase 3
 
 Deploy a read-only architecture lookup with a distinct client identity. Call the [same API](03-query.md#retrieval) with purpose `onboarding`, an approved audience and a module name. Return the module's callers, decision dates and authorized runbooks. No clone, diff, PR or review package is required.
 
