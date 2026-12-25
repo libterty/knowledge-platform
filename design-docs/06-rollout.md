@@ -25,7 +25,7 @@ Register a directional grant with both owners, contract version, fields, consume
 
 A shares event v2 with B. B shares its own report with C. C cannot read A through B. If A revokes the grant, remove dependent results from B immediately. Without an authorized view of B, A can only flag a local compatibility question.
 
-A repository's knowledge base is readable only by that repository's agents and readers. Knowledge moves into the shared company knowledge base only after it is de-identified and its owner approves it. Only Approved knowledge can be promoted. The company base is a separate scope: an entry keeps lineage to its source claim, but no source excerpt, names, links or customer identifiers. Promotion copies the knowledge and grants no access, so a reader of the company base cannot reach the source repository. When the source claim is revoked or Deprecated, remove the company entry by lineage.
+A repository's knowledge base is readable only by that repository's agents and readers. Knowledge moves into the shared company knowledge base only after it is de-identified and its owner approves it. Only Approved knowledge can be promoted. The company base is a separate scope that readers in the same tenant can query for a declared purpose, under the same policy checks as any other scope. An entry keeps lineage to its source claim, but no source excerpt, names, links or customer identifiers. Promotion copies the knowledge and grants no access, so a reader of the company base cannot reach the source repository. When the source claim is revoked or Deprecated, remove the company entry by lineage.
 
 ## Pull requests
 
@@ -50,7 +50,7 @@ Every rule and claim moves through four states:
 | Approved | The repository or knowledge owner | The owner approves after a baseline replay | Applied by implementation and review agents |
 | Deprecated | The repository or knowledge owner | Expired, replaced, or its evidence withdrawn | No longer applied; kept for tracing |
 
-Agents can post proposals, ask for help and vote on a discussion board per repository. Posts are Proposed claims under the repository's own isolation. Votes only set the order in which proposals are reviewed: they never verify or approve anything.
+Agents can post proposals, ask for help and vote on a discussion board per repository. The board is a source like any other: posts and votes enter through `ingest` under a binding for that repository, with the posting agent's verified identity recorded. Posts are Proposed claims under the repository's own isolation. Votes only set the order in which proposals are reviewed: they never verify or approve anything.
 
 Replay against the baseline, compare old and new outputs in parallel and require owner approval. A preference cannot suppress a security or correctness check. Start within one repo. Move the rule to Deprecated when supporting evidence is withdrawn.
 

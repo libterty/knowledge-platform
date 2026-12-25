@@ -6,7 +6,7 @@
 
 [#9](https://github.com/libterty/knowledge-platform/issues/9) · Phase 2
 
-Proposed read-only operation `POST /v1/query`. Authentication supplies the principal and tenant. The service verifies the requested repo, client, purpose and audience against current policy. An authorized label such as `self` cannot be reused for a PR audience. The request also lists every model that will receive the result; a model is a recipient like any person. If a binding disallows that model (for example `external_model: false`), the response returns the locator without the excerpt and reports the gap. The example uses a synthetic revision.
+Proposed read-only operation `POST /v1/query`. Authentication supplies the principal and tenant. The service verifies the requested repo, client, purpose and audience against current policy. An authorized label such as `self` cannot be reused for a PR audience. The request also lists every model that will receive the result; a model is a recipient like any person. If a binding disallows that model (for example `external_model: false`), the response returns the locator without the excerpt and reports the gap. The example uses a synthetic revision. Its evidence comes from binding `tracker-east`, which disallows external models, so the excerpt is withheld.
 
 ```json
 {
@@ -28,12 +28,12 @@ Proposed read-only operation `POST /v1/query`. Authentication supplies the princ
   "snapshot": "repo-17/g8",
   "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "complete": false,
-  "gaps": ["partial_history"],
+  "gaps": ["partial_history", "excerpt_withheld"],
   "items": [{
     "id": "ev-42-v3",
     "reason": "linked_requirement",
     "locator": "https://tracker.example.invalid/issues/42?rev=3",
-    "excerpt": "Keep the old field through the transition.",
+    "excerpt_withheld": "recipient",
     "recorded_at": "2026-01-04T09:00:00Z"
   }]
 }
@@ -57,7 +57,7 @@ For `review --base`, query the merge-base revision, which the platform has synch
 | `trace` | Upstream and downstream evidence | Checks each call and data-flow hop and drops same-name false matches |
 | `review` | Changed contracts, tests and decisions | Compares old and new behavior and checks dual reads, existing guards and counterexamples |
 
-For `orderId`, inspect unchanged consumers before drafting a finding. A reader that accepts both names clears the warning. For a confirmed break, cite the failing reader and affected line, using base for a deletion. Regenerate the outward draft using only evidence allowed for every recipient. Keep the internal report separate and posting off.
+For `orderId`, inspect unchanged consumers before drafting a finding. A reader that accepts both names clears the warning. For a confirmed break, cite the failing reader and affected line, using base for a deletion. Regenerate the outward draft using only evidence allowed for every recipient. Keep the internal report separate. repo-context-review posts its PR summary and code review by default; enabling the KB endpoint turns that default off, so a KB-assisted review leaves its drafts in the reply until the user explicitly asks to post. A post uses only the outward draft, rechecked against the PR audience.
 
 On timeout, incompatible version, denied access or quota exhaustion, discard unusable context and finish locally. State what was checked without inferring protected content. Compare both modes against the [baseline](01-foundations.md#baseline).
 

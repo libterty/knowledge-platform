@@ -46,7 +46,7 @@ For a diff, remove obsolete edges, parse changed paths and revisit reverse refer
 
 [#8](https://github.com/libterty/knowledge-platform/issues/8) · Phase 2
 
-Build module summaries from code, tests, decisions, issues, merges and reverts. Record separate claims for observed behavior, approved intent and unresolved hypotheses. Link a claim to the exact evidence versions and superseding decision. Use both validity time and recording time. Rebuild only dependent sections after a change. A new claim starts as Proposed; [Feedback](06-rollout.md#feedback) describes how it becomes Verified and Approved.
+Build module summaries from code, tests, decisions, issues, merges and reverts. Record separate claims for observed behavior, approved intent and unresolved hypotheses. Link a claim to the exact evidence versions and superseding decision. Use both validity time and recording time. Rebuild only dependent sections after a change. A new claim starts as Proposed; [Feedback](06-rollout.md#feedback) describes how it becomes Verified and Approved. A claim's kind and its state are separate: an approved-intent claim imported from an ADR still starts as Proposed until the repository's knowledge owner approves it for agents.
 
 A decision authorizes a new field, but the migration is reverted. Keep the decision and show the old field as the observed behavior at the reverted revision. Without a linked explanation, leave the reason unknown.
 
