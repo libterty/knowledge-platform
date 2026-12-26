@@ -388,6 +388,25 @@ impl Write for Captured {
     }
 }
 
+/// Starts keeping everything this test binary logs, once, and returns the buffer. A subscriber for
+/// the whole process, not for one thread: a call site that another test reached first, with no
+/// subscriber, would stay silent for a thread-local one. Other tests log into the same buffer,
+/// which only makes the check for the reason stricter.
+fn capture_logs() -> &'static Captured {
+    static LOGS: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        captured
+    })
+}
+
 #[tokio::test]
 async fn the_reason_is_stored_as_data_and_never_returned_or_logged() {
     let w = world().await;
@@ -396,14 +415,7 @@ async fn the_reason_is_stored_as_data_and_never_returned_or_logged() {
     let mut request = revoke_object_request("tracker-east", "42");
     request["reason"] = json!(reason);
 
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let captured = capture_logs();
     let (status, body) = revoke_with(&w, Some(&w.policy), &request).await;
     // A failing revocation logs too (the database refuses a statement): by code, not by content.
     sqlx::query("REVOKE INSERT ON outbox FROM kb_api")
@@ -411,7 +423,6 @@ async fn the_reason_is_stored_as_data_and_never_returned_or_logged() {
         .await
         .unwrap();
     let (failed, failed_body) = revoke_with(&w, Some(&w.policy), &request).await;
-    drop(guard);
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(failed, StatusCode::INTERNAL_SERVER_ERROR);
