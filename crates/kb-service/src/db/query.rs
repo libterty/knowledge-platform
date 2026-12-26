@@ -190,8 +190,9 @@ const FRESH_SQL: &str = concat!(
      ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
 );
 
-/// Whether the repository holds retained evidence, still valid at `now`, with a stale check.
-/// Evidence whose (earliest) `valid_to` has passed is not a gap. Parameters: `$1` to `$4`
+/// Whether the repository holds retained evidence, valid at `now`, with a stale check. Evidence
+/// whose `valid_from` is still ahead, or whose (earliest) `valid_to` has passed, is not a gap: it
+/// can not be visible now, whatever its check says. Parameters: `$1` to `$4`
 /// the repository, `$5` now. Nothing the caller chose goes in: no text, no objects, no as-of time.
 const STALE_SQL: &str = concat!(
     "SELECT EXISTS (SELECT 1 FROM evidence e \
@@ -200,7 +201,7 @@ const STALE_SQL: &str = concat!(
     acl_join!(),
     " WHERE ",
     scope_where!(),
-    " AND (a.expires_at IS NULL OR a.expires_at > $5) \
+    " AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
      AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
     stale_expr!("$5"),
     ")"

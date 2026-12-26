@@ -732,6 +732,58 @@ async fn a_stale_row_in_another_repository_or_tenant_is_no_gap_here() {
 }
 
 #[tokio::test]
+async fn stale_evidence_that_is_not_yet_valid_is_not_a_gap() {
+    let w = world().await;
+    // Valid only from February: it can never be visible at NOW, so its old check hides nothing.
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            valid_from: "2026-02-01T00:00:00Z",
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            ..ev("later-and-stale")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let (found, gaps) = ids(
+        &w,
+        &TenantScope::for_tests("tenant-a"),
+        &filter(&r, &at_now(), None, None),
+    )
+    .await;
+    assert!(found.is_empty());
+    assert!(gaps.is_empty(), "{gaps:?}");
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn stale_evidence_that_is_already_valid_is_still_a_gap() {
+    let w = world().await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            ..ev("valid-and-stale")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let (found, gaps) = ids(
+        &w,
+        &TenantScope::for_tests("tenant-a"),
+        &filter(&r, &at_now(), None, None),
+    )
+    .await;
+    assert!(found.is_empty());
+    assert_eq!(gaps, [GAP_PERMISSION_UNVERIFIED]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
 async fn a_stale_row_past_its_retention_is_not_a_gap() {
     let w = world().await;
     put(
