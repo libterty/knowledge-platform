@@ -74,11 +74,12 @@ fn ev(native_id: &'static str) -> Ev {
 }
 
 async fn put(db: &TestDb, repository: i64, binding: i64, e: &Ev) -> String {
-    sqlx::query_scalar(
-        "INSERT INTO evidence (evidence_id, repository_id, binding_id, object_type, native_id, revision, \
-         locator, content_digest, body, retrieved_at, recorded_at, valid_from, valid_to, sensitivity, \
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, source_instance, \
+         object_type, native_id, revision, locator, content_digest, body, retrieved_at, recorded_at, valid_from, valid_to, sensitivity, \
          acl_version, acl_checked_at, policy_epoch, retention_policy, expires_at) \
-         VALUES ('ev-' || md5($1 || $2::text) || md5($2::text || $1), $2, $3, 'issue', $1, '3', \
+         VALUES ('ev-' || md5($1 || $2::text) || md5($2::text || $1), $2, $3, 'tracker', \
+         'tracker-east.example.invalid', 'issue', $1, '3', \
          'https://tracker.example.invalid/x', 'sha256:' || repeat('b', 64), $4, now(), $5::timestamptz, \
          $6::timestamptz, $7::timestamptz, 'internal', 'acl-1', $8::timestamptz, 1, 'standard', $9::timestamptz) \
          RETURNING evidence_id",
@@ -94,7 +95,9 @@ async fn put(db: &TestDb, repository: i64, binding: i64, e: &Ev) -> String {
     .bind(e.expires_at)
     .fetch_one(&db.owner)
     .await
-    .unwrap()
+    .unwrap();
+    db.first_acl_check(&id).await;
+    id
 }
 
 struct World {
@@ -578,5 +581,177 @@ async fn the_limit_caps_the_result_and_the_newest_come_first() {
             .0,
         ["newer"]
     );
+    w.db.finish().await;
+}
+
+/// One stale evidence row whose body holds `secret-word`, one fresh row without it, both indexed.
+async fn world_with_a_stale_secret() -> World {
+    let w = world().await;
+    let stale = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            acl_checked_at: "2026-01-09T20:00:00Z",
+            body: "the secret-word is here",
+            ..ev("stale-one")
+        },
+    )
+    .await;
+    let fresh = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "ordinary text",
+            ..ev("fresh-one")
+        },
+    )
+    .await;
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut worker = w.db.worker.acquire().await.unwrap();
+    index_evidence(&scope, &mut worker, &stale).await.unwrap();
+    index_evidence(&scope, &mut worker, &fresh).await.unwrap();
+    drop(worker);
+    w
+}
+
+#[tokio::test]
+async fn the_gap_does_not_depend_on_what_the_caller_asks_for() {
+    let w = world_with_a_stale_secret().await;
+    let scope = TenantScope::for_tests("tenant-a");
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let stale_object = [object("stale-one")];
+    let fresh_object = [object("fresh-one")];
+    let no_object = [object("no-such-object")];
+    let nothing: [Object; 0] = [];
+
+    let asks: Vec<(&str, Filter<'_>)> = vec![
+        ("no condition", filter(&r, &window, None, None)),
+        (
+            "text that is in the stale body",
+            filter(&r, &window, None, Some("secret-word")),
+        ),
+        (
+            "text that is nowhere",
+            filter(&r, &window, None, Some("no-such-word")),
+        ),
+        (
+            "text of the fresh row",
+            filter(&r, &window, None, Some("ordinary")),
+        ),
+        (
+            "the stale object",
+            filter(&r, &window, Some(&stale_object), None),
+        ),
+        (
+            "the fresh object",
+            filter(&r, &window, Some(&fresh_object), None),
+        ),
+        (
+            "an object that does not exist",
+            filter(&r, &window, Some(&no_object), None),
+        ),
+        (
+            "no objects at all",
+            filter(&r, &window, Some(&nothing), None),
+        ),
+        (
+            "stale object and its text",
+            filter(&r, &window, Some(&stale_object), Some("secret-word")),
+        ),
+    ];
+    for (name, f) in &asks {
+        let (_, gaps) = ids(&w, &scope, f).await;
+        assert_eq!(gaps, [GAP_PERMISSION_UNVERIFIED], "{name}");
+    }
+
+    // The same two questions that probe the stale body give the same answer in full.
+    let probe = ids(&w, &scope, &filter(&r, &window, None, Some("secret-word"))).await;
+    let miss = ids(&w, &scope, &filter(&r, &window, None, Some("no-such-word"))).await;
+    assert_eq!(probe, miss);
+    let probe = ids(&w, &scope, &filter(&r, &window, Some(&stale_object), None)).await;
+    let miss = ids(&w, &scope, &filter(&r, &window, Some(&no_object), None)).await;
+    assert_eq!(probe, miss);
+
+    // Nor on the replay time: a cutoff before anything was recorded gives the same gap.
+    let early = Window {
+        as_of: Some(ts("2025-01-01T00:00:00Z")),
+        now: ts(NOW),
+    };
+    let (found, gaps) = ids(&w, &scope, &filter(&r, &early, None, None)).await;
+    assert!(found.is_empty());
+    assert_eq!(gaps, [GAP_PERMISSION_UNVERIFIED]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_row_in_another_repository_or_tenant_is_no_gap_here() {
+    let w = world().await;
+    put(&w.db, w.repository, w.binding, &ev("fresh-here")).await;
+    let other_repo =
+        w.db.repository("tenant-a", "example-org", "scm.example.invalid", "repo-18")
+            .await;
+    let other_binding =
+        w.db.binding(
+            other_repo,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            300,
+        )
+        .await;
+    let other_tenant =
+        w.db.repository("tenant-b", "example-org", "scm.example.invalid", "repo-17")
+            .await;
+    let other_tenant_binding =
+        w.db.binding(
+            other_tenant,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            300,
+        )
+        .await;
+    let stale = Ev {
+        acl_checked_at: "2026-01-01T00:00:00Z",
+        ..ev("stale-elsewhere")
+    };
+    put(&w.db, other_repo, other_binding, &stale).await;
+    put(&w.db, other_tenant, other_tenant_binding, &stale).await;
+
+    let scope = TenantScope::for_tests("tenant-a");
+    let r = repo("scm.example.invalid", "repo-17");
+    let (found, gaps) = ids(&w, &scope, &filter(&r, &at_now(), None, None)).await;
+    assert_eq!(found, ["fresh-here"]);
+    assert!(gaps.is_empty());
+    // And the stale row is reported for the repository that holds it.
+    let elsewhere = repo("scm.example.invalid", "repo-18");
+    let (_, gaps) = ids(&w, &scope, &filter(&elsewhere, &at_now(), None, None)).await;
+    assert_eq!(gaps, [GAP_PERMISSION_UNVERIFIED]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_row_past_its_retention_is_not_a_gap() {
+    let w = world().await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            expires_at: Some("2026-01-09T00:00:00Z"),
+            ..ev("gone")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let (found, gaps) = ids(
+        &w,
+        &TenantScope::for_tests("tenant-a"),
+        &filter(&r, &at_now(), None, None),
+    )
+    .await;
+    assert!(found.is_empty() && gaps.is_empty());
     w.db.finish().await;
 }

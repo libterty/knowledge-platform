@@ -12,7 +12,7 @@ mod common;
 use common::TestDb;
 use kb_contract::IngestItem;
 use kb_service::TenantScope;
-use kb_service::db::evidence::{WriteError, WriteOutcome, find_by_identity, write_evidence};
+use kb_service::db::evidence::{WriteError, WriteOutcome, write_evidence};
 use serde_json::json;
 
 const DIGEST_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -108,6 +108,7 @@ async fn the_same_object_in_two_bindings_makes_two_rows() {
     assert_ne!(a.evidence_id, b.evidence_id);
     assert_eq!(count(&f.db, "evidence").await, 2);
     assert_eq!(count(&f.db, "outbox").await, 2);
+    assert_eq!(count(&f.db, "acl_checks").await, 2);
     // The tracker-east ID is the one in contracts/v1/evidence-id.vectors.json.
     assert_eq!(
         a.evidence_id,
@@ -131,6 +132,8 @@ async fn the_same_identity_and_digest_is_unchanged_and_queues_nothing_more() {
     assert_eq!(first.evidence_id, second.evidence_id);
     assert_eq!(count(&f.db, "evidence").await, 1);
     assert_eq!(count(&f.db, "outbox").await, 1);
+    // Every send is a permission check, so the second one is recorded too (see db_acl.rs).
+    assert_eq!(count(&f.db, "acl_checks").await, 2);
     f.db.finish().await;
 }
 
@@ -225,34 +228,65 @@ async fn an_item_that_names_another_binding_or_source_is_refused() {
 }
 
 #[tokio::test]
-async fn find_by_identity_returns_the_row_only_inside_the_tenant() {
+async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_row() {
     let f = fixture().await;
-    let it = item("tracker-east", "tracker-east.example.invalid", DIGEST_A);
-    let written = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+    let before = write_evidence(
+        &f.scope,
+        &f.db.api,
+        f.east,
+        &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
+        7,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE source_bindings SET source_instance = 'tracker-east-2.example.invalid' WHERE binding_id = $1")
+        .bind(f.east)
+        .execute(&f.db.owner)
         .await
         .unwrap();
-    let mut conn = f.db.api.acquire().await.unwrap();
+    let moved = item("tracker-east", "tracker-east-2.example.invalid", DIGEST_A);
+    let after = write_evidence(&f.scope, &f.db.api, f.east, &moved, 7)
+        .await
+        .unwrap();
+    assert_eq!(after.outcome, WriteOutcome::Created);
+    assert_ne!(before.evidence_id, after.evidence_id);
+    assert_eq!(count(&f.db, "evidence").await, 2);
+    assert_eq!(count(&f.db, "outbox").await, 2);
 
-    let row = find_by_identity(&f.scope, &mut conn, f.east, &it.object)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.evidence_id, written.evidence_id);
-    assert_eq!(row.content_digest, DIGEST_A);
-    assert_eq!(row.fragment, "");
-    assert_eq!(row.policy_epoch, 7);
+    // The old row is as it was: same source, same ID.
+    let (instance, digest): (String, String) = sqlx::query_as(
+        "SELECT source_instance, content_digest FROM evidence WHERE evidence_id = $1",
+    )
+    .bind(&before.evidence_id)
+    .fetch_one(&f.db.owner)
+    .await
+    .unwrap();
     assert_eq!(
-        row.body.as_deref(),
-        Some("acceptance criteria for the export")
+        (instance.as_str(), digest.as_str()),
+        ("tracker-east.example.invalid", DIGEST_A)
+    );
+    let (provider, instance): (String, String) = sqlx::query_as(
+        "SELECT source_provider, source_instance FROM evidence WHERE evidence_id = $1",
+    )
+    .bind(&after.evidence_id)
+    .fetch_one(&f.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        (provider.as_str(), instance.as_str()),
+        ("tracker", "tracker-east-2.example.invalid")
     );
 
-    let other = TenantScope::for_tests("tenant-b");
-    assert!(
-        find_by_identity(&other, &mut conn, f.east, &it.object)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    drop(conn);
+    // Sending it again is unchanged, and a changed digest is a conflict, on the new source too.
+    let again = write_evidence(&f.scope, &f.db.api, f.east, &moved, 7)
+        .await
+        .unwrap();
+    assert_eq!(again.outcome, WriteOutcome::Unchanged);
+    assert_eq!(again.evidence_id, after.evidence_id);
+    let changed = item("tracker-east", "tracker-east-2.example.invalid", DIGEST_B);
+    let conflict = write_evidence(&f.scope, &f.db.api, f.east, &changed, 7)
+        .await
+        .unwrap();
+    assert_eq!(conflict.outcome, WriteOutcome::Conflict);
     f.db.finish().await;
 }

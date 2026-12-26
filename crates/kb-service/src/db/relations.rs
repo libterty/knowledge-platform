@@ -4,7 +4,9 @@
 //! tenant, same time window, same permission age rule. Revoking or ageing out the evidence hides
 //! the edge too.
 
-use super::query::{ScopeParams, Window, bind_scope, scope_where, stale_expr, window_where};
+use super::query::{
+    ScopeParams, Window, acl_join, bind_scope, scope_where, stale_expr, window_where,
+};
 use crate::TenantScope;
 use kb_contract::{EvidenceId, Location, NodeRef, NonEmpty, RepoRef, Resolution};
 use sqlx::postgres::PgConnection;
@@ -65,9 +67,9 @@ macro_rules! neighbors_sql {
                     rel.revision, rel.resolution, rel.confidence, rel.evidence_id \
              FROM relations rel \
              JOIN repositories r ON r.repository_id = rel.repository_id \
-             JOIN evidence e ON e.evidence_id = rel.evidence_id \
-             JOIN source_bindings b ON b.binding_id = e.binding_id \
-             WHERE ", scope_where!(), " AND ", window_where!(), " AND NOT ", stale_expr!(),
+             JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
+             JOIN source_bindings b ON b.binding_id = e.binding_id ", acl_join!(), " \
+             WHERE ", scope_where!(), " AND ", window_where!(), " AND NOT ", stale_expr!("$6"),
             " AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
              ORDER BY rel.relation_pk LIMIT 1000"
         )
@@ -79,10 +81,42 @@ pub const SQL_OUTGOING: &str = neighbors_sql!("from_kind", "from_id");
 /// Edges that end at a node. Same parameters as [`SQL_OUTGOING`].
 pub const SQL_INCOMING: &str = neighbors_sql!("to_kind", "to_id");
 
+/// Binds `$1` to `$14` of the two statements in `insert_relation`: the repository, then the
+/// columns of `relations_identity_key` except the evidence.
+macro_rules! bind_identity {
+    ($query:expr, $scope:expr, $repo:expr, $relation:expr, $generation:expr, $lines:expr) => {
+        $query
+            .bind($scope.tenant_key())
+            .bind($repo.org.as_str())
+            .bind($repo.provider_instance.as_str())
+            .bind($repo.repository.as_str())
+            .bind($generation)
+            .bind($relation.from.kind.as_str())
+            .bind($relation.from.id.as_str())
+            .bind($relation.to.kind.as_str())
+            .bind($relation.to.id.as_str())
+            .bind($relation.relation_type.as_str())
+            .bind($relation.location.path.as_str())
+            .bind($lines.0)
+            .bind($lines.1)
+            .bind($relation.location.revision.as_str())
+    };
+}
+
+/// The row of a relation that is already there. `$15` is the evidence.
+const SELECT_EXISTING_SQL: &str = "SELECT rel.relation_pk FROM relations rel \
+     JOIN repositories r ON r.repository_id = rel.repository_id \
+     WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
+       AND rel.generation = $5 AND rel.from_kind = $6 AND rel.from_id = $7 AND rel.to_kind = $8 \
+       AND rel.to_id = $9 AND rel.rel_type = $10 AND rel.path = $11 AND rel.line_start = $12 \
+       AND rel.line_end = $13 AND rel.revision = $14 AND rel.evidence_id = $15";
+
 /// Adds an edge to a repository of the caller's tenant.
 ///
-/// Returns the new row's key, or `None` when the repository is not in the caller's tenant or the
-/// cited evidence is not evidence of that repository. Nothing is written then.
+/// Returns the new row's key, or the key of the row that is already there: the same edge written
+/// twice (same repository, generation, ends, type, location and evidence) is one row, so a retried
+/// job does not double an edge. Returns `None` when the repository is not in the caller's tenant
+/// or the cited evidence is not evidence of that repository. Nothing is written then.
 ///
 /// # Errors
 /// Fails when the database refuses the statement, for example a line range or confidence that
@@ -95,31 +129,48 @@ pub async fn insert_relation(
 ) -> Result<Option<i64>, sqlx::Error> {
     let generation =
         i64::try_from(relation.generation).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    sqlx::query_scalar(
-        "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
-             path, line_start, line_end, revision, resolution, confidence, evidence_id) \
-         SELECT r.repository_id, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, e.evidence_id \
-         FROM repositories r JOIN evidence e ON e.repository_id = r.repository_id \
-         WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
-           AND e.evidence_id = $17 \
-         RETURNING relation_pk",
+    let line_start = i32::try_from(relation.location.line_start.get())
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let line_end = i32::try_from(relation.location.line_end.get())
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let lines = (line_start, line_end);
+    let inserted = bind_identity!(
+        sqlx::query_scalar(
+            "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
+                 path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+             SELECT r.repository_id, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, e.evidence_id \
+             FROM repositories r JOIN evidence e ON e.repository_id = r.repository_id \
+             WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
+               AND e.evidence_id = $17 \
+             ON CONFLICT ON CONSTRAINT relations_identity_key DO NOTHING \
+             RETURNING relation_pk",
+        ),
+        scope,
+        repo,
+        relation,
+        generation,
+        lines
     )
-    .bind(scope.tenant_key())
-    .bind(repo.org.as_str())
-    .bind(repo.provider_instance.as_str())
-    .bind(repo.repository.as_str())
-    .bind(generation)
-    .bind(relation.from.kind.as_str())
-    .bind(relation.from.id.as_str())
-    .bind(relation.to.kind.as_str())
-    .bind(relation.to.id.as_str())
-    .bind(relation.relation_type.as_str())
-    .bind(relation.location.path.as_str())
-    .bind(i32::try_from(relation.location.line_start.get()).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
-    .bind(i32::try_from(relation.location.line_end.get()).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
-    .bind(relation.location.revision.as_str())
     .bind(resolution_text(relation.resolution))
     .bind(relation.confidence)
+    .bind(relation.evidence_id.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if inserted.is_some() {
+        return Ok(inserted);
+    }
+    // Nothing was inserted: either the edge exists, or the repository or evidence is not the
+    // caller's. Only a row of the caller's tenant is returned, so another tenant's row looks the
+    // same as no row. A second statement, not a CTE, so it sees a row that a concurrent
+    // transaction committed while the insert waited on it.
+    bind_identity!(
+        sqlx::query_scalar(SELECT_EXISTING_SQL),
+        scope,
+        repo,
+        relation,
+        generation,
+        lines
+    )
     .bind(relation.evidence_id.as_str())
     .fetch_optional(conn)
     .await

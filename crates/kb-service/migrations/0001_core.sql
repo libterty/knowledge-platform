@@ -1,9 +1,14 @@
--- Core schema: repositories, bindings, API clients, evidence, outbox, search index and relations.
+-- Core schema: repositories, bindings, API clients, evidence, permission checks, outbox, search index
+-- and relations.
 -- Runs as kb_owner (see scripts/db/init-roles.sql). Forward only: there is no down migration.
 -- Claims, snapshots and policies have no table yet.
 --
 -- Isolation: every row belongs to a repository, and a repository belongs to one tenant. Queries
 -- reach tenant_key through repositories. Never read a table here without that condition.
+--
+-- PostgreSQL 15 stopped letting every role create objects in `public`. Older versions did, so do
+-- not rely on the default.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 CREATE TABLE repositories (
     repository_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -48,10 +53,17 @@ CREATE TABLE api_clients (
     )
 );
 
+-- Evidence is insert-only: a row is never changed. What a later permission check says goes in
+-- acl_checks. The sensitivity, acl_version, acl_checked_at, valid_to and expires_at here are the
+-- first check; a query reads the checks, not these columns.
 CREATE TABLE evidence (
     evidence_id      text PRIMARY KEY CHECK (evidence_id ~ '^ev-[0-9a-f]{64}$'),
     repository_id    bigint NOT NULL,
     binding_id       bigint NOT NULL,
+    -- The source of the binding when the row was written. They are part of evidence_id, and a
+    -- binding may later point at another source, so the row keeps its own copy.
+    source_provider  text NOT NULL CHECK (source_provider <> ''),
+    source_instance  text NOT NULL CHECK (source_instance <> ''),
     object_type      text NOT NULL CHECK (object_type <> ''),
     native_id        text NOT NULL CHECK (native_id <> ''),
     revision         text NOT NULL CHECK (revision <> ''),
@@ -61,7 +73,10 @@ CREATE TABLE evidence (
     body             text,
     retrieved_at     timestamptz NOT NULL,
     event_time       timestamptz,
-    recorded_at      timestamptz NOT NULL DEFAULT now(),
+    -- The database clock cut to the second, like every time in the contract. A query that asks
+    -- "as of" a whole second then finds a row written during that second. The application clock
+    -- is not used: two servers would disagree.
+    recorded_at      timestamptz NOT NULL DEFAULT date_trunc('second', now()),
     valid_from       timestamptz NOT NULL,
     valid_to         timestamptz CHECK (valid_to IS NULL OR valid_to >= valid_from),
     sensitivity      text NOT NULL CHECK (sensitivity <> ''),
@@ -71,16 +86,40 @@ CREATE TABLE evidence (
     retention_policy text NOT NULL,
     expires_at       timestamptz,
     derivation       jsonb,
-    UNIQUE (binding_id, object_type, native_id, revision, fragment),
+    -- The same key as the inputs of evidence_id: one row per identity.
+    UNIQUE (binding_id, source_provider, source_instance, object_type, native_id, revision, fragment),
+    -- Lets the tables below point at evidence and its repository together.
+    UNIQUE (evidence_id, repository_id),
     FOREIGN KEY (binding_id, repository_id) REFERENCES source_bindings (binding_id, repository_id)
 );
 CREATE INDEX evidence_object_idx ON evidence (repository_id, object_type, native_id);
 
+-- Every permission check of a piece of evidence, newest last. Append-only: kb_api can insert and
+-- read, never update or delete.
+--
+-- A query judges the permission age by the latest check (by acl_checked_at, then acl_check_id).
+-- A check can only tighten what a reader sees. The sensitivity in effect is the strictest one ever
+-- recorded, and valid_to and expires_at in effect are the earliest ever recorded. A check that
+-- loosens them is stored and moves acl_checked_at, but the looser value has no effect.
+CREATE TABLE acl_checks (
+    acl_check_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    evidence_id    text NOT NULL,
+    repository_id  bigint NOT NULL,
+    acl_version    text NOT NULL,
+    acl_checked_at timestamptz NOT NULL,
+    sensitivity    text NOT NULL CHECK (sensitivity <> ''),
+    valid_to       timestamptz,
+    expires_at     timestamptz,
+    recorded_at    timestamptz NOT NULL DEFAULT date_trunc('second', now()),
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
+);
+CREATE INDEX acl_checks_evidence_idx ON acl_checks (evidence_id);
+
 CREATE TABLE outbox (
     outbox_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    repository_id   bigint NOT NULL REFERENCES repositories,
+    repository_id   bigint NOT NULL,
     kind            text NOT NULL CHECK (kind <> ''),
-    evidence_id     text NOT NULL REFERENCES evidence,
+    evidence_id     text NOT NULL,
     state           text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'failed')),
     attempts        integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     available_at    timestamptz NOT NULL DEFAULT now(),
@@ -88,22 +127,24 @@ CREATE TABLE outbox (
     last_error_code text CHECK (last_error_code ~ '^[a-z0-9_]{1,64}$'),
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (kind, evidence_id)
+    UNIQUE (kind, evidence_id),
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
 CREATE INDEX outbox_pending_idx ON outbox (available_at, outbox_id) WHERE state = 'pending';
 
 CREATE TABLE evidence_search (
-    evidence_id   text PRIMARY KEY REFERENCES evidence,
-    repository_id bigint NOT NULL REFERENCES repositories,
+    evidence_id   text PRIMARY KEY,
+    repository_id bigint NOT NULL,
     tsv           tsvector NOT NULL,
-    indexed_at    timestamptz NOT NULL DEFAULT now()
+    indexed_at    timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
 CREATE INDEX evidence_search_tsv_idx ON evidence_search USING gin (tsv);
 CREATE INDEX evidence_search_repository_idx ON evidence_search (repository_id);
 
 CREATE TABLE relations (
     relation_pk   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    repository_id bigint NOT NULL REFERENCES repositories,
+    repository_id bigint NOT NULL,
     generation    bigint NOT NULL CHECK (generation >= 0),
     from_kind     text NOT NULL,
     from_id       text NOT NULL,
@@ -116,23 +157,40 @@ CREATE TABLE relations (
     revision      text NOT NULL,
     resolution    text NOT NULL CHECK (resolution IN ('resolved', 'inferred', 'unknown')),
     confidence    double precision NOT NULL CHECK (confidence BETWEEN 0 AND 1),
-    evidence_id   text NOT NULL REFERENCES evidence,
-    CHECK (line_end >= line_start)
+    evidence_id   text NOT NULL,
+    CHECK (line_end >= line_start),
+    -- The same edge written twice is one row (insert_relation reads the existing one back).
+    CONSTRAINT relations_identity_key UNIQUE (
+        repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type,
+        path, line_start, line_end, revision, evidence_id
+    ),
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
 CREATE INDEX relations_from_idx ON relations (repository_id, generation, from_kind, from_id);
 CREATE INDEX relations_to_idx ON relations (repository_id, generation, to_kind, to_id);
 
--- Least privilege. Nothing is granted to PUBLIC.
+-- Least privilege. Nothing is granted to PUBLIC. Where a column is set by the database or by the
+-- other role, it is left out of the INSERT grant, so a caller cannot choose its value.
 --
--- kb_api reads, appends evidence and queues outbox rows. It cannot change or delete evidence,
--- write the search index, or touch an outbox row after it is queued.
-GRANT SELECT ON repositories, source_bindings, api_clients, evidence, evidence_search, relations
-    TO kb_api;
-GRANT INSERT ON evidence, outbox TO kb_api;
+-- kb_api reads, appends evidence and permission checks, and queues outbox rows. It cannot change
+-- or delete anything, write the search index or relations, or choose a recorded_at, an outbox
+-- state or an ID.
+GRANT SELECT ON repositories, source_bindings, api_clients, evidence, acl_checks, evidence_search,
+    relations TO kb_api;
+GRANT INSERT (evidence_id, repository_id, binding_id, source_provider, source_instance, object_type,
+        native_id, revision, fragment, locator, content_digest, body, retrieved_at, event_time,
+        valid_from, valid_to, sensitivity, acl_version, acl_checked_at, policy_epoch,
+        retention_policy, expires_at, derivation)
+    ON evidence TO kb_api;
+GRANT INSERT (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at)
+    ON acl_checks TO kb_api;
+GRANT INSERT (repository_id, kind, evidence_id) ON outbox TO kb_api;
 
 -- kb_worker processes the outbox and derives the search index and relations. It cannot read
--- api_clients (token hashes) or write evidence. It reads repositories only to check the tenant
--- before it writes.
+-- api_clients (token hashes) or acl_checks, or write evidence. It reads repositories only to check
+-- the tenant before it writes. A relation is written once and never changed; an index entry is
+-- rebuilt in place, and only its content may change, never which evidence or repository it is for.
 GRANT SELECT ON repositories, evidence, outbox, evidence_search, relations TO kb_worker;
 GRANT UPDATE (state, attempts, available_at, last_error_code, updated_at) ON outbox TO kb_worker;
-GRANT INSERT, UPDATE ON evidence_search, relations TO kb_worker;
+GRANT INSERT ON evidence_search, relations TO kb_worker;
+GRANT UPDATE (tsv, indexed_at) ON evidence_search TO kb_worker;

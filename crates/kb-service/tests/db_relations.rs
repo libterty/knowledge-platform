@@ -80,11 +80,11 @@ async fn put_evidence(
     tag: char,
     acl_checked_at: &str,
 ) -> String {
-    sqlx::query_scalar(
-        "INSERT INTO evidence (evidence_id, repository_id, binding_id, object_type, native_id, revision, \
-         locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, acl_version, acl_checked_at, \
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, source_instance, \
+         object_type, native_id, revision, locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, acl_version, acl_checked_at, \
          policy_epoch, retention_policy) \
-         VALUES ('ev-' || repeat($1, 64), $2, $3, 'file', 'src/' || $1 || '.rs', $4, 'https://scm.example.invalid/x', \
+         VALUES ('ev-' || repeat($1, 64), $2, $3, 'scm', 'scm.example.invalid', 'file', 'src/' || $1 || '.rs', $4, 'https://scm.example.invalid/x', \
          'sha256:' || repeat('b', 64), now(), '2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', 'internal', 'acl-1', $5::timestamptz, 1, 'standard') \
          RETURNING evidence_id",
     )
@@ -95,7 +95,9 @@ async fn put_evidence(
     .bind(acl_checked_at)
     .fetch_one(&db.owner)
     .await
-    .unwrap()
+    .unwrap();
+    db.first_acl_check(&id).await;
+    id
 }
 
 async fn world() -> World {
@@ -359,6 +361,64 @@ async fn both_directions_use_their_index() {
         let plan = plan.join("\n");
         assert!(plan.contains(index), "{index} not used:\n{plan}");
     }
+    drop(conn);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn writing_the_same_relation_twice_keeps_one_row_and_returns_its_key() {
+    let w = world().await;
+    let mut conn = w.db.worker.acquire().await.unwrap();
+    let first = insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
+        .await
+        .unwrap();
+    let second = insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
+        .await
+        .unwrap();
+    assert!(first.is_some());
+    assert_eq!(first, second);
+    // Another line range, generation or evidence is another relation.
+    let mut moved = relation(&w.evidence_id, 1);
+    moved.location.line_start = NonZeroU32::new(20).unwrap();
+    moved.location.line_end = NonZeroU32::new(22).unwrap();
+    let third = insert_relation(&w.scope, &mut conn, &repo(), &moved)
+        .await
+        .unwrap();
+    assert!(third.is_some() && third != first);
+    let next_generation =
+        insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 2))
+            .await
+            .unwrap();
+    assert!(next_generation.is_some() && next_generation != first);
+    drop(conn);
+
+    let from = node("symbol", "pkg::caller");
+    assert_eq!(
+        found(&w, &w.scope, Direction::From, &from, 1).await.len(),
+        2
+    );
+    assert_eq!(
+        found(&w, &w.scope, Direction::From, &from, 2).await.len(),
+        1
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_same_relation_from_another_tenant_is_not_a_duplicate_to_return() {
+    let w = world().await;
+    let mut conn = w.db.worker.acquire().await.unwrap();
+    insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
+        .await
+        .unwrap();
+    let other = TenantScope::for_tests("tenant-b");
+    // The existing row is another tenant's: the answer is the same as for evidence that is not theirs.
+    assert_eq!(
+        insert_relation(&other, &mut conn, &repo(), &relation(&w.evidence_id, 1))
+            .await
+            .unwrap(),
+        None
+    );
     drop(conn);
     w.db.finish().await;
 }

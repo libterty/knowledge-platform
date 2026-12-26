@@ -120,6 +120,24 @@ impl TestDb {
     }
 }
 
+impl TestDb {
+    /// Records the ACL fields of an evidence row inserted by hand as its first `acl_checks` row,
+    /// which is what ingest does. A query only sees evidence that has one.
+    pub async fn first_acl_check(&self, evidence_id: &str) {
+        let done = sqlx::query(
+            "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
+             valid_to, expires_at) \
+             SELECT evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at \
+             FROM evidence WHERE evidence_id = $1",
+        )
+        .bind(evidence_id)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1);
+    }
+}
+
 /// A random token and its SHA-256. Only the hash is ever stored.
 pub async fn random_token_hash(pool: &PgPool) -> Vec<u8> {
     let token: String =

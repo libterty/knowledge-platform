@@ -1,7 +1,24 @@
-//! Writing evidence, and reading one record by its identity.
+//! Writing evidence.
 //!
-//! A write adds the evidence row and its outbox row in one transaction. An existing row is never
-//! changed: the same identity with the same digest is `Unchanged`, with another digest `Conflict`.
+//! A write adds the evidence row, its first permission check and its outbox row in one
+//! transaction. An existing row is never changed. The same identity with the same digest is
+//! `Unchanged`: the content is not written again, but what the source says about permissions this
+//! time is appended to `acl_checks`, so a re-check keeps the evidence fresh (see `query` for how
+//! checks are read). The same identity with another digest is `Conflict` and writes nothing.
+//!
+//! `find_by_identity` is for this module's callers inside the crate only. A reader goes through
+//! `query::find`, which applies the tenant, time, retention and permission rules; this lookup
+//! applies none of them but the tenant, so it returns nothing but the digest.
+//!
+//! ```compile_fail,E0603
+//! // Not reachable from outside the crate.
+//! use kb_service::db::evidence::find_by_identity;
+//! ```
+//!
+//! ```
+//! // The public entry point of this module.
+//! use kb_service::db::evidence::write_evidence;
+//! ```
 
 use crate::TenantScope;
 use crate::evidence_id::evidence_id;
@@ -59,7 +76,7 @@ impl From<sqlx::Error> for WriteError {
     }
 }
 
-/// One evidence row as stored.
+/// One evidence row as a reader gets it: the permission fields are the ones in effect (see `query`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct EvidenceRow {
     pub evidence_id: String,
@@ -85,17 +102,6 @@ pub struct EvidenceRow {
     pub expires_at: Option<OffsetDateTime>,
     pub derivation: Option<serde_json::Value>,
 }
-
-/// The columns of [`EvidenceRow`], for a query that aliases the table as `e`.
-macro_rules! evidence_columns {
-    () => {
-        "e.evidence_id, e.repository_id, e.binding_id, e.object_type, e.native_id, e.revision, \
-         e.fragment, e.locator, e.content_digest, e.body, e.retrieved_at, e.event_time, e.recorded_at, \
-         e.valid_from, e.valid_to, e.sensitivity, e.acl_version, e.acl_checked_at, e.policy_epoch, \
-         e.retention_policy, e.expires_at, e.derivation"
-    };
-}
-pub(crate) use evidence_columns;
 
 #[derive(sqlx::FromRow)]
 struct BindingRow {
@@ -177,8 +183,8 @@ fn derive_id(
 async fn insert_evidence(
     conn: &mut PgConnection,
     id: &str,
-    repository_id: i64,
     binding_id: i64,
+    binding: &BindingRow,
     item: &IngestItem,
     policy_epoch: i64,
 ) -> Result<Option<String>, WriteError> {
@@ -189,15 +195,19 @@ async fn insert_evidence(
         .transpose()
         .map_err(|_| WriteError::Invalid("derivation"))?;
     let inserted = sqlx::query_scalar(
-        "INSERT INTO evidence (evidence_id, repository_id, binding_id, object_type, native_id, revision, \
+        "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, source_instance, \
+             object_type, native_id, revision, \
              fragment, locator, content_digest, body, retrieved_at, event_time, valid_from, valid_to, \
              sensitivity, acl_version, acl_checked_at, policy_epoch, retention_policy, expires_at, derivation) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, \
+             $21, $22, $23) \
          ON CONFLICT DO NOTHING RETURNING evidence_id",
     )
     .bind(id)
-    .bind(repository_id)
+    .bind(binding.repository_id)
     .bind(binding_id)
+    .bind(&binding.provider)
+    .bind(&binding.source_instance)
     .bind(item.object.object_type.as_str())
     .bind(item.object.native_id.as_str())
     .bind(item.object.revision.as_str())
@@ -221,6 +231,30 @@ async fn insert_evidence(
     Ok(inserted)
 }
 
+/// Appends what the source says about permissions in this item. Never changes an earlier check.
+async fn insert_acl_check(
+    conn: &mut PgConnection,
+    id: &str,
+    repository_id: i64,
+    item: &IngestItem,
+) -> Result<(), WriteError> {
+    sqlx::query(
+        "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
+             valid_to, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(repository_id)
+    .bind(item.acl_version.as_str())
+    .bind(to_time(item.acl_checked_at)?)
+    .bind(sensitivity_text(item.sensitivity))
+    .bind(to_time_opt(item.valid_to)?)
+    .bind(to_time_opt(item.retention.expires_at)?)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Result<(), WriteError> {
     sqlx::query("INSERT INTO outbox (repository_id, kind, evidence_id) VALUES ($1, $2, $3)")
         .bind(repository_id)
@@ -235,7 +269,12 @@ async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Resul
 ///
 /// The repository, the source and the evidence ID come from the binding row, not from the item.
 /// An item that names another binding or source is refused: a connector cannot write under a
-/// source it is not bound to. The evidence and outbox rows are written in one transaction.
+/// source it is not bound to. The rows are written in one transaction.
+///
+/// For a new identity this writes the evidence, its first permission check and an outbox row.
+/// For a known identity with the same digest it writes only a permission check: the evidence row
+/// stays as it is and nothing is queued. A check can keep evidence fresh and can tighten access;
+/// it cannot loosen it (see `acl_checks` in the migration).
 ///
 /// # Errors
 /// [`WriteError::UnknownBinding`] when the binding is not in the caller's tenant,
@@ -258,19 +297,19 @@ pub async fn write_evidence(
         return Err(WriteError::BindingMismatch);
     }
     let id = derive_id(scope, &binding, item)?;
-    let outcome = if insert_evidence(&mut tx, &id, binding.repository_id, binding_id, item, epoch)
+    let outcome = if insert_evidence(&mut tx, &id, binding_id, &binding, item, epoch)
         .await?
         .is_some()
     {
+        insert_acl_check(&mut tx, &id, binding.repository_id, item).await?;
         enqueue(&mut tx, binding.repository_id, &id).await?;
         WriteOutcome::Created
     } else {
-        let stored: String =
-            sqlx::query_scalar("SELECT content_digest FROM evidence WHERE evidence_id = $1")
-                .bind(&id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if stored == item.content_digest.as_str() {
+        let stored = find_by_identity(scope, &mut tx, binding_id, &item.source, &item.object)
+            .await?
+            .ok_or(WriteError::Invalid("evidence vanished during the write"))?;
+        if stored.content_digest == item.content_digest.as_str() {
+            insert_acl_check(&mut tx, &id, binding.repository_id, item).await?;
             WriteOutcome::Unchanged
         } else {
             WriteOutcome::Conflict
@@ -283,31 +322,145 @@ pub async fn write_evidence(
     })
 }
 
-/// The evidence of `object` in `binding_id`, if the binding is in the caller's tenant.
+/// What the ingest path compares: which row an identity maps to and its digest. Not the body.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub(crate) struct Stored {
+    pub evidence_id: String,
+    pub content_digest: String,
+}
+
+const FIND_BY_IDENTITY_SQL: &str = "SELECT e.evidence_id, e.content_digest FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     WHERE r.tenant_key = $1 AND e.binding_id = $2 AND e.source_provider = $3 \
+       AND e.source_instance = $4 AND e.object_type = $5 AND e.native_id = $6 \
+       AND e.revision = $7 AND e.fragment = $8";
+
+/// The row of `object` as written under `source` in `binding_id`, if the binding is in the
+/// caller's tenant. The key is the unique key of the table, so there is at most one.
 ///
-/// # Errors
-/// Fails when the database refuses the statement.
-pub async fn find_by_identity(
+/// For the comparison in [`write_evidence`] only. It ignores time, retention and permission age,
+/// so it must not feed a reader: it returns no content for that reason.
+pub(crate) async fn find_by_identity(
     scope: &TenantScope,
     conn: &mut PgConnection,
     binding_id: i64,
+    source: &Source,
     object: &Object,
-) -> Result<Option<EvidenceRow>, sqlx::Error> {
-    let sql = concat!(
-        "SELECT ",
-        evidence_columns!(),
-        " FROM evidence e \
-         JOIN repositories r ON r.repository_id = e.repository_id \
-         WHERE r.tenant_key = $1 AND e.binding_id = $2 AND e.object_type = $3 \
-           AND e.native_id = $4 AND e.revision = $5 AND e.fragment = $6"
-    );
-    sqlx::query_as(sql)
+) -> Result<Option<Stored>, sqlx::Error> {
+    sqlx::query_as(FIND_BY_IDENTITY_SQL)
         .bind(scope.tenant_key())
         .bind(binding_id)
+        .bind(source.provider.as_str())
+        .bind(source.instance.as_str())
         .bind(object.object_type.as_str())
         .bind(object.native_id.as_str())
         .bind(object.revision.as_str())
         .bind(object.fragment.as_ref().map_or("", |f| f.as_str()))
         .fetch_optional(conn)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lookup_for_ingest_selects_no_content() {
+        // The select list is everything between SELECT and FROM.
+        let list = FIND_BY_IDENTITY_SQL
+            .split(" FROM ")
+            .next()
+            .unwrap_or_default();
+        assert_eq!(list, "SELECT e.evidence_id, e.content_digest");
+    }
+
+    #[test]
+    fn the_lookup_for_ingest_names_the_tenant_and_the_whole_identity() {
+        for part in [
+            "r.tenant_key = $1",
+            "e.binding_id = $2",
+            "e.source_provider = $3",
+            "e.source_instance = $4",
+            "e.object_type = $5",
+            "e.native_id = $6",
+            "e.revision = $7",
+            "e.fragment = $8",
+        ] {
+            assert!(FIND_BY_IDENTITY_SQL.contains(part), "{part}");
+        }
+    }
+}
+
+/// The lookup against a real database. The integration tests under `tests/` cannot call it.
+#[cfg(all(test, feature = "db-tests"))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod db_tests {
+    use super::*;
+    use serde_json::json;
+
+    use crate::test_support::TestDb;
+
+    fn item(instance: &str, native_id: &str) -> IngestItem {
+        serde_json::from_value(json!({
+            "binding": "tracker-east",
+            "source": {"provider": "tracker", "instance": instance},
+            "object": {"type": "issue", "native_id": native_id, "revision": "3"},
+            "locator": "https://tracker.example.invalid/issues/42?rev=3",
+            "content_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "retrieved_at": "2026-01-04T08:00:00Z",
+            "event_time": "2026-01-03T00:00:00Z",
+            "valid_from": "2026-01-03T00:00:00Z",
+            "sensitivity": "restricted",
+            "acl_version": "acl-1",
+            "acl_checked_at": "2026-01-04T08:00:00Z",
+            "retention": {"policy": "standard"},
+            "content": "SECRET-BODY-TEXT"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn it_returns_the_digest_and_never_the_body_inside_the_tenant_only() {
+        let db = TestDb::migrated().await;
+        let repository = db
+            .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+            .await;
+        let east = db
+            .binding(
+                repository,
+                "tracker-east",
+                ("tracker", "tracker-east.example.invalid"),
+                3600,
+            )
+            .await;
+        let scope = TenantScope::new("tenant-a");
+        let it = item("tracker-east.example.invalid", "42");
+        let written = write_evidence(&scope, &db.api, east, &it, 1).await.unwrap();
+        let mut conn = db.api.acquire().await.unwrap();
+
+        let found = find_by_identity(&scope, &mut conn, east, &it.source, &it.object)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.evidence_id, written.evidence_id);
+        assert_eq!(found.content_digest, it.content_digest.as_str());
+        assert!(!format!("{found:?}").contains("SECRET-BODY-TEXT"));
+
+        let other_tenant = TenantScope::new("tenant-b");
+        assert!(
+            find_by_identity(&other_tenant, &mut conn, east, &it.source, &it.object)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let other_source = item("tracker-west.example.invalid", "42");
+        assert!(
+            find_by_identity(&scope, &mut conn, east, &other_source.source, &it.object)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(conn);
+        db.finish().await;
+    }
 }

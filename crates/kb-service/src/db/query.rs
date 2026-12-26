@@ -7,19 +7,30 @@
 //!   (`valid_to` is exclusive); `as_of` defaults to now;
 //! - retention: evidence past `expires_at` is gone, also for a replay;
 //! - permission age: a check older than the binding's `max_permission_age_seconds` excludes the
-//!   evidence, also for a replay. The result carries the gap [`GAP_PERMISSION_UNVERIFIED`] when
-//!   something was excluded for that reason, with no count and no name.
+//!   evidence, also for a replay.
+//!
+//! Permissions are read from `acl_checks`, not from the evidence row (see the migration). Per
+//! piece of evidence, the latest check gives the permission age and the ACL version. The
+//! sensitivity is the strictest ever recorded, and `valid_to` and `expires_at` are the earliest
+//! ever recorded, so a later check can only tighten access. Evidence with no check is not visible.
+//!
+//! The result carries the gap [`GAP_PERMISSION_UNVERIFIED`] when the repository holds evidence
+//! whose permission check is too old. The gap is a fact about the repository, not about the
+//! question: it does not look at `text`, `objects` or `as_of`, and has no count and no name.
+//! Otherwise a caller could ask "does the stale evidence contain this word" and read the answer
+//! from the gap. Retention is the one thing it respects, because evidence past its `expires_at`
+//! is gone and is not reported as anything.
 //!
 //! The permission rule is the same as `kb_contract::is_permission_stale`: exactly the maximum age
 //! is fresh, one second more is stale, a check dated in the future is stale.
 
-use super::evidence::{EvidenceRow, evidence_columns};
+use super::evidence::EvidenceRow;
 use crate::TenantScope;
 use kb_contract::{Object, RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
 use time::OffsetDateTime;
 
-/// The gap reported when evidence was left out because its permission check is too old.
+/// The gap reported when the repository holds evidence whose permission check is too old.
 pub const GAP_PERMISSION_UNVERIFIED: &str = "permission_unverified";
 
 /// The most rows one call returns, whatever `limit` asks for.
@@ -27,7 +38,7 @@ pub const MAX_LIMIT: u32 = 500;
 
 /// Predicates shared with the relation queries. Parameters: `$1` tenant, `$2` org, `$3` provider
 /// instance, `$4` repository, `$5` as-of time, `$6` now. Tables: `e` evidence, `r` repositories,
-/// `b` source_bindings.
+/// `b` source_bindings, `a` the permission state in effect ([`acl_join`]).
 macro_rules! scope_where {
     () => {
         "r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4"
@@ -35,16 +46,42 @@ macro_rules! scope_where {
 }
 macro_rules! window_where {
     () => {
-        "e.recorded_at <= $5 AND e.valid_from <= $5 AND (e.valid_to IS NULL OR e.valid_to > $5) \
-         AND (e.expires_at IS NULL OR e.expires_at > $6)"
+        "e.recorded_at <= $5 AND e.valid_from <= $5 AND (a.valid_to IS NULL OR a.valid_to > $5) \
+         AND (a.expires_at IS NULL OR a.expires_at > $6)"
     };
 }
+/// The permission check of `a` is too old at the time in parameter `$now`.
 macro_rules! stale_expr {
-    () => {
-        "(e.acl_checked_at > $6 OR e.acl_checked_at + make_interval(secs => b.max_permission_age_seconds) < $6)"
+    ($now:literal) => {
+        concat!(
+            "(a.acl_checked_at > ",
+            $now,
+            " OR a.acl_checked_at + make_interval(secs => b.max_permission_age_seconds) < ",
+            $now,
+            ")"
+        )
     };
 }
-pub(crate) use {scope_where, stale_expr, window_where};
+/// Joins `a`: for each piece of evidence `e`, the permission state in effect from its checks.
+/// No row when the evidence has no check. The sensitivity rank puts a level this version does not
+/// know, `unknown` included, with `restricted`.
+macro_rules! acl_join {
+    () => {
+        "JOIN LATERAL ( \
+             SELECT (array_agg(c.acl_version ORDER BY c.acl_checked_at DESC, c.acl_check_id DESC))[1] AS acl_version, \
+                    max(c.acl_checked_at) AS acl_checked_at, \
+                    (array_agg(c.sensitivity ORDER BY \
+                        CASE c.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1 \
+                                           WHEN 'confidential' THEN 2 ELSE 3 END DESC, c.sensitivity))[1] AS sensitivity, \
+                    min(c.valid_to) AS valid_to, \
+                    min(c.expires_at) AS expires_at \
+             FROM acl_checks c \
+             WHERE c.evidence_id = e.evidence_id AND c.repository_id = e.repository_id \
+             HAVING count(*) > 0 \
+         ) a ON true"
+    };
+}
+pub(crate) use {acl_join, scope_where, stale_expr, window_where};
 
 /// Binds `$1` to `$6` of the shared predicates.
 macro_rules! bind_scope {
@@ -118,31 +155,49 @@ pub struct Found {
     pub gaps: Vec<&'static str>,
 }
 
-macro_rules! evidence_query {
-    ($columns:expr, $stale:expr, $tail:expr) => {
-        concat!(
-            "SELECT ", $columns, " FROM evidence e \
-             JOIN repositories r ON r.repository_id = e.repository_id \
-             JOIN source_bindings b ON b.binding_id = e.binding_id \
-             WHERE ", scope_where!(), " AND ", window_where!(), " AND ", $stale, " \
-             AND ($7::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
-                  (SELECT * FROM unnest($7::text[], $8::text[], $9::text[], $10::text[]))) \
-             AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
-                  WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
-                    AND s.tsv @@ websearch_to_tsquery('simple', $11::text))) ",
-            $tail
-        )
+/// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect.
+macro_rules! effective_columns {
+    () => {
+        "e.evidence_id, e.repository_id, e.binding_id, e.object_type, e.native_id, e.revision, \
+         e.fragment, e.locator, e.content_digest, e.body, e.retrieved_at, e.event_time, e.recorded_at, \
+         e.valid_from, a.valid_to, a.sensitivity, a.acl_version, a.acl_checked_at, e.policy_epoch, \
+         e.retention_policy, a.expires_at, e.derivation"
     };
 }
 
-const FRESH_SQL: &str = evidence_query!(
-    evidence_columns!(),
-    concat!("NOT ", stale_expr!()),
-    "ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
+const FRESH_SQL: &str = concat!(
+    "SELECT ",
+    effective_columns!(),
+    " FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND ",
+    window_where!(),
+    " AND NOT ",
+    stale_expr!("$6"),
+    " \
+     AND ($7::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
+          (SELECT * FROM unnest($7::text[], $8::text[], $9::text[], $10::text[]))) \
+     AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
+          WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
+            AND s.tsv @@ websearch_to_tsquery('simple', $11::text))) \
+     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
 );
+
+/// Whether the repository holds retained evidence with a stale check. Parameters: `$1` to `$4`
+/// the repository, `$5` now. Nothing the caller chose goes in: no text, no objects, no as-of time.
 const STALE_SQL: &str = concat!(
-    "SELECT EXISTS (",
-    evidence_query!("1", stale_expr!(), ""),
+    "SELECT EXISTS (SELECT 1 FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND (a.expires_at IS NULL OR a.expires_at > $5) AND ",
+    stale_expr!("$5"),
     ")"
 );
 
@@ -193,12 +248,12 @@ pub async fn find(
         .bind(limit)
         .fetch_all(&mut *conn)
         .await?;
-    let stale_exists: bool = bind_scope!(sqlx::query_scalar(STALE_SQL), params)
-        .bind(&types)
-        .bind(&ids)
-        .bind(&revisions)
-        .bind(&fragments)
-        .bind(filter.text)
+    let stale_exists: bool = sqlx::query_scalar(STALE_SQL)
+        .bind(&params.tenant)
+        .bind(&params.org)
+        .bind(&params.provider_instance)
+        .bind(&params.repository)
+        .bind(params.now)
         .fetch_one(conn)
         .await?;
     let gaps = if stale_exists {

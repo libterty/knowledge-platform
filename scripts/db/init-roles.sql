@@ -14,6 +14,8 @@ CREATE ROLE kb_worker LOGIN;
 
 CREATE DATABASE kb OWNER kb_owner;
 
+-- Nothing on the database is left to PUBLIC: not CONNECT, and not the default TEMPORARY right
+-- (and CREATE, which PostgreSQL does not give PUBLIC today but did not always).
 -- Only these three roles may connect.
-REVOKE CONNECT ON DATABASE kb FROM PUBLIC;
+REVOKE ALL ON DATABASE kb FROM PUBLIC;
 GRANT CONNECT ON DATABASE kb TO kb_owner, kb_api, kb_worker;
