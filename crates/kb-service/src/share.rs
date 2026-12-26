@@ -22,6 +22,7 @@ use kb_contract::{
     ContentDigest, Derivation, Evidence, EvidenceId, Locator, NonEmpty, Object, QueryItem,
     Recipient, Retention, Scope, Source, Timestamp,
 };
+use std::future::Future;
 use time::OffsetDateTime;
 
 /// The total excerpt budget of a response when the request names none.
@@ -156,6 +157,64 @@ fn excerpt_allowed_at(sensitivity: &str) -> bool {
     matches!(sensitivity, "public" | "internal" | "confidential")
 }
 
+/// The most characters of excerpt a response may hold: the request's value, or the default, never
+/// above [`MAX_EXCERPT_CHARS`].
+#[must_use]
+pub fn excerpt_budget(max_excerpt_chars: Option<u32>) -> usize {
+    max_excerpt_chars
+        .map_or(DEFAULT_EXCERPT_CHARS, |n| {
+            usize::try_from(n).unwrap_or(usize::MAX)
+        })
+        .min(MAX_EXCERPT_CHARS)
+}
+
+/// Whether this row may have an excerpt at all: its sensitivity allows it and every recipient may
+/// receive it. Decided from metadata, before any body is read.
+#[must_use]
+pub fn excerpt_eligible(row: &EvidenceRow, recipients: &[Recipient]) -> bool {
+    excerpt_allowed_at(&row.sensitivity)
+        && recipients_allowed(recipients, row.external_model, &row.model_regions)
+}
+
+/// Where bodies come from: the database in the service, a stand-in in a test.
+pub trait BodySource {
+    type Error;
+
+    /// At most `max_chars` characters of the body of `evidence_id`.
+    fn fetch(
+        &mut self,
+        evidence_id: &str,
+        max_chars: usize,
+    ) -> impl Future<Output = Result<Option<String>, Self::Error>> + Send;
+}
+
+/// Fills in the body of the rows that may be shared, one at a time and in order, each asking for at
+/// most what is left of the budget, and stops once the budget is spent. Rows that may not be shared,
+/// have no body, or come after the budget is gone are never fetched.
+///
+/// # Errors
+/// The first error the source returns.
+pub async fn attach_bodies<S: BodySource + Send>(
+    rows: &mut [EvidenceRow],
+    ctx: &ShareContext<'_>,
+    source: &mut S,
+) -> Result<(), S::Error> {
+    let mut remaining = excerpt_budget(ctx.max_excerpt_chars);
+    for row in rows.iter_mut() {
+        if remaining == 0 {
+            break;
+        }
+        if !row.has_body || !excerpt_eligible(row, ctx.recipients) {
+            continue;
+        }
+        if let Some(body) = source.fetch(&row.evidence_id, remaining).await? {
+            remaining = remaining.saturating_sub(body.chars().count());
+            row.body = Some(body);
+        }
+    }
+    Ok(())
+}
+
 /// The excerpt of one item, or why there is none. `remaining` is what is left of the total budget.
 fn excerpt_for(
     row: &EvidenceRow,
@@ -163,9 +222,9 @@ fn excerpt_for(
     allowed: bool,
     remaining: &mut usize,
 ) -> (Option<String>, Option<&'static str>) {
-    let Some(body) = row.body.as_deref().filter(|body| !body.is_empty()) else {
+    if !row.has_body {
         return (None, None);
-    };
+    }
     if !sensitivity_ok {
         return (None, Some(WITHHELD_SENSITIVITY));
     }
@@ -175,6 +234,11 @@ fn excerpt_for(
     if *remaining == 0 {
         return (None, Some(WITHHELD_BUDGET));
     }
+    // A body is only here when the excerpt step fetched it, which it does for rows that pass the
+    // checks above and only while the budget lasts.
+    let Some(body) = row.body.as_deref().filter(|body| !body.is_empty()) else {
+        return (None, None);
+    };
     let cut = truncate_chars(body, *remaining);
     *remaining -= cut.chars().count();
     (Some(cut.to_owned()), None)
@@ -183,12 +247,7 @@ fn excerpt_for(
 /// Builds the response items from rows that passed the second permission check.
 #[must_use]
 pub fn share(rows: Vec<EvidenceRow>, ctx: &ShareContext<'_>) -> Shared {
-    let mut remaining = ctx
-        .max_excerpt_chars
-        .map_or(DEFAULT_EXCERPT_CHARS, |n| {
-            usize::try_from(n).unwrap_or(usize::MAX)
-        })
-        .min(MAX_EXCERPT_CHARS);
+    let mut remaining = excerpt_budget(ctx.max_excerpt_chars);
     let mut shared = Shared {
         items: Vec::with_capacity(rows.len()),
         gaps: Vec::new(),
@@ -256,6 +315,7 @@ mod tests {
             fragment: String::new(),
             locator: "https://tracker-east.example.invalid/issues/42".into(),
             content_digest: format!("sha256:{}", "b".repeat(64)),
+            has_body: body.is_some_and(|b| !b.is_empty()),
             body: body.map(str::to_owned),
             retrieved_at: at,
             event_time: Some(at),
@@ -580,5 +640,103 @@ mod tests {
         assert_eq!(shared.items.len(), 1);
         assert_eq!(shared.gaps, [GAP_ITEM_UNAVAILABLE]);
         assert!(shared.incomplete);
+    }
+
+    /// Stands in for the database: returns up to `n` characters of a body of `size` characters and
+    /// records every request.
+    struct Fetcher {
+        size: usize,
+        calls: Vec<(String, usize)>,
+    }
+
+    impl Fetcher {
+        fn new(size: usize) -> Self {
+            Self {
+                size,
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl BodySource for Fetcher {
+        type Error = &'static str;
+
+        async fn fetch(&mut self, id: &str, n: usize) -> Result<Option<String>, &'static str> {
+            if self.size == usize::MAX {
+                return Err("timed out");
+            }
+            self.calls.push((id.to_owned(), n));
+            Ok(Some("y".repeat(self.size.min(n))))
+        }
+    }
+
+    fn numbered(n: usize) -> Vec<EvidenceRow> {
+        (0..n)
+            .map(|i| EvidenceRow {
+                evidence_id: format!("ev-{i:064}"),
+                body: None,
+                has_body: true,
+                ..row("x", Some("placeholder"))
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn no_body_is_fetched_when_no_recipient_is_named() {
+        let mut rows = numbered(20);
+        let mut fetcher = Fetcher::new(1_000_000);
+        let repo = repo();
+        let ctx = context(&repo, &[], None);
+        attach_bodies(&mut rows, &ctx, &mut fetcher).await.unwrap();
+        assert!(fetcher.calls.is_empty());
+        assert!(rows.iter().all(|r| r.body.is_none()));
+        // The response still says what is missing and why.
+        let shared = share(rows, &ctx);
+        assert_eq!(shared.gaps, [GAP_EXCERPT_WITHHELD]);
+        assert!(shared.items.iter().all(|i| i.excerpt_withheld.is_some()));
+    }
+
+    #[tokio::test]
+    async fn no_body_is_fetched_for_evidence_that_may_not_be_shared_or_has_none() {
+        let mut rows = numbered(3);
+        rows[0].sensitivity = "restricted".into();
+        rows[1].has_body = false;
+        let mut fetcher = Fetcher::new(10);
+        let recipients = [person()];
+        let repo = repo();
+        let ctx = context(&repo, &recipients, None);
+        attach_bodies(&mut rows, &ctx, &mut fetcher).await.unwrap();
+        let asked: Vec<&str> = fetcher.calls.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(asked, [rows[2].evidence_id.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn bodies_are_fetched_in_order_each_limited_to_what_is_left_until_the_budget_is_spent() {
+        let mut rows = numbered(6);
+        let mut fetcher = Fetcher::new(500);
+        let recipients = [person()];
+        let repo = repo();
+        let ctx = context(&repo, &recipients, Some(800));
+        attach_bodies(&mut rows, &ctx, &mut fetcher).await.unwrap();
+        let limits: Vec<usize> = fetcher.calls.iter().map(|(_, n)| *n).collect();
+        assert_eq!(limits, [800, 300]);
+        let shared = share(rows, &ctx);
+        let chars: Vec<usize> = shared
+            .items
+            .iter()
+            .map(|i| i.excerpt.as_ref().map_or(0, |e| e.chars().count()))
+            .collect();
+        assert_eq!(chars, [500, 300, 0, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_stops_the_attachment_with_its_error() {
+        let mut rows = numbered(2);
+        let recipients = [person()];
+        let repo = repo();
+        let ctx = context(&repo, &recipients, None);
+        let mut failing = Fetcher::new(usize::MAX);
+        let result = attach_bodies(&mut rows, &ctx, &mut failing).await;
+        assert_eq!(result, Err("timed out"));
     }
 }

@@ -151,12 +151,14 @@ pub struct Found {
     pub gaps: Vec<&'static str>,
 }
 
-/// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect.
+/// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect. The body is
+/// not among them (see [`excerpt`]); `has_body` says whether there is one.
 macro_rules! effective_columns {
     () => {
         "e.evidence_id, e.repository_id, e.binding_id, b.binding_key, e.source_provider, \
          e.source_instance, b.external_model, b.model_regions, e.object_type, e.native_id, e.revision, \
-         e.fragment, e.locator, e.content_digest, e.body, e.retrieved_at, e.event_time, e.recorded_at, \
+         e.fragment, e.locator, e.content_digest, NULL::text AS body, \
+         (e.body IS NOT NULL AND e.body <> '') AS has_body, e.retrieved_at, e.event_time, e.recorded_at, \
          e.valid_from, a.valid_to, a.sensitivity, a.acl_version, a.acl_checked_at, e.policy_epoch, \
          e.retention_policy, a.expires_at, e.derivation"
     };
@@ -402,6 +404,31 @@ pub async fn database_now(conn: &mut PgConnection) -> Result<Timestamp, sqlx::Er
 #[must_use]
 pub fn as_of_is_future(as_of: Timestamp, now: Timestamp) -> bool {
     as_of > now
+}
+
+/// The first `max_chars` characters of one piece of evidence's body, cut in the database so a long
+/// body never travels. `None` when the evidence is not in the caller's tenant or has no body. The
+/// caller has already decided that this evidence may be shared: this applies the tenant, nothing else.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn excerpt(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    evidence_id: &str,
+    max_chars: usize,
+) -> Result<Option<String>, sqlx::Error> {
+    let max = i32::try_from(max_chars).unwrap_or(i32::MAX);
+    let body: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT left(e.body, $3) FROM evidence e JOIN repositories r ON r.repository_id = e.repository_id \
+         WHERE r.tenant_key = $1 AND e.evidence_id = $2",
+    )
+    .bind(scope.tenant_key())
+    .bind(evidence_id)
+    .bind(max)
+    .fetch_optional(conn)
+    .await?;
+    Ok(body.flatten())
 }
 
 #[cfg(test)]

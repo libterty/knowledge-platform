@@ -103,7 +103,11 @@ pub struct EvidenceRow {
     pub fragment: String,
     pub locator: String,
     pub content_digest: String,
+    /// The body, or its first characters. A query leaves it `None` and the excerpt step fills it in
+    /// for the rows that may be shared (see `query::excerpt`): a body can be 512 KiB.
     pub body: Option<String>,
+    /// Whether the stored body is there and not empty. Read without reading the body.
+    pub has_body: bool,
     pub retrieved_at: OffsetDateTime,
     pub event_time: Option<OffsetDateTime>,
     pub recorded_at: OffsetDateTime,

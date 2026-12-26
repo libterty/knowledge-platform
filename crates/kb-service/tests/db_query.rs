@@ -13,7 +13,7 @@ use common::TestDb;
 use kb_contract::{NonEmpty, Object, RepoRef, Timestamp};
 use kb_service::TenantScope;
 use kb_service::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, find, recheck,
+    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, excerpt, find, recheck,
 };
 use kb_service::db::search::index_evidence;
 
@@ -1161,5 +1161,77 @@ async fn a_sensitivity_tightened_after_the_first_read_withholds_the_excerpt() {
         Some("sensitivity")
     );
     assert!(shared.incomplete);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_find_carries_no_body_and_an_excerpt_is_cut_in_the_database() {
+    let w = world().await;
+    let huge: &'static str = Box::leak("word ".repeat(400_000).into_boxed_str()); // 2 MB
+    let id = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: huge,
+            ..ev("big")
+        },
+    )
+    .await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "",
+            ..ev("empty")
+        },
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, source_instance, \
+         object_type, native_id, revision, locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, \
+         acl_version, acl_checked_at, policy_epoch, retention_policy) \
+         SELECT 'ev-' || repeat('9', 64), repository_id, binding_id, source_provider, source_instance, object_type, 'null-body', \
+         revision, locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, acl_version, acl_checked_at, \
+         policy_epoch, retention_policy FROM evidence WHERE native_id = 'big'",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    w.db.first_acl_check(&format!("ev-{}", "9".repeat(64)))
+        .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert_eq!(found.items.len(), 3);
+    assert!(
+        found.items.iter().all(|row| row.body.is_none()),
+        "no body travels with the metadata"
+    );
+    let has: std::collections::BTreeMap<&str, bool> = found
+        .items
+        .iter()
+        .map(|row| (row.native_id.as_str(), row.has_body))
+        .collect();
+    assert!(has["big"]);
+    assert!(!has["empty"]);
+    assert!(!has["null-body"]);
+    // The database cuts the excerpt: at most the characters asked for, on character boundaries.
+    let cut = excerpt(&scope, &mut conn, &id, 800).await.unwrap().unwrap();
+    assert_eq!(cut.chars().count(), 800);
+    assert!(huge.starts_with(&cut));
+    assert_eq!(
+        excerpt(&scope, &mut conn, &id, 3).await.unwrap().as_deref(),
+        Some("wor")
+    );
+    // Another tenant gets nothing, even by ID.
+    let other = TenantScope::for_tests("tenant-b");
+    assert_eq!(excerpt(&other, &mut conn, &id, 800).await.unwrap(), None);
+    drop(conn);
     w.db.finish().await;
 }

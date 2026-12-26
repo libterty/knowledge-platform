@@ -327,6 +327,12 @@ async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
         )
         .await
         .unwrap();
+        // A trigger now forbids renaming a binding. The write path still checks, for rows renamed
+        // before it existed, so the trigger is switched off to build that case.
+        sqlx::query("ALTER TABLE source_bindings DISABLE TRIGGER source_bindings_keep_identity")
+            .execute(&f.db.owner)
+            .await
+            .unwrap();
         sqlx::query(
             "UPDATE source_bindings SET binding_key = 'tracker-renamed' WHERE binding_id = $1",
         )

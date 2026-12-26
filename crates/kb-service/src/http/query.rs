@@ -23,9 +23,9 @@ use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
     Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, as_of_is_future, database_now,
-    find_gaps, find_rows, recheck, repository_id,
+    excerpt, find_gaps, find_rows, recheck, repository_id,
 };
-use crate::share::{ShareContext, share};
+use crate::share::{BodySource, ShareContext, attach_bodies, share};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -191,7 +191,8 @@ async fn answer(
         // No snapshot exists yet, and a revision is never answered from the default branch.
         return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));
     }
-    let (rows, gaps) = read_twice(&principal.scope, &mut tx, budget, &request).await?;
+    let (mut rows, gaps) = read_twice(&principal.scope, &mut tx, budget, &request).await?;
+    fetch_excerpts(&principal.scope, &mut tx, budget, &request, &mut rows).await?;
     tx.commit().await?;
     Ok(share_rows(&principal.scope, &request, rows, gaps))
 }
@@ -297,27 +298,68 @@ async fn read_twice(
     Ok((rows, gaps))
 }
 
+fn share_context<'a>(scope: &'a TenantScope, request: &'a QueryRequest) -> ShareContext<'a> {
+    let reason = match (&request.objects, &request.text) {
+        (Some(_), _) => "requested_object",
+        (None, Some(_)) => "text_match",
+        (None, None) => "recent",
+    };
+    ShareContext {
+        tenant: scope.tenant_key(),
+        repo: &request.repo,
+        recipients: request.recipients.as_deref().unwrap_or_default(),
+        max_excerpt_chars: request.max_excerpt_chars.map(NonZeroU32::get),
+        reason,
+    }
+}
+
+/// Reads the bodies of the rows that may be shared, after both permission reads and only for them,
+/// each cut in the database to what is left of the excerpt budget. Each statement gets what is
+/// left of the deadline. A query that may share nothing reads no body at all.
+async fn fetch_excerpts(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    rows: &mut [EvidenceRow],
+) -> Result<(), Stop> {
+    let ctx = share_context(scope, request);
+    let mut source = PgBodies {
+        scope,
+        conn,
+        budget,
+    };
+    attach_bodies(rows, &ctx, &mut source).await?;
+    Ok(())
+}
+
+/// Bodies from the database, each statement limited to what is left of the deadline.
+struct PgBodies<'a> {
+    scope: &'a TenantScope,
+    conn: &'a mut PgConnection,
+    budget: Budget,
+}
+
+impl BodySource for PgBodies<'_> {
+    type Error = sqlx::Error;
+
+    async fn fetch(
+        &mut self,
+        evidence_id: &str,
+        max_chars: usize,
+    ) -> Result<Option<String>, sqlx::Error> {
+        self.budget.arm(self.conn).await?;
+        excerpt(self.scope, self.conn, evidence_id, max_chars).await
+    }
+}
+
 fn share_rows(
     scope: &TenantScope,
     request: &QueryRequest,
     rows: Vec<EvidenceRow>,
     mut gaps: Vec<&'static str>,
 ) -> QueryResponse {
-    let reason = match (&request.objects, &request.text) {
-        (Some(_), _) => "requested_object",
-        (None, Some(_)) => "text_match",
-        (None, None) => "recent",
-    };
-    let shared = share(
-        rows,
-        &ShareContext {
-            tenant: scope.tenant_key(),
-            repo: &request.repo,
-            recipients: request.recipients.as_deref().unwrap_or_default(),
-            max_excerpt_chars: request.max_excerpt_chars.map(NonZeroU32::get),
-            reason,
-        },
-    );
+    let shared = share(rows, &share_context(scope, request));
     for gap in shared.gaps {
         if !gaps.contains(&gap) {
             gaps.push(gap);
