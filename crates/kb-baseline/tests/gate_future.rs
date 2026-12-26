@@ -9,7 +9,7 @@
 mod common;
 
 use common::{load_gates, run, tempdir};
-use kb_baseline::gate::future::{self, Report};
+use kb_baseline::gate::future::{self, Position, Report, Section};
 use kb_baseline::gitbuild;
 use kb_baseline::review_output::{Citation, ReviewOutput};
 
@@ -106,14 +106,40 @@ fn withdrawn_concerns_and_anchors_are_checked_too() {
 fn what_cannot_be_resolved_passes_the_gate_and_is_recorded() {
     let report = report(&["unresolved"]);
     assert!(report.violations.is_empty());
+    let shown: Vec<String> = report.unresolved.iter().map(ToString::to_string).collect();
     assert_eq!(
-        report.unresolved,
+        shown,
         [
             "runs[0].findings[0].citations[2]",
             "runs[0].findings[0].citations[3]",
             "runs[0].findings[0].citations[4]",
         ]
     );
+}
+
+#[test]
+fn unresolved_references_are_structured_so_scoring_need_not_parse_text() {
+    let report = report(&["unresolved"]);
+    let first = report.unresolved.first().expect("one unresolved");
+    assert_eq!(
+        *first,
+        Position {
+            run: 0,
+            section: Section::Findings,
+            item: 0,
+            citation: Some(2)
+        }
+    );
+    let anchor = Position {
+        citation: None,
+        ..first.clone()
+    };
+    assert_eq!(anchor.to_string(), "runs[0].findings[0].anchor");
+    let withdrawn = Position {
+        section: Section::Withdrawn,
+        ..first.clone()
+    };
+    assert_eq!(withdrawn.to_string(), "runs[0].withdrawn[0].citations[2]");
 }
 
 #[test]
@@ -143,9 +169,9 @@ fn citing(evidence_id: &str, locator: Option<&str>) -> ReviewOutput {
     output
 }
 
-fn place(report: &Report) -> (Vec<&str>, Vec<&str>) {
+fn place(report: &Report) -> (Vec<&str>, Vec<String>) {
     let violations = report.violations.iter().map(|v| v.location.as_str());
-    let unresolved = report.unresolved.iter().map(String::as_str);
+    let unresolved = report.unresolved.iter().map(ToString::to_string);
     (violations.collect(), unresolved.collect())
 }
 
@@ -191,7 +217,7 @@ fn an_id_and_a_locator_of_different_past_records_are_unresolved() {
     let report = report_of(&[citing("ev-42-v3", Some(OTHER_PAST_LOCATOR))]);
     assert_eq!(
         place(&report),
-        (vec![], vec!["runs[0].findings[0].citations[1]"])
+        (vec![], vec!["runs[0].findings[0].citations[1]".to_owned()])
     );
 }
 
@@ -201,12 +227,12 @@ fn a_locator_nobody_recorded_is_unresolved() {
     let report = report_of(&[citing("ev-42-v3", Some(unknown))]);
     assert_eq!(
         place(&report),
-        (vec![], vec!["runs[0].findings[0].citations[1]"])
+        (vec![], vec!["runs[0].findings[0].citations[1]".to_owned()])
     );
     let no_id = report_of(&[citing("ev-nobody", Some(OWN_LOCATOR))]);
     assert_eq!(
         place(&no_id),
-        (vec![], vec!["runs[0].findings[0].citations[1]"])
+        (vec![], vec!["runs[0].findings[0].citations[1]".to_owned()])
     );
 }
 

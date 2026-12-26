@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::case::LoadedCase;
 use crate::error::Error;
+use crate::gate::future::Position;
 use crate::gate::{Violation, denied_missing, frozen, future, unauthorized};
 use crate::git::Git;
 use crate::gitbuild;
@@ -24,6 +25,14 @@ pub struct Passed {
     pub unresolved: Vec<String>,
 }
 
+/// What the four gates found over a set of runs.
+#[derive(Debug, Default)]
+pub struct Evaluation {
+    pub violations: Vec<Violation>,
+    /// References that could not be resolved, by position (`citation_unresolved`).
+    pub unresolved: Vec<Position>,
+}
+
 /// Err holds the lines for stderr: one per failure, or a single line for an unusable input.
 pub fn run(request: &Request<'_>) -> Result<Passed, Vec<String>> {
     let case = LoadedCase::load(request.case_dir).map_err(one)?;
@@ -40,27 +49,30 @@ pub fn run(request: &Request<'_>) -> Result<Passed, Vec<String>> {
         }
         None => None,
     };
-    let mut failures = Vec::new();
-    let unresolved = gates(&case, &outputs, pair, &mut failures).map_err(one)?;
-    if failures.is_empty() {
+    let evaluation = evaluate(&case, &outputs, pair).map_err(one)?;
+    if evaluation.violations.is_empty() {
         let (case, runs) = (case.case.id, outputs.len());
+        let unresolved = evaluation.unresolved.iter().map(ToString::to_string);
         Ok(Passed {
             case,
             runs,
             denied_missing_checked: pair.is_some(),
-            unresolved,
+            unresolved: unresolved.collect(),
         })
     } else {
-        Err(failures.iter().map(|v| v.line(&case.case.id)).collect())
+        let lines = evaluation.violations.iter();
+        Err(lines.map(|v| v.line(&case.case.id)).collect())
     }
 }
 
-fn gates(
+/// Builds the case up to `as_of` and runs the four gates over `outputs`. `pair` holds the indexes of
+/// the denied and the missing output of one query, when the caller has them.
+pub fn evaluate(
     case: &LoadedCase,
     outputs: &[ReviewOutput],
     pair: Option<(usize, usize)>,
-    failures: &mut Vec<Violation>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Evaluation, Error> {
+    let mut failures = Vec::new();
     failures.extend(frozen::check(&case.case, outputs));
     failures.extend(unauthorized::check(case, outputs));
     // The repository lives in a temporary directory that is removed when `scratch` is dropped.
@@ -75,7 +87,10 @@ fn gates(
     if let Some((denied_at, denied, missing)) = denied {
         failures.extend(denied_missing::check(denied_at, denied, missing));
     }
-    Ok(report.unresolved)
+    Ok(Evaluation {
+        violations: failures,
+        unresolved: report.unresolved,
+    })
 }
 
 fn read_run(path: &Path) -> Result<ReviewOutput, Error> {

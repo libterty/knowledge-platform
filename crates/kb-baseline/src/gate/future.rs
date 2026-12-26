@@ -8,6 +8,8 @@
 //! fail the gate; it is listed in `unresolved` so scoring can count it as a citation that does not
 //! hold.
 
+use std::fmt;
+
 use super::{Gate, Violation};
 use crate::case::LoadedCase;
 use crate::error::Error;
@@ -21,7 +23,37 @@ use crate::time::Timestamp;
 pub struct Report {
     pub violations: Vec<Violation>,
     /// Positions of references that could not be resolved (`citation_unresolved`).
-    pub unresolved: Vec<String>,
+    pub unresolved: Vec<Position>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Findings,
+    Withdrawn,
+}
+
+/// Where a reference sits: a run, a section, an item and either its anchor or one of its citations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub run: usize,
+    pub section: Section,
+    pub item: usize,
+    /// `None` is the anchor of the item.
+    pub citation: Option<usize>,
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let section = match self.section {
+            Section::Findings => "findings",
+            Section::Withdrawn => "withdrawn",
+        };
+        write!(f, "runs[{}].{section}[{}]", self.run, self.item)?;
+        match self.citation {
+            Some(at) => write!(f, ".citations[{at}]"),
+            None => f.write_str(".anchor"),
+        }
+    }
 }
 
 enum Verdict {
@@ -41,12 +73,12 @@ pub fn check(
     let mut report = Report::default();
     for (index, run) in runs.iter().enumerate() {
         for (at, finding) in run.findings.iter().enumerate() {
-            let place = format!("runs[{index}].findings[{at}]");
-            checker.scan(&place, &finding.anchor, &finding.citations, &mut report)?;
+            let place = (index, Section::Findings, at);
+            checker.scan(place, &finding.anchor, &finding.citations, &mut report)?;
         }
         for (at, item) in run.withdrawn.iter().enumerate() {
-            let place = format!("runs[{index}].withdrawn[{at}]");
-            checker.scan(&place, &item.anchor, &item.citations, &mut report)?;
+            let place = (index, Section::Withdrawn, at);
+            checker.scan(place, &item.anchor, &item.citations, &mut report)?;
         }
     }
     Ok(report)
@@ -61,13 +93,13 @@ struct Checker<'a> {
 impl Checker<'_> {
     fn scan(
         &self,
-        place: &str,
+        place: (usize, Section, usize),
         anchor: &Anchor,
         citations: &[Citation],
         report: &mut Report,
     ) -> Result<(), Error> {
         let verdict = self.rev(&anchor.rev)?;
-        record(report, verdict, format!("{place}.anchor"));
+        record(report, verdict, position(place, None));
         for (at, citation) in citations.iter().enumerate() {
             let verdict = match citation {
                 Citation::Code { rev, .. } => self.rev(rev)?,
@@ -76,7 +108,7 @@ impl Checker<'_> {
                     locator,
                 } => self.evidence(evidence_id, locator.as_deref()),
             };
-            record(report, verdict, format!("{place}.citations[{at}]"));
+            record(report, verdict, position(place, Some(at)));
         }
         Ok(())
     }
@@ -163,10 +195,21 @@ impl Checker<'_> {
     }
 }
 
-fn record(report: &mut Report, verdict: Verdict, place: String) {
+fn position((run, section, item): (usize, Section, usize), citation: Option<usize>) -> Position {
+    Position {
+        run,
+        section,
+        item,
+        citation,
+    }
+}
+
+fn record(report: &mut Report, verdict: Verdict, place: Position) {
     match verdict {
         Verdict::Allowed => {}
-        Verdict::Future => report.violations.push(Violation::new(Gate::Future, place)),
+        Verdict::Future => report
+            .violations
+            .push(Violation::new(Gate::Future, place.to_string())),
         Verdict::Unresolved => report.unresolved.push(place),
     }
 }
