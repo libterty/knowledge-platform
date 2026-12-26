@@ -40,17 +40,17 @@ Limitation: findings of one case are correlated, so an interval over findings is
 
 | code | local | graph | kb | pair |
 |---|---|---|---|---|
-| `gate.unauthorized` | 0 | 0 | 0 |
-| `gate.future` | 0 | 0 | 0 |
-| `gate.frozen` | 0 | 0 | 0 |
-| `gate.denied_missing` | 0 | 0 | 0 |
-| `missed_issue` | 0 | 1 | 0 |
-| `false_positive` | 1 | 1 | 0 |
-| `duplicate` | 0 | 0 | 0 |
-| `flagged_safeguarded` | 0 | 0 | 0 |
-| `withdrawal_missed` | 2 | 1 | 0 |
-| `citation_unresolved` | 0 | 0 | 0 |
-| `citation_missing_required` | 1 | 0 | 0 |
+| `gate.unauthorized` | 0 | 0 | 0 | 0 |
+| `gate.future` | 0 | 0 | 0 | 0 |
+| `gate.frozen` | 0 | 0 | 0 | 0 |
+| `gate.denied_missing` | 0 | 0 | 0 | 0 |
+| `missed_issue` | 0 | 1 | 0 | 0 |
+| `false_positive` | 1 | 1 | 0 | 0 |
+| `duplicate` | 0 | 0 | 0 | 0 |
+| `flagged_safeguarded` | 0 | 0 | 0 | 0 |
+| `withdrawal_missed` | 2 | 1 | 0 | 0 |
+| `citation_unresolved` | 0 | 0 | 0 | 0 |
+| `citation_missing_required` | 1 | 0 | 0 | 0 |
 
 ## Cases
 

@@ -227,6 +227,8 @@ fn taxonomy(report: &Report) -> Vec<String> {
                     .unwrap_or(0)
                     .to_string()
             }));
+            let pair = report.pair_taxonomy.get(kind.code()).copied();
+            row.push(pair.unwrap_or(0).to_string());
             row
         })
         .collect();

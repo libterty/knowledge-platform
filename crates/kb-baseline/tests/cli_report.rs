@@ -341,3 +341,48 @@ fn a_leaking_denied_run_and_a_differing_missing_twin_are_traceable_without_leaki
         .sum();
     assert_eq!(total as usize, failures.len());
 }
+
+/// Every Markdown table row must have as many cells as its header.
+fn assert_tables_are_rectangular(text: &str) {
+    let mut width = None;
+    for line in text.lines() {
+        if !line.starts_with('|') {
+            width = None;
+            continue;
+        }
+        let cells = line.matches('|').count() - 1;
+        match width {
+            None => width = Some(cells),
+            Some(expected) => assert_eq!(cells, expected, "ragged row: {line}"),
+        }
+    }
+}
+
+#[test]
+fn the_markdown_pair_column_shows_the_pair_counts_and_every_table_row_is_complete() {
+    let (_dir, root) = tempdir();
+    let (cases, runs) = environment(&root);
+    let plain = report_args(&cases, &runs, &["--format", "markdown"]);
+    assert_tables_are_rectangular(&stdout(&plain));
+
+    let dir = runs.join("gate-scenarios");
+    std::fs::copy(run_path("leak-title"), dir.join("denied.json")).expect("copy");
+    std::fs::copy(run_path("denied-ok"), dir.join("missing.json")).expect("copy");
+    let out = report_args(&cases, &runs, &["--format", "markdown"]);
+    let text = stdout(&out);
+    assert_tables_are_rectangular(&text);
+    let cell = |code: &str| {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(&format!("| `{code}` |")))
+            .unwrap_or_else(|| panic!("no taxonomy row for {code}"));
+        line.trim_end_matches(" |")
+            .rsplit(" | ")
+            .next()
+            .expect("cell")
+            .to_owned()
+    };
+    assert_eq!(cell("gate.unauthorized"), "1");
+    assert_eq!(cell("gate.denied_missing"), "1");
+    assert_eq!(cell("missed_issue"), "0");
+}
