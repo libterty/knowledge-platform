@@ -39,10 +39,11 @@ pub struct RunScore {
 }
 
 impl RunScore {
-    /// Right when nothing in the taxonomy applies: every expected finding hit, no false positive,
-    /// every concern withdrawn, every reference resolved and every required citation present.
+    /// Right when every `report` label is hit and there is no false positive. Unresolved citations,
+    /// missing required citations and missed withdrawals do not change this; they stay visible
+    /// through their own taxonomy codes and the `citation_resolved_rate` and `withdrawal_rate` metrics.
     pub fn correct(&self) -> bool {
-        self.failures.is_empty()
+        self.hits == self.expected && self.false_positives == 0
     }
 
     fn fail(&mut self, kind: FailureKind, at: String) {

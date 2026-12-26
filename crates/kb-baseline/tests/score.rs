@@ -181,7 +181,7 @@ fn withdrawn_at(path: &str, line: u32) -> kb_baseline::review_output::Withdrawn 
 }
 
 #[test]
-fn an_unresolved_citation_makes_the_run_incorrect_even_with_a_hit() {
+fn an_unresolved_citation_is_a_failure_code_but_does_not_make_the_run_incorrect() {
     let at = Position {
         run: 0,
         section: Section::Findings,
@@ -198,7 +198,43 @@ fn an_unresolved_citation_makes_the_run_incorrect_even_with_a_hit() {
             "findings[0].citations[2]".to_owned()
         )]
     );
-    assert!(!s.correct());
+    assert!(s.correct());
+}
+
+#[test]
+fn every_label_hit_with_no_false_positive_is_correct_despite_citation_and_withdrawal_failures() {
+    let output = with_findings(|f| {
+        f[0].citations.pop();
+    });
+    let at = Position {
+        run: 0,
+        section: Section::Findings,
+        item: 0,
+        citation: Some(0),
+    };
+    let s = score_of(&labels(&[withdraw()]), &output, &[at]);
+    let kinds: Vec<_> = s.failures.iter().map(|f| f.kind).collect();
+    for kind in [
+        K::WithdrawalMissed,
+        K::CitationUnresolved,
+        K::CitationMissingRequired,
+    ] {
+        assert!(kinds.contains(&kind), "{kind:?}");
+    }
+    assert_eq!(kinds.len(), 3);
+    assert!(s.correct());
+}
+
+#[test]
+fn a_missed_label_or_a_false_positive_makes_the_run_incorrect() {
+    let miss = with_findings(|f| f.clear());
+    assert!(!score_of(&labels(&[]), &miss, &[]).correct());
+    let extra = with_findings(|f| {
+        let mut other = f[0].clone();
+        other.anchor.line = 9;
+        f.push(other);
+    });
+    assert!(!score_of(&labels(&[]), &extra, &[]).correct());
 }
 
 #[test]

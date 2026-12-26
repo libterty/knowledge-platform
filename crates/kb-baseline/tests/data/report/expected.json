@@ -36,11 +36,11 @@
         "upper": 1.0
       },
       "case_accuracy": {
-        "k": 0,
+        "k": 1,
         "n": 2,
-        "rate": 0.0,
-        "lower": 0.0,
-        "upper": 0.6576
+        "rate": 0.5,
+        "lower": 0.0945,
+        "upper": 0.9055
       },
       "false_positives_per_run": {
         "value": 0.5,
@@ -198,15 +198,14 @@
   "paired": {
     "cases": 2,
     "improved": [
-      "event-dual-reader",
-      "gate-scenarios"
+      "event-dual-reader"
     ],
     "regressed": [],
     "improved_share": {
-      "k": 2,
-      "n": 2,
+      "k": 1,
+      "n": 1,
       "rate": 1.0,
-      "lower": 0.3424,
+      "lower": 0.2065,
       "upper": 1.0
     }
   },
@@ -277,7 +276,7 @@
       "case": "gate-scenarios",
       "setup": "local",
       "gate_failed": false,
-      "correct": false,
+      "correct": true,
       "expected": 1,
       "hits": 1,
       "findings": 1,

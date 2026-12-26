@@ -111,10 +111,7 @@ fn sample_report_shows_one_improved_case_and_the_taxonomy() {
     let (cases, runs) = environment(&root);
     let out = report_args(&cases, &runs, &["--thresholds", &thresholds_arg()]);
     let report: Value = serde_json::from_str(&stdout(&out)).expect("json");
-    assert_eq!(
-        report["paired"]["improved"],
-        json!(["event-dual-reader", "gate-scenarios"])
-    );
+    assert_eq!(report["paired"]["improved"], json!(["event-dual-reader"]));
     assert_eq!(report["paired"]["regressed"], json!([]));
     assert_eq!(
         report["setups"]["local"]["taxonomy"]["withdrawal_missed"],

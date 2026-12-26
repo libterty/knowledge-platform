@@ -23,7 +23,7 @@ fn score(expected: u64, hits: u64, fp: u64) -> RunScore {
         references: 4,
         ..RunScore::default()
     };
-    // `correct` is "no failure", so a wrong run needs one.
+    // `correct` is "every label hit and no false positive"; the failure list only explains it.
     if hits < expected || fp > 0 {
         s.failures.push(kb_baseline::score::Failure {
             kind: kb_baseline::taxonomy::FailureKind::FalsePositive,
@@ -312,4 +312,47 @@ fn cases_are_sorted_by_id_and_rows_by_case_then_setup() {
             ("b".to_owned(), Setup::Kb)
         ]
     );
+}
+
+/// Hits every expected finding with no false positive, yet has an unresolved citation, a missing
+/// required citation and a missed withdrawal.
+fn right_with_other_failures() -> RunScore {
+    use kb_baseline::taxonomy::FailureKind as K;
+    let mut s = score(1, 1, 0);
+    s.unresolved = 1;
+    s.withdraw_expected = 1;
+    for (kind, at) in [
+        (K::CitationUnresolved, "findings[0].citations[1]"),
+        (K::CitationMissingRequired, "findings[0]"),
+        (K::WithdrawalMissed, "label:w"),
+    ] {
+        s.failures.push(kb_baseline::score::Failure {
+            kind,
+            at: at.to_owned(),
+        });
+    }
+    s
+}
+
+#[test]
+fn citation_and_withdrawal_failures_do_not_change_correctness_but_stay_visible() {
+    let cases = [
+        case("a", score(1, 0, 0), right_with_other_failures()),
+        case("b", right_with_other_failures(), score(1, 0, 0)),
+    ];
+    let report = report::build(&cases, None);
+    let paired = report.paired.expect("paired");
+    assert_eq!(paired.improved, ["a"]);
+    assert_eq!(paired.regressed, ["b"]);
+    let local = &report.setups[&Setup::Local];
+    assert_eq!((local.case_accuracy.k, local.case_accuracy.n), (1, 2));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!((kb.case_accuracy.k, kb.case_accuracy.n), (1, 2));
+    assert_eq!(kb.taxonomy["citation_unresolved"], 1);
+    assert_eq!(kb.taxonomy["withdrawal_missed"], 1);
+    assert_eq!(
+        (kb.citation_resolved_rate.k, kb.citation_resolved_rate.n),
+        (7, 8)
+    );
+    assert_eq!(kb.withdrawal_rate.n, 1);
 }
