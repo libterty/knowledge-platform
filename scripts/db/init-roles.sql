@@ -25,3 +25,6 @@ GRANT CONNECT ON DATABASE kb TO kb_owner, kb_api, kb_worker;
 -- while kb_api or kb_worker can still create objects there.
 \connect kb
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- On PostgreSQL 14 and older kb_owner could create objects in `public` only through PUBLIC, so the
+-- REVOKE above takes that from it too. The migrations create their tables there; give it back.
+GRANT CREATE ON SCHEMA public TO kb_owner;

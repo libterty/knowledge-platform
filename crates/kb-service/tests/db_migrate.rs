@@ -304,6 +304,30 @@ async fn the_migration_does_not_rely_on_the_postgresql_default_for_the_public_sc
 /// A database where a superuser owns `public` and PUBLIC may create in it, as on PostgreSQL 14 and
 /// older. `REVOKE` by kb_owner then only warns. The migration must fail, and must pass once a
 /// superuser has revoked.
+/// The statements scripts/db/init-roles.sql runs after `\\connect kb`, without comments.
+fn init_roles_statements_in_kb() -> Vec<String> {
+    let script = include_str!("../../../scripts/db/init-roles.sql");
+    let (_, in_kb) = script
+        .split_once("\\connect kb")
+        .expect("init-roles.sql connects to kb");
+    let sql: String = in_kb
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let statements: Vec<String> = sql
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        !statements.is_empty(),
+        "init-roles.sql has statements after \\connect kb"
+    );
+    statements
+}
+
 #[tokio::test]
 async fn the_migration_fails_when_it_cannot_close_the_public_schema() {
     let Some(superuser) = superuser_options().await else {
@@ -328,12 +352,12 @@ async fn the_migration_fails_when_it_cannot_close_the_public_schema() {
         .fetch_one(&pool)
         .await?;
 
-        // The superuser closes it (kb_owner keeps the right it needs for the migration table).
-        for sql in [
-            "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
-            "GRANT CREATE ON SCHEMA public TO kb_owner",
-        ] {
-            sqlx::query(sql).execute(&mut su).await?;
+        // The superuser closes it with exactly what scripts/db/init-roles.sql runs in the kb database,
+        // so the documented fix is the one that is tested.
+        for sql in init_roles_statements_in_kb() {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut su)
+                .await?;
         }
         let accepted = kb_service::db::migrate(&pool).await;
         pool.close().await;

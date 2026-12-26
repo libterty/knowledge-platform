@@ -16,7 +16,7 @@ DO $$
 BEGIN
     IF has_schema_privilege('kb_api', 'public', 'CREATE')
        OR has_schema_privilege('kb_worker', 'public', 'CREATE') THEN
-        RAISE EXCEPTION 'kb_api or kb_worker can still create objects in schema public: a superuser must run REVOKE CREATE ON SCHEMA public FROM PUBLIC in this database first (scripts/db/init-roles.sql does it)';
+        RAISE EXCEPTION 'kb_api or kb_worker can still create objects in schema public: a superuser must run REVOKE CREATE ON SCHEMA public FROM PUBLIC and GRANT CREATE ON SCHEMA public TO kb_owner in this database first (scripts/db/init-roles.sql does both)';
     END IF;
 END
 $$;
