@@ -10,6 +10,9 @@
 
 mod common;
 use common::{TestDb, sqlstate};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection};
+use std::str::FromStr;
 
 #[tokio::test]
 async fn migrating_an_empty_database_creates_the_tables() {
@@ -199,4 +202,108 @@ async fn a_derived_row_must_name_the_repository_of_its_evidence() {
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
     db.finish().await;
+}
+
+/// A connection URL for the PostgreSQL superuser: `KB_SUPERUSER_DATABASE_URL`, or the owner's URL
+/// with the user `postgres` (the local and CI databases trust it). `None` when it cannot connect.
+async fn superuser_options() -> Option<PgConnectOptions> {
+    let options = match std::env::var("KB_SUPERUSER_DATABASE_URL") {
+        Ok(url) => PgConnectOptions::from_str(&url).unwrap(),
+        Err(_) => PgConnectOptions::from_str(&std::env::var("KB_OWNER_DATABASE_URL").unwrap())
+            .unwrap()
+            .username("postgres"),
+    };
+    match PgConnection::connect_with(&options).await {
+        Ok(_) => Some(options),
+        Err(error) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must be able to run the superuser test: {error}"
+            );
+            eprintln!(
+                "SKIPPED: no superuser connection ({error}). Set KB_SUPERUSER_DATABASE_URL to run this test."
+            );
+            None
+        }
+    }
+}
+
+/// A database where a superuser owns `public` and PUBLIC may create in it, as on PostgreSQL 14 and
+/// older. `REVOKE` by kb_owner then only warns. The migration must fail, and must pass once a
+/// superuser has revoked.
+#[tokio::test]
+async fn the_migration_fails_when_it_cannot_close_the_public_schema() {
+    let Some(superuser) = superuser_options().await else {
+        return;
+    };
+    let name = format!("kb_t_{}", uuid_hex());
+    let mut admin = PgConnection::connect_with(&superuser.clone().database("postgres"))
+        .await
+        .unwrap();
+    // The name is generated above from hex digits, so it is safe to place in DDL.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {name} OWNER kb_owner"
+    )))
+    .execute(&mut admin)
+    .await
+    .unwrap();
+
+    let outcome = async {
+        let mut su = PgConnection::connect_with(&superuser.clone().database(&name)).await?;
+        for sql in [
+            "ALTER SCHEMA public OWNER TO postgres",
+            "GRANT CREATE ON SCHEMA public TO PUBLIC",
+        ] {
+            sqlx::query(sql).execute(&mut su).await?;
+        }
+        let owner = PgConnectOptions::from_str(&std::env::var("KB_OWNER_DATABASE_URL").unwrap())
+            .unwrap()
+            .database(&name);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(owner)
+            .await?;
+
+        let refused = kb_service::db::migrate(&pool).await;
+        let tables_after_refusal: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'repositories'",
+        )
+        .fetch_one(&pool)
+        .await?;
+
+        // The superuser closes it (kb_owner keeps the right it needs for the migration table).
+        for sql in [
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+            "GRANT CREATE ON SCHEMA public TO kb_owner",
+        ] {
+            sqlx::query(sql).execute(&mut su).await?;
+        }
+        let accepted = kb_service::db::migrate(&pool).await;
+        pool.close().await;
+        su.close().await?;
+        Ok::<_, sqlx::Error>((refused, tables_after_refusal, accepted))
+    }
+    .await;
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE {name} WITH (FORCE)"
+    )))
+    .execute(&mut admin)
+    .await
+    .unwrap();
+
+    let (refused, tables_after_refusal, accepted) = outcome.unwrap();
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("superuser must run REVOKE"), "{message}");
+    assert_eq!(tables_after_refusal, 0, "the refused migration left tables");
+    accepted.unwrap();
+}
+
+fn uuid_hex() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{nanos:x}_{:x}", std::process::id())
 }

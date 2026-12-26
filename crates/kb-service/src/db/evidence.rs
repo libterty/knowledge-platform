@@ -27,6 +27,12 @@ use sqlx::postgres::{PgConnection, PgPool};
 use std::fmt;
 use time::OffsetDateTime;
 
+/// How far ahead of the database clock a permission check may be dated, in seconds. It allows for
+/// clock drift between a connector and the database. A check dated later than this is refused:
+/// the newest check decides the permission age (see `query`), so one dated hours ahead would
+/// hide every correct re-check after it and leave the evidence stale.
+const MAX_CLOCK_SKEW_SECONDS: i32 = 60;
+
 /// The outbox kind that asks a worker to build the search index entry of a piece of evidence.
 pub const KIND_INDEX: &str = "index";
 
@@ -179,6 +185,24 @@ fn derive_id(
     ))
 }
 
+/// Refuses a check dated too far ahead of the database clock. The comparison uses the database's
+/// `now()`, not the clock of this process.
+async fn ensure_check_not_in_future(
+    conn: &mut PgConnection,
+    item: &IngestItem,
+) -> Result<(), WriteError> {
+    let too_late: bool =
+        sqlx::query_scalar("SELECT $1::timestamptz > now() + make_interval(secs => $2)")
+            .bind(to_time(item.acl_checked_at)?)
+            .bind(MAX_CLOCK_SKEW_SECONDS)
+            .fetch_one(conn)
+            .await?;
+    if too_late {
+        return Err(WriteError::Invalid("acl_checked_at is in the future"));
+    }
+    Ok(())
+}
+
 /// Inserts the evidence row. `None` means the identity already exists.
 async fn insert_evidence(
     conn: &mut PgConnection,
@@ -278,7 +302,9 @@ async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Resul
 ///
 /// # Errors
 /// [`WriteError::UnknownBinding`] when the binding is not in the caller's tenant,
-/// [`WriteError::BindingMismatch`] when the item names another binding or source, and
+/// [`WriteError::BindingMismatch`] when the item names another binding or source,
+/// [`WriteError::Invalid`] when the check is dated more than 60 seconds ahead of the database
+/// clock or the keys in the evidence ID changed since the evidence was written, and
 /// [`WriteError::Db`] when the database refuses a statement. Nothing is written in any of these cases.
 pub async fn write_evidence(
     scope: &TenantScope,
@@ -296,6 +322,7 @@ pub async fn write_evidence(
     {
         return Err(WriteError::BindingMismatch);
     }
+    ensure_check_not_in_future(&mut tx, item).await?;
     let id = derive_id(scope, &binding, item)?;
     let outcome = if insert_evidence(&mut tx, &id, binding_id, &binding, item, epoch)
         .await?
@@ -308,8 +335,15 @@ pub async fn write_evidence(
         let stored = find_by_identity(scope, &mut tx, binding_id, &item.source, &item.object)
             .await?
             .ok_or(WriteError::Invalid("evidence vanished during the write"))?;
+        // The stored row is the truth. An ID derived now that differs from it means a key in the
+        // ID (the repository's or the binding's) changed after the write: stop, write nothing.
+        if stored.evidence_id != id {
+            return Err(WriteError::Invalid(
+                "the repository or binding key changed since this evidence was written",
+            ));
+        }
         if stored.content_digest == item.content_digest.as_str() {
-            insert_acl_check(&mut tx, &id, binding.repository_id, item).await?;
+            insert_acl_check(&mut tx, &stored.evidence_id, binding.repository_id, item).await?;
             WriteOutcome::Unchanged
         } else {
             WriteOutcome::Conflict

@@ -115,7 +115,8 @@ const SELECT_EXISTING_SQL: &str = "SELECT rel.relation_pk FROM relations rel \
 ///
 /// Returns the new row's key, or the key of the row that is already there: the same edge written
 /// twice (same repository, generation, ends, type, location and evidence) is one row, so a retried
-/// job does not double an edge. Returns `None` when the repository is not in the caller's tenant
+/// job does not double an edge. `resolution` and `confidence` are not part of that identity: when
+/// the same edge is sent again, the values of the first write stay. Returns `None` when the repository is not in the caller's tenant
 /// or the cited evidence is not evidence of that repository. Nothing is written then.
 ///
 /// # Errors

@@ -9,6 +9,17 @@
 -- PostgreSQL 15 stopped letting every role create objects in `public`. Older versions did, so do
 -- not rely on the default.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Only the owner of `public` can revoke. On PostgreSQL 14 and older, or when a superuser owns the
+-- schema, the statement above is a WARNING and changes nothing. Fail here instead of leaving the
+-- application roles able to create objects.
+DO $$
+BEGIN
+    IF has_schema_privilege('kb_api', 'public', 'CREATE')
+       OR has_schema_privilege('kb_worker', 'public', 'CREATE') THEN
+        RAISE EXCEPTION 'kb_api or kb_worker can still create objects in schema public: a superuser must run REVOKE CREATE ON SCHEMA public FROM PUBLIC in this database first (scripts/db/init-roles.sql does it)';
+    END IF;
+END
+$$;
 
 CREATE TABLE repositories (
     repository_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

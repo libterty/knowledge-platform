@@ -290,3 +290,62 @@ async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_
     assert_eq!(conflict.outcome, WriteOutcome::Conflict);
     f.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_resend_records_its_check_under_the_stored_evidence_id() {
+    let f = fixture().await;
+    let it = item("tracker-east", "tracker-east.example.invalid", DIGEST_A);
+    let first = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+        .await
+        .unwrap();
+    let second = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+        .await
+        .unwrap();
+    assert_eq!(second.outcome, WriteOutcome::Unchanged);
+    let ids: Vec<String> = sqlx::query_scalar("SELECT DISTINCT evidence_id FROM acl_checks")
+        .fetch_all(&f.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(ids, [first.evidence_id]);
+    f.db.finish().await;
+}
+
+/// The key of the binding changed after the evidence was written, so the ID derived now is not
+/// the stored one. Both a resend and a changed digest must fail and write nothing.
+#[tokio::test]
+async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
+    for digest in [DIGEST_A, DIGEST_B] {
+        let f = fixture().await;
+        write_evidence(
+            &f.scope,
+            &f.db.api,
+            f.east,
+            &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
+            7,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE source_bindings SET binding_key = 'tracker-renamed' WHERE binding_id = $1",
+        )
+        .bind(f.east)
+        .execute(&f.db.owner)
+        .await
+        .unwrap();
+        let error = write_evidence(
+            &f.scope,
+            &f.db.api,
+            f.east,
+            &item("tracker-renamed", "tracker-east.example.invalid", digest),
+            7,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, WriteError::Invalid(_)), "{error}");
+        assert!(error.to_string().contains("key"), "{error}");
+        assert_eq!(count(&f.db, "evidence").await, 1);
+        assert_eq!(count(&f.db, "acl_checks").await, 1);
+        assert_eq!(count(&f.db, "outbox").await, 1);
+        f.db.finish().await;
+    }
+}

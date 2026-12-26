@@ -14,7 +14,7 @@ mod common;
 use common::TestDb;
 use kb_contract::{IngestItem, NonEmpty, RepoRef, Timestamp};
 use kb_service::TenantScope;
-use kb_service::db::evidence::{EvidenceRow, WriteOutcome, write_evidence};
+use kb_service::db::evidence::{EvidenceRow, WriteError, WriteOutcome, write_evidence};
 use kb_service::db::query::{Filter, GAP_PERMISSION_UNVERIFIED, Window, find};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -24,13 +24,16 @@ const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const MAX_AGE: i64 = 3600;
 /// Seconds after `base` at which every query in this file runs.
 const NOW: i64 = 5000;
+/// The database clock is this many seconds after `base` when the test begins. A permission check
+/// may not be dated in the future, so every check of these tests sits before it.
+const DB_NOW: i64 = 4900;
 
 struct World {
     db: TestDb,
     scope: TenantScope,
     binding: i64,
-    /// The database clock, in whole seconds, when the test began. Evidence is stamped with the
-    /// database clock, so every time in a test is placed relative to it.
+    /// `DB_NOW` seconds before the database clock, in whole seconds, when the test began. Evidence
+    /// is stamped with the database clock, so every time in a test is placed relative to it.
     base: i64,
 }
 
@@ -47,10 +50,11 @@ async fn world() -> World {
             MAX_AGE as i32,
         )
         .await;
-    let base: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM now()))::bigint")
+    let now: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM now()))::bigint")
         .fetch_one(&db.owner)
         .await
         .unwrap();
+    let base = now - DB_NOW;
     World {
         db,
         scope: TenantScope::for_tests("tenant-a"),
@@ -107,11 +111,14 @@ fn item(base: i64, digest: &str, c: &Check) -> IngestItem {
     serde_json::from_value(value).unwrap()
 }
 
-async fn send(w: &World, c: &Check) -> WriteOutcome {
+async fn try_send(w: &World, c: &Check) -> Result<WriteOutcome, WriteError> {
     write_evidence(&w.scope, &w.db.api, w.binding, &item(w.base, DIGEST, c), 1)
         .await
-        .unwrap()
-        .outcome
+        .map(|result| result.outcome)
+}
+
+async fn send(w: &World, c: &Check) -> WriteOutcome {
+    try_send(w, c).await.unwrap()
 }
 
 fn repo() -> RepoRef {
@@ -347,7 +354,7 @@ async fn a_conflicting_digest_records_no_check() {
 #[tokio::test]
 async fn evidence_written_just_now_is_found_by_a_query_at_the_same_second() {
     let w = world().await;
-    send(&w, &check("acl-1", 0)).await;
+    send(&w, &check("acl-1", DB_NOW - 1)).await;
     // The query time is the database's own clock, cut to the second, as a client that reads the
     // time in whole seconds would send it.
     let now: i64 =
@@ -376,5 +383,78 @@ async fn evidence_written_just_now_is_found_by_a_query_at_the_same_second() {
     .unwrap();
     assert_eq!(found.items.len(), 1);
     drop(conn);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_dated_far_in_the_future_is_refused_and_writes_nothing() {
+    let w = world().await;
+    let six_hours = 6 * 3600;
+    let error = try_send(&w, &check("acl-1", DB_NOW + six_hours))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::Invalid(_)), "{error}");
+    for table in ["evidence", "acl_checks", "outbox"] {
+        assert_eq!(count(&w, table).await, 0, "{table}");
+    }
+
+    // The same item with the right time is accepted, and the evidence has no gap.
+    assert_eq!(
+        send(&w, &check("acl-1", DB_NOW - 10)).await,
+        WriteOutcome::Created
+    );
+    let (items, gaps) = read(&w).await;
+    assert_eq!(items.len(), 1);
+    assert!(gaps.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_future_recheck_cannot_hide_a_later_correct_one() {
+    let w = world().await;
+    send(&w, &check("acl-1", DB_NOW - 10)).await;
+    assert!(matches!(
+        try_send(&w, &check("acl-2", DB_NOW + 6 * 3600))
+            .await
+            .unwrap_err(),
+        WriteError::Invalid(_)
+    ));
+    assert_eq!(count(&w, "acl_checks").await, 1);
+    assert_eq!(
+        send(&w, &check("acl-3", DB_NOW - 5)).await,
+        WriteOutcome::Unchanged
+    );
+    let (items, gaps) = read(&w).await;
+    assert_eq!(items[0].acl_version, "acl-3");
+    assert!(gaps.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_a_little_ahead_of_the_database_clock_is_accepted() {
+    let w = world().await;
+    assert_eq!(
+        send(&w, &check("acl-1", DB_NOW + 30)).await,
+        WriteOutcome::Created
+    );
+    assert_eq!(count(&w, "acl_checks").await, 1);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn evidence_past_its_validity_is_not_reported_as_a_permission_gap() {
+    let w = world().await;
+    // The check is older than the binding allows at NOW, and the evidence ended before NOW.
+    send(
+        &w,
+        &Check {
+            valid_to: Some(2000),
+            ..check("acl-1", 0)
+        },
+    )
+    .await;
+    let (items, gaps) = read(&w).await;
+    assert!(items.is_empty());
+    assert!(gaps.is_empty());
     w.db.finish().await;
 }

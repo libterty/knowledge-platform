@@ -19,3 +19,9 @@ CREATE DATABASE kb OWNER kb_owner;
 -- Only these three roles may connect.
 REVOKE ALL ON DATABASE kb FROM PUBLIC;
 GRANT CONNECT ON DATABASE kb TO kb_owner, kb_api, kb_worker;
+
+-- In the kb database, not in the one this script runs in. Only the owner of `public` can revoke
+-- this, and on PostgreSQL 14 and older that is a superuser. The first migration refuses to run
+-- while kb_api or kb_worker can still create objects there.
+\connect kb
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;

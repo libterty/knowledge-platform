@@ -18,8 +18,9 @@
 //! whose permission check is too old. The gap is a fact about the repository, not about the
 //! question: it does not look at `text`, `objects` or `as_of`, and has no count and no name.
 //! Otherwise a caller could ask "does the stale evidence contain this word" and read the answer
-//! from the gap. Retention is the one thing it respects, because evidence past its `expires_at`
-//! is gone and is not reported as anything.
+//! from the gap. Retention and validity are the only things it respects: evidence past its `expires_at`
+//! is gone, and evidence past its `valid_to` is over, at the time of the call. Neither is reported
+//! as anything.
 //!
 //! The permission rule is the same as `kb_contract::is_permission_stale`: exactly the maximum age
 //! is fresh, one second more is stale, a check dated in the future is stale.
@@ -64,7 +65,9 @@ macro_rules! stale_expr {
 }
 /// Joins `a`: for each piece of evidence `e`, the permission state in effect from its checks.
 /// No row when the evidence has no check. The sensitivity rank puts a level this version does not
-/// know, `unknown` included, with `restricted`.
+/// know, `unknown` included, with `restricted`. `unknown` and `restricted` are the same rank, so
+/// both are treated as the strictest level; which of the two a tie returns does not change what a
+/// reader may see.
 macro_rules! acl_join {
     () => {
         "JOIN LATERAL ( \
@@ -187,7 +190,8 @@ const FRESH_SQL: &str = concat!(
      ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
 );
 
-/// Whether the repository holds retained evidence with a stale check. Parameters: `$1` to `$4`
+/// Whether the repository holds retained evidence, still valid at `now`, with a stale check.
+/// Evidence whose (earliest) `valid_to` has passed is not a gap. Parameters: `$1` to `$4`
 /// the repository, `$5` now. Nothing the caller chose goes in: no text, no objects, no as-of time.
 const STALE_SQL: &str = concat!(
     "SELECT EXISTS (SELECT 1 FROM evidence e \
@@ -196,7 +200,8 @@ const STALE_SQL: &str = concat!(
     acl_join!(),
     " WHERE ",
     scope_where!(),
-    " AND (a.expires_at IS NULL OR a.expires_at > $5) AND ",
+    " AND (a.expires_at IS NULL OR a.expires_at > $5) \
+     AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
     stale_expr!("$5"),
     ")"
 );
