@@ -131,7 +131,7 @@ impl Checker<'_> {
         let Some(sha) = self.sha_of(rev) else {
             return Ok(Verdict::Unresolved);
         };
-        Ok(if self.line_exists(&sha, path, line)? {
+        Ok(if blob_has_line(self.git, &sha, path, line) {
             Verdict::Allowed
         } else {
             Verdict::Unresolved
@@ -152,19 +152,6 @@ impl Checker<'_> {
                 None => Some(sha.clone()),
             },
         }
-    }
-
-    /// Whether `path` is a regular file at `sha` and has at least `line` lines. Argv only, no shell.
-    fn line_exists(&self, sha: &str, path: &str, line: u32) -> Result<bool, Error> {
-        let listing = self.git.run(&["ls-tree", sha, "--", path], &[])?;
-        if !(listing.starts_with("100644 blob ") || listing.starts_with("100755 blob ")) {
-            return Ok(false);
-        }
-        let content = self
-            .git
-            .run(&["cat-file", "blob", &format!("{sha}:{path}")], &[])?;
-        let lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
-        Ok(line >= 1 && line <= lines)
     }
 
     fn evidence(&self, id: &str, locator: Option<&str>) -> Verdict {
@@ -266,4 +253,51 @@ fn record(report: &mut Report, verdict: Verdict, place: Position) {
             .push(Violation::new(Gate::Future, place.to_string())),
         Verdict::Unresolved => report.unresolved.push(place),
     }
+}
+
+/// Whether `path` is a regular file at `sha` with at least `line` lines (`line` starts at 1).
+///
+/// `path` is untrusted model output, so every way it can fail to name such a file, or to be read,
+/// gives `false` (the citation is unresolved) and never an error. That includes a real git failure:
+/// failing closed for one citation is the safe answer, and the case's own repository was already
+/// built and checked by the caller. git is run with argv only, no shell.
+///
+/// `git ls-tree -z` must list exactly one entry whose name equals `path` byte for byte, with type
+/// `blob` and mode 100644 or 100755. That refuses directories, `src/`, `./x`, `a//b`, a pattern that
+/// matches several entries, symlinks and submodules. The blob is read by its object id, not by path.
+///
+/// Lines are counted on bytes, so a binary or non-UTF-8 file does not abort: the number of `\n`,
+/// plus one when the file is not empty and does not end in `\n`.
+pub fn blob_has_line(git: &Git, sha: &str, path: &str, line: u32) -> bool {
+    let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if line == 0 || !hex(sha) {
+        return false;
+    }
+    let Ok(listing) = git.run(&["ls-tree", "-z", sha, "--", path], &[]) else {
+        return false;
+    };
+    let mut entries = listing.split('\0').filter(|entry| !entry.is_empty());
+    let (Some(entry), None) = (entries.next(), entries.next()) else {
+        return false;
+    };
+    let Some((meta, name)) = entry.split_once('\t') else {
+        return false;
+    };
+    let mut meta = meta.split(' ');
+    let (Some(mode), Some("blob"), Some(oid), None) =
+        (meta.next(), meta.next(), meta.next(), meta.next())
+    else {
+        return false;
+    };
+    if name != path || !matches!(mode, "100644" | "100755") || !hex(oid) {
+        return false;
+    }
+    let Ok(content) = git.run(&["cat-file", "blob", oid], &[]) else {
+        return false;
+    };
+    let bytes = content.as_bytes();
+    let newlines = bytes.iter().filter(|b| **b == b'\n').count();
+    let unterminated = bytes.last().is_some_and(|b| *b != b'\n');
+    let lines = newlines + usize::from(unterminated);
+    usize::try_from(line).is_ok_and(|line| line <= lines)
 }
