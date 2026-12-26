@@ -121,8 +121,9 @@ impl TestDb {
 }
 
 impl TestDb {
-    /// Records the ACL fields of an evidence row inserted by hand as its first `acl_checks` row and
-    /// its `acl_state` row, which is what ingest does. A query only sees evidence that has a state.
+    /// Records the ACL fields of an evidence row inserted by hand as its first `acl_checks` row, which
+    /// is what ingest does. The database derives `acl_state` from it; a query only sees evidence
+    /// that has one.
     pub async fn first_acl_check(&self, evidence_id: &str) {
         let done = sqlx::query(
             "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
@@ -135,16 +136,6 @@ impl TestDb {
         .await
         .unwrap();
         assert_eq!(done.rows_affected(), 1);
-        sqlx::query(
-            "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
-             valid_to, expires_at) \
-             SELECT evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at \
-             FROM evidence WHERE evidence_id = $1",
-        )
-        .bind(evidence_id)
-        .execute(&self.owner)
-        .await
-        .unwrap();
     }
 }
 

@@ -262,49 +262,9 @@ async fn insert_evidence(
     Ok(inserted)
 }
 
-/// How strict a sensitivity is: `public` 0, `internal` 1, `confidential` 2, anything else 3
-/// (`restricted` and `unknown` included). The same ranking as the migration describes.
-macro_rules! rank {
-    ($column:literal) => {
-        concat!(
-            "(CASE ",
-            $column,
-            " WHEN 'public' THEN 0 WHEN 'internal' THEN 1 WHEN 'confidential' THEN 2 ELSE 3 END)"
-        )
-    };
-}
-
-const INSERT_ACL_CHECK_SQL: &str = "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, \
-         acl_checked_at, sensitivity, valid_to, expires_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7)";
-
-/// Folds one check into the permission state of its evidence. It can only tighten: the time and
-/// the version follow the latest check (a later insert wins a tie), the sensitivity is the stricter
-/// one (the smaller text when the rank is equal), and `valid_to` and `expires_at` the earlier one
-/// (`LEAST` skips NULL).
-const UPSERT_ACL_STATE_SQL: &str = concat!(
-    "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
-         valid_to, expires_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7) \
-     ON CONFLICT (evidence_id) DO UPDATE SET \
-         acl_version = CASE WHEN EXCLUDED.acl_checked_at >= acl_state.acl_checked_at \
-                            THEN EXCLUDED.acl_version ELSE acl_state.acl_version END, \
-         acl_checked_at = GREATEST(acl_state.acl_checked_at, EXCLUDED.acl_checked_at), \
-         sensitivity = CASE WHEN ",
-    rank!("EXCLUDED.sensitivity"),
-    " > ",
-    rank!("acl_state.sensitivity"),
-    " THEN EXCLUDED.sensitivity WHEN ",
-    rank!("EXCLUDED.sensitivity"),
-    " = ",
-    rank!("acl_state.sensitivity"),
-    " THEN LEAST(acl_state.sensitivity, EXCLUDED.sensitivity) ELSE acl_state.sensitivity END, \
-         valid_to = LEAST(acl_state.valid_to, EXCLUDED.valid_to), \
-         expires_at = LEAST(acl_state.expires_at, EXCLUDED.expires_at)"
-);
-
-/// Appends what the source says about permissions in this item and folds it into the permission
-/// state, in the caller's transaction. Never changes an earlier check.
+/// Appends what the source says about permissions in this item. Never changes an earlier check.
+/// The database folds the check into `acl_state` (an AFTER INSERT trigger, see the migration), in
+/// the same statement: kb_api itself cannot write the state.
 async fn insert_acl_check(
     conn: &mut PgConnection,
     id: &str,
@@ -312,20 +272,20 @@ async fn insert_acl_check(
     item: &IngestItem,
     checked_at: OffsetDateTime,
 ) -> Result<(), WriteError> {
-    let valid_to = to_time_opt(item.valid_to)?;
-    let expires_at = to_time_opt(item.retention.expires_at)?;
-    for sql in [INSERT_ACL_CHECK_SQL, UPSERT_ACL_STATE_SQL] {
-        sqlx::query(sql)
-            .bind(id)
-            .bind(repository_id)
-            .bind(item.acl_version.as_str())
-            .bind(checked_at)
-            .bind(sensitivity_text(item.sensitivity))
-            .bind(valid_to)
-            .bind(expires_at)
-            .execute(&mut *conn)
-            .await?;
-    }
+    sqlx::query(
+        "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
+             valid_to, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(repository_id)
+    .bind(item.acl_version.as_str())
+    .bind(checked_at)
+    .bind(sensitivity_text(item.sensitivity))
+    .bind(to_time_opt(item.valid_to)?)
+    .bind(to_time_opt(item.retention.expires_at)?)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

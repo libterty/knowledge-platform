@@ -131,8 +131,9 @@ CREATE TABLE acl_checks (
 CREATE INDEX acl_checks_evidence_idx ON acl_checks (evidence_id);
 
 -- The permission in effect, one row per piece of evidence, so a query reads one row and not the
--- whole history. It is derived: the writer of a check upserts it in the same transaction as the
--- acl_checks insert, and the result must equal the fold over acl_checks:
+-- whole history. It is derived, and only the database writes it: a trigger on acl_checks (below)
+-- folds each new check in, in the same statement and transaction as the insert. No application
+-- role can write this table. The result equals the fold over acl_checks:
 --   acl_checked_at  the greatest ever recorded;
 --   acl_version     the version of the latest check (by acl_checked_at, a later insert wins a tie);
 --   sensitivity     the strictest ever recorded. The rank is public 0, internal 1, confidential 2 and
@@ -151,6 +152,53 @@ CREATE TABLE acl_state (
     expires_at     timestamptz,
     FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
+
+-- The trigger function runs as its owner (kb_owner, who runs this migration), so kb_api needs no
+-- write access to acl_state. It is created from a DO block because the schema is only known when
+-- the migration runs: `public` in a deployment, a test schema in the tests. Names are qualified
+-- and the search_path is pinned, so a caller cannot redirect it to other objects. The upsert can
+-- only tighten: the time and the version follow the latest check (a later insert wins a tie), the
+-- sensitivity is the stricter one (the smaller text when the rank is equal), and valid_to and
+-- expires_at the earlier one (LEAST skips NULL).
+DO $migration$
+BEGIN
+    EXECUTE format($fn$
+        CREATE FUNCTION %1$I.acl_checks_fold_into_state() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = %1$I, pg_temp AS $body$
+        BEGIN
+            INSERT INTO %1$I.acl_state AS s (evidence_id, repository_id, acl_version, acl_checked_at,
+                    sensitivity, valid_to, expires_at)
+            VALUES (NEW.evidence_id, NEW.repository_id, NEW.acl_version, NEW.acl_checked_at,
+                    NEW.sensitivity, NEW.valid_to, NEW.expires_at)
+            ON CONFLICT (evidence_id) DO UPDATE SET
+                acl_version = CASE WHEN EXCLUDED.acl_checked_at >= s.acl_checked_at
+                                   THEN EXCLUDED.acl_version ELSE s.acl_version END,
+                acl_checked_at = GREATEST(s.acl_checked_at, EXCLUDED.acl_checked_at),
+                sensitivity = CASE
+                    WHEN (CASE EXCLUDED.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1
+                               WHEN 'confidential' THEN 2 ELSE 3 END)
+                       > (CASE s.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1
+                               WHEN 'confidential' THEN 2 ELSE 3 END)
+                        THEN EXCLUDED.sensitivity
+                    WHEN (CASE EXCLUDED.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1
+                               WHEN 'confidential' THEN 2 ELSE 3 END)
+                       = (CASE s.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1
+                               WHEN 'confidential' THEN 2 ELSE 3 END)
+                        THEN LEAST(s.sensitivity, EXCLUDED.sensitivity)
+                    ELSE s.sensitivity END,
+                valid_to = LEAST(s.valid_to, EXCLUDED.valid_to),
+                expires_at = LEAST(s.expires_at, EXCLUDED.expires_at);
+            RETURN NULL;
+        END
+        $body$
+    $fn$, current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.acl_checks_fold_into_state() FROM PUBLIC', current_schema());
+    EXECUTE format(
+        'CREATE TRIGGER acl_checks_fold_into_state AFTER INSERT ON %I.acl_checks '
+        'FOR EACH ROW EXECUTE FUNCTION %I.acl_checks_fold_into_state()',
+        current_schema(), current_schema());
+END
+$migration$;
 
 CREATE TABLE outbox (
     outbox_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -209,10 +257,10 @@ CREATE INDEX relations_to_idx ON relations (repository_id, generation, to_kind, 
 -- Least privilege. Nothing is granted to PUBLIC. Where a column is set by the database or by the
 -- other role, it is left out of the INSERT grant, so a caller cannot choose its value.
 --
--- kb_api reads, appends evidence and permission checks, keeps the permission state of the evidence
--- it checks, and queues outbox rows. It cannot change or delete evidence or checks, delete a state
--- row or point it at other evidence, write the search index or relations, or choose a recorded_at,
--- an outbox state or an ID.
+-- kb_api reads, appends evidence and permission checks, and queues outbox rows. It reads the
+-- permission state but cannot write it: the trigger on acl_checks does. It cannot change or delete
+-- evidence or checks, write the search index or relations, or choose a recorded_at, an outbox
+-- state or an ID.
 GRANT SELECT ON repositories, source_bindings, api_clients, evidence, acl_checks, acl_state,
     evidence_search, relations TO kb_api;
 GRANT INSERT (evidence_id, repository_id, binding_id, source_provider, source_instance, object_type,
@@ -222,9 +270,6 @@ GRANT INSERT (evidence_id, repository_id, binding_id, source_provider, source_in
     ON evidence TO kb_api;
 GRANT INSERT (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at)
     ON acl_checks TO kb_api;
-GRANT INSERT (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at)
-    ON acl_state TO kb_api;
-GRANT UPDATE (acl_version, acl_checked_at, sensitivity, valid_to, expires_at) ON acl_state TO kb_api;
 GRANT INSERT (repository_id, kind, evidence_id) ON outbox TO kb_api;
 
 -- kb_worker processes the outbox and derives the search index and relations. It cannot read

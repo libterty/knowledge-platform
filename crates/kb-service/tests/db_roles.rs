@@ -275,32 +275,67 @@ async fn the_worker_has_nothing_to_do_with_acl_checks() {
 }
 
 #[tokio::test]
-async fn the_api_keeps_the_permission_state_but_cannot_move_it_to_other_evidence_or_delete_it() {
+async fn the_api_reads_the_permission_state_and_cannot_write_it() {
     let f = fixture().await;
     let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM acl_state")
         .fetch_one(&f.db.api)
         .await
         .unwrap();
     assert_eq!(seen, 1);
-    // What the upsert of a check does.
-    sqlx::query(
-        "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at) \
-         SELECT evidence_id, repository_id, 'v2', now(), 'internal', NULL, NULL FROM evidence \
-         ON CONFLICT (evidence_id) DO UPDATE SET acl_version = EXCLUDED.acl_version, \
-             acl_checked_at = EXCLUDED.acl_checked_at, sensitivity = EXCLUDED.sensitivity, \
-             valid_to = EXCLUDED.valid_to, expires_at = EXCLUDED.expires_at",
-    )
-    .execute(&f.db.api)
-    .await
-    .unwrap();
-    denied(&f.db.api, "UPDATE acl_state SET evidence_id = evidence_id").await;
     denied(
         &f.db.api,
-        "UPDATE acl_state SET repository_id = repository_id",
+        "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+         SELECT evidence_id, repository_id, 'v2', now(), 'public' FROM evidence",
+    )
+    .await;
+    denied(&f.db.api, "UPDATE acl_state SET sensitivity = 'public'").await;
+    denied(
+        &f.db.api,
+        "UPDATE acl_state SET valid_to = NULL, expires_at = NULL",
     )
     .await;
     denied(&f.db.api, "DELETE FROM acl_state").await;
     denied(&f.db.api, "TRUNCATE acl_state").await;
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_appended_check_reaches_the_state_through_the_database_alone() {
+    let f = fixture().await;
+    // kb_api appends a looser check; the state follows the rule and the api never writes it.
+    sqlx::query(
+        "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+         SELECT evidence_id, repository_id, 'v2', now(), 'public' FROM evidence",
+    )
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+    let (version, sensitivity): (String, String) =
+        sqlx::query_as("SELECT acl_version, sensitivity FROM acl_state")
+            .fetch_one(&f.db.api)
+            .await
+            .unwrap();
+    assert_eq!((version.as_str(), sensitivity.as_str()), ("v2", "internal"));
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn nobody_but_the_owner_can_call_the_function_that_keeps_the_state() {
+    let f = fixture().await;
+    let name = "acl_checks_fold_into_state";
+    for pool in [&f.db.api, &f.db.worker] {
+        denied(pool, "SELECT acl_checks_fold_into_state()").await;
+    }
+    let public_may: bool = sqlx::query_scalar(
+        "SELECT bool_or(has_function_privilege('kb_api', p.oid, 'EXECUTE') \
+                        OR has_function_privilege('kb_worker', p.oid, 'EXECUTE')) \
+         FROM pg_proc p WHERE p.proname = $1 AND p.pronamespace = current_schema()::regnamespace",
+    )
+    .bind(name)
+    .fetch_one(&f.db.owner)
+    .await
+    .unwrap();
+    assert!(!public_may);
     f.db.finish().await;
 }
 
