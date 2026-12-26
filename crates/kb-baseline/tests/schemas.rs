@@ -301,6 +301,18 @@ fn review_output_mutations() -> Vec<Mutation> {
         ("unknown setup", |v| v["setup"] = json!("everything")),
         ("unknown run_source", |v| v["run_source"] = json!("human")),
         ("line 0", |v| v["findings"][0]["anchor"]["line"] = json!(0)),
+        ("anchor line above u32", |v| {
+            v["findings"][0]["anchor"]["line"] = json!(4_294_967_296_u64)
+        }),
+        ("citation line above u32", |v| {
+            v["findings"][0]["citations"][0]["line"] = json!(4_294_967_296_u64)
+        }),
+        ("latency above 2^53-1", |v| {
+            v["measurements"]["latency_ms"] = json!(9_007_199_254_740_992_u64)
+        }),
+        ("tokens above 2^53-1", |v| {
+            v["measurements"]["tokens"] = json!(9_007_199_254_740_992_u64)
+        }),
         ("short rev", |v| {
             v["findings"][0]["anchor"]["rev"] = json!("abc123")
         }),
@@ -369,7 +381,13 @@ fn review_output_withdrawn_mutations() -> Vec<Mutation> {
 #[test]
 fn review_output_accepts_the_shapes_the_format_allows() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
-    let edits: [(&str, Edit); 5] = [
+    let edits: [(&str, Edit); 6] = [
+        ("largest line and measurements", |v, _| {
+            v["findings"][0]["anchor"]["line"] = json!(4_294_967_295_u64);
+            v["findings"][0]["citations"][0]["line"] = json!(4_294_967_295_u64);
+            v["measurements"]["latency_ms"] = json!(9_007_199_254_740_991_u64);
+            v["measurements"]["tokens"] = json!(9_007_199_254_740_991_u64);
+        }),
         ("sha rev", |v, sha| {
             v["findings"][0]["anchor"]["rev"] = json!(sha)
         }),

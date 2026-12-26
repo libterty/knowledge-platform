@@ -11,16 +11,21 @@ mod common;
 use common::{load_gates, run, tempdir};
 use kb_baseline::gate::future::{self, Report};
 use kb_baseline::gitbuild;
+use kb_baseline::review_output::{Citation, ReviewOutput};
 
 /// Builds the case up to its `as_of` and checks the named runs.
 fn report(names: &[&str]) -> Report {
+    let runs: Vec<_> = names.iter().map(|name| run(name)).collect();
+    report_of(&runs)
+}
+
+fn report_of(runs: &[ReviewOutput]) -> Report {
     let case = load_gates();
     let (_dir, root) = tempdir();
     let built = gitbuild::build(&case, &root.join("out"), Some(&case.case.as_of)).expect("build");
     built.check(&case.history).expect("shas");
-    let runs: Vec<_> = names.iter().map(|name| run(name)).collect();
     let git = kb_baseline::git::Git::read_only(&root.join("out/repo")).expect("git");
-    future::check(&case, &built, &git, &runs).expect("check runs")
+    future::check(&case, &built, &git, runs).expect("check runs")
 }
 
 fn locations(names: &[&str]) -> Vec<String> {
@@ -120,5 +125,84 @@ fn runs_are_reported_by_position() {
             "runs[1].findings[0].citations[2]",
             "runs[3].findings[0].citations[2]"
         ]
+    );
+}
+
+const FUTURE_LOCATOR: &str = "https://tracker-east.example.invalid/issues/91?rev=1";
+const PAST_LOCATOR: &str = "https://tracker-east.example.invalid/issues/77?rev=1";
+const OWN_LOCATOR: &str = "https://tracker-east.example.invalid/issues/42?rev=3";
+
+/// kb-ok with its evidence citation replaced by one for `evidence_id` and `locator`.
+fn citing(evidence_id: &str, locator: Option<&str>) -> ReviewOutput {
+    let mut output = run("kb-ok");
+    output.findings[0].citations[1] = Citation::Evidence {
+        evidence_id: evidence_id.to_owned(),
+        locator: locator.map(str::to_owned),
+    };
+    output
+}
+
+fn place(report: &Report) -> (Vec<&str>, Vec<&str>) {
+    let violations = report.violations.iter().map(|v| v.location.as_str());
+    let unresolved = report.unresolved.iter().map(String::as_str);
+    (violations.collect(), unresolved.collect())
+}
+
+#[test]
+fn a_locator_that_points_at_a_future_record_fails_whatever_the_id_says() {
+    let report = report_of(&[citing("ev-42-v3", Some(FUTURE_LOCATOR))]);
+    assert_eq!(
+        place(&report),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+}
+
+#[test]
+fn an_id_and_a_locator_of_the_same_record_follow_the_usual_rule() {
+    assert_eq!(
+        place(&report_of(&[citing("ev-42-v3", Some(OWN_LOCATOR))])),
+        (vec![], vec![])
+    );
+    let future = report_of(&[citing("ev-future-record-1", Some(FUTURE_LOCATOR))]);
+    assert_eq!(
+        place(&future),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+    assert_eq!(
+        place(&report_of(&[citing("ev-42-v3", None)])),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn an_id_of_a_future_record_fails_even_with_a_locator_of_a_past_one() {
+    let report = report_of(&[citing("ev-future-record-1", Some(PAST_LOCATOR))]);
+    assert_eq!(
+        place(&report),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+}
+
+#[test]
+fn an_id_and_a_locator_of_different_past_records_are_unresolved() {
+    let report = report_of(&[citing("ev-42-v3", Some(PAST_LOCATOR))]);
+    assert_eq!(
+        place(&report),
+        (vec![], vec!["runs[0].findings[0].citations[1]"])
+    );
+}
+
+#[test]
+fn a_locator_nobody_recorded_is_unresolved() {
+    let unknown = "https://tracker-east.example.invalid/issues/1?rev=1";
+    let report = report_of(&[citing("ev-42-v3", Some(unknown))]);
+    assert_eq!(
+        place(&report),
+        (vec![], vec!["runs[0].findings[0].citations[1]"])
+    );
+    let no_id = report_of(&[citing("ev-nobody", Some(OWN_LOCATOR))]);
+    assert_eq!(
+        place(&no_id),
+        (vec![], vec!["runs[0].findings[0].citations[1]"])
     );
 }

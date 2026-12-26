@@ -116,6 +116,9 @@ pub enum Gap {
     NotSynced,
 }
 
+/// The largest integer every JSON implementation reads back exactly (2^53 - 1).
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
 /// Every key is required; `null` means the run did not measure it.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -200,6 +203,13 @@ impl ReviewOutput {
         }
         if !self.frozen.temperature.is_finite() || self.frozen.temperature < 0.0 {
             return Err("`frozen.temperature` must be a number of at least 0".to_owned());
+        }
+        let largest = [self.measurements.latency_ms, self.measurements.tokens]
+            .into_iter()
+            .flatten()
+            .max();
+        if largest.is_some_and(|n| n > MAX_SAFE_INTEGER) {
+            return Err("`measurements` counts must not exceed 9007199254740991".to_owned());
         }
         if self
             .measurements

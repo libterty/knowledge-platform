@@ -49,6 +49,20 @@ fn a_different_temperature_makes_the_run_invalid() {
 }
 
 #[test]
+fn a_run_without_the_knowledge_base_must_not_carry_a_snapshot() {
+    for setup in [Setup::Local, Setup::Graph] {
+        let mut output = local_run();
+        output.setup = setup;
+        output.snapshot = Some("snap-gate-scenarios-1".to_owned());
+        assert_eq!(locations(&[output]), ["runs[0].snapshot"], "{setup:?}");
+        let mut text = local_run();
+        text.setup = setup;
+        text.snapshot = Some("any text at all".to_owned());
+        assert_eq!(locations(&[text]), ["runs[0].snapshot"], "{setup:?}");
+    }
+}
+
+#[test]
 fn a_different_snapshot_makes_a_kb_run_invalid() {
     let mut kb = kb_run();
     kb.snapshot = Some("snap-other".to_owned());
@@ -56,13 +70,6 @@ fn a_different_snapshot_makes_a_kb_run_invalid() {
     let mut missing = kb_run();
     missing.snapshot = None;
     assert_eq!(locations(&[missing]), ["runs[0].snapshot"]);
-}
-
-#[test]
-fn only_kb_runs_must_pin_the_snapshot() {
-    let mut local = local_run();
-    local.snapshot = Some("anything".to_owned());
-    assert!(locations(&[local]).is_empty());
 }
 
 #[test]

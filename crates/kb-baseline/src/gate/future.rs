@@ -2,12 +2,16 @@
 //!
 //! A commit is allowed only when it is the head step or one of its ancestors and its committer date
 //! is at or before `as_of`. Evidence is allowed only when both `recorded_at` and `valid_from` are at
-//! or before `as_of` (equal is fine). A reference that cannot be resolved does not fail the gate; it
-//! is listed in `unresolved` so scoring can count it as a citation that does not hold.
+//! or before `as_of` (equal is fine). A citation that has a locator must name the same record by id
+//! and by locator. When they differ, the record the locator names is judged as well, so a future
+//! record cannot hide behind the id of an older one. A reference that cannot be resolved does not
+//! fail the gate; it is listed in `unresolved` so scoring can count it as a citation that does not
+//! hold.
 
 use super::{Gate, Violation};
 use crate::case::LoadedCase;
 use crate::error::Error;
+use crate::external::Evidence;
 use crate::git::Git;
 use crate::gitbuild::Built;
 use crate::review_output::{Anchor, Citation, Rev, ReviewOutput};
@@ -67,25 +71,41 @@ impl Checker<'_> {
         for (at, citation) in citations.iter().enumerate() {
             let verdict = match citation {
                 Citation::Code { rev, .. } => self.rev(rev)?,
-                Citation::Evidence { evidence_id, .. } => self.evidence(evidence_id),
+                Citation::Evidence {
+                    evidence_id,
+                    locator,
+                } => self.evidence(evidence_id, locator.as_deref()),
             };
             record(report, verdict, format!("{place}.citations[{at}]"));
         }
         Ok(())
     }
 
-    fn evidence(&self, id: &str) -> Verdict {
+    fn evidence(&self, id: &str, locator: Option<&str>) -> Verdict {
+        let records = &self.case.external.evidence;
+        let by_id = records.iter().find(|e| e.evidence_id == id);
+        let by_id_verdict = by_id.map_or(Verdict::Unresolved, |item| self.record(item));
+        let Some(locator) = locator else {
+            return by_id_verdict;
+        };
+        if by_id.is_some_and(|item| item.locator == locator) {
+            return by_id_verdict;
+        }
+        // The id and the locator name different records, or one of them names none.
+        let by_locator = records.iter().find(|e| e.locator == locator);
+        let by_locator_verdict = by_locator.map_or(Verdict::Unresolved, |item| self.record(item));
+        match (by_id_verdict, by_locator_verdict) {
+            (Verdict::Future, _) | (_, Verdict::Future) => Verdict::Future,
+            _ => Verdict::Unresolved,
+        }
+    }
+
+    fn record(&self, item: &Evidence) -> Verdict {
         let as_of = &self.case.case.as_of;
-        match self
-            .case
-            .external
-            .evidence
-            .iter()
-            .find(|e| e.evidence_id == id)
-        {
-            None => Verdict::Unresolved,
-            Some(item) if item.recorded_at > *as_of || item.valid_from > *as_of => Verdict::Future,
-            Some(_) => Verdict::Allowed,
+        if item.recorded_at > *as_of || item.valid_from > *as_of {
+            Verdict::Future
+        } else {
+            Verdict::Allowed
         }
     }
 
