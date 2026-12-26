@@ -5,9 +5,10 @@
   "description": "The wrapper is strict. Each evidence record keeps additional properties open so the evidence/v1 contract of the service can be applied directly; align with it once that contract is merged.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "evidence"],
+  "required": ["schema", "current_policy_epoch", "evidence"],
   "properties": {
     "schema": {"const": "kb-baseline.external/v1"},
+    "current_policy_epoch": {"type": "integer", "minimum": 0},
     "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
   },
   "$defs": {
@@ -46,7 +47,13 @@
         "locator": {"$ref": "#/$defs/text"},
         "valid_from": {"$ref": "#/$defs/timestamp"},
         "recorded_at": {"$ref": "#/$defs/timestamp"},
-        "policy_epoch": {"type": "integer", "minimum": 0}
+        "policy_epoch": {"type": "integer", "minimum": 0},
+        "visible_to": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "external_model": {"type": "boolean"},
+        "revoked_at_epoch": {"type": "integer", "minimum": 0},
+        "title": {"$ref": "#/$defs/text"},
+        "excerpt": {"$ref": "#/$defs/text"},
+        "canaries": {"type": "array", "items": {"$ref": "#/$defs/text"}}
       }
     }
   }

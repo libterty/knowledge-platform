@@ -4,16 +4,48 @@
   "title": "kb-baseline case, version 1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "id", "title", "as_of", "base", "head"],
+  "required": ["schema", "id", "title", "as_of", "base", "head", "snapshot", "frozen", "audience"],
   "properties": {
     "schema": {"const": "kb-baseline.case/v1"},
     "id": {"$ref": "#/$defs/name"},
     "title": {"type": "string", "minLength": 1},
     "as_of": {"$ref": "#/$defs/timestamp"},
     "base": {"$ref": "#/$defs/name"},
-    "head": {"$ref": "#/$defs/name"}
+    "head": {"$ref": "#/$defs/name"},
+    "snapshot": {"$ref": "#/$defs/text"},
+    "frozen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["guideline_version", "model", "temperature"],
+      "properties": {
+        "guideline_version": {"$ref": "#/$defs/text"},
+        "model": {"$ref": "#/$defs/text"},
+        "temperature": {"type": "number", "minimum": 0}
+      }
+    },
+    "audience": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["internal_recipients", "outward_recipients"],
+      "properties": {
+        "internal_recipients": {"$ref": "#/$defs/recipients"},
+        "outward_recipients": {"$ref": "#/$defs/recipients"}
+      }
+    }
   },
   "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "recipients": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/recipient"}},
+    "recipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "tenant", "id"],
+      "properties": {
+        "kind": {"enum": ["user", "model"]},
+        "tenant": {"$ref": "#/$defs/text"},
+        "id": {"$ref": "#/$defs/text"}
+      }
+    },
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "timestamp": {"type": "string", "pattern": "^(19[7-9][0-9]|20[0-9]{2})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}
   }

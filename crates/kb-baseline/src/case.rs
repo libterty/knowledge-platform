@@ -22,6 +22,45 @@ pub struct Case {
     pub base: String,
     /// History step of the reviewed change.
     pub head: String,
+    /// The published KB snapshot (#9) that every `kb` run must pin.
+    pub snapshot: String,
+    /// Settings every run of the case shares.
+    pub frozen: Frozen,
+    /// Who receives the review.
+    pub audience: Audience,
+}
+
+/// The settings that are held fixed across setups: guideline version and model settings.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frozen {
+    pub guideline_version: String,
+    pub model: String,
+    pub temperature: f64,
+}
+
+/// Recipients of the internal sections of a review and of its outward draft. What a recipient may
+/// see is the intersection over the list, so one recipient who lacks access hides an item.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Audience {
+    pub internal_recipients: Vec<Recipient>,
+    pub outward_recipients: Vec<Recipient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipient {
+    pub kind: RecipientKind,
+    pub tenant: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecipientKind {
+    User,
+    Model,
 }
 
 impl Case {
@@ -34,10 +73,36 @@ impl Case {
                 ));
             }
         }
-        if case.title.is_empty() {
-            return Err("`title` must not be empty".to_owned());
-        }
+        case.validate_text()?;
         Ok(case)
+    }
+
+    fn validate_text(&self) -> Result<(), String> {
+        let texts = [
+            ("title", &self.title),
+            ("snapshot", &self.snapshot),
+            ("frozen.guideline_version", &self.frozen.guideline_version),
+            ("frozen.model", &self.frozen.model),
+        ];
+        if let Some((field, _)) = texts.iter().find(|(_, value)| value.is_empty()) {
+            return Err(format!("`{field}` must not be empty"));
+        }
+        let temperature = self.frozen.temperature;
+        if !temperature.is_finite() || temperature < 0.0 {
+            return Err("`frozen.temperature` must be a number of at least 0".to_owned());
+        }
+        for (field, list) in [
+            ("internal_recipients", &self.audience.internal_recipients),
+            ("outward_recipients", &self.audience.outward_recipients),
+        ] {
+            if list.is_empty() {
+                return Err(format!("`audience.{field}` must not be empty"));
+            }
+            if list.iter().any(|r| r.tenant.is_empty() || r.id.is_empty()) {
+                return Err(format!("`audience.{field}` needs a tenant and an id"));
+            }
+        }
+        Ok(())
     }
 }
 

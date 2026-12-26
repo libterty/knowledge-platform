@@ -1,5 +1,6 @@
 {
   "schema": "kb-baseline.external/v1",
+  "current_policy_epoch": 7,
   "evidence": [
     {
       "schema": "evidence/v1",
@@ -10,12 +11,25 @@
         "repository": "repo-17"
       },
       "binding": "tracker-east",
-      "object": {"type": "issue", "native_id": "42", "revision": "3", "fragment": "acceptance"},
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3",
+        "fragment": "acceptance"
+      },
       "evidence_id": "ev-42-v3",
       "locator": "https://tracker.example.invalid/issues/42?rev=3",
       "valid_from": "2026-01-03T00:00:00Z",
       "recorded_at": "2026-01-04T09:00:00Z",
-      "policy_epoch": 7
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Order event rename acceptance criteria",
+      "excerpt": "Consumers accept both orderId and order_id during the rollout."
     },
     {
       "schema": "evidence/v1",
@@ -26,12 +40,24 @@
         "repository": "repo-17"
       },
       "binding": "tracker-east",
-      "object": {"type": "issue", "native_id": "42", "revision": "4"},
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "4"
+      },
       "evidence_id": "ev-42-v4",
       "locator": "https://tracker.example.invalid/issues/42?rev=4",
       "valid_from": "2026-01-08T00:00:00Z",
       "recorded_at": "2026-01-08T09:00:00Z",
-      "policy_epoch": 7
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Order event rename follow-up",
+      "excerpt": "Drop orderId after two releases."
     }
   ]
 }

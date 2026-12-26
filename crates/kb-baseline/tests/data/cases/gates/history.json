@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(orders): publish order.created and read it",
+      "write": {
+        "orders/producer.py": "files/producer.v1.py",
+        "orders/consumer.py": "files/consumer.v1.py"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "27a92731f793637005d3dfe33ccd9aaa2b99a1f8"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(orders): rename orderId to order_id",
+      "write": {
+        "orders/producer.py": "files/producer.v2.py"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "7d7974f06f351b9e6d71301c3dfac6dbd89e7edf"
+    },
+    {
+      "name": "side-fix",
+      "branch": "side",
+      "date": "2026-01-03T09:00:00Z",
+      "message": "fix(orders): fail loudly on a missing id",
+      "write": {
+        "orders/consumer.py": "files/consumer.v2.py"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "9425306193c0094b1b14c92175240870c447ce98"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(orders): fail loudly when order.created has no id",
+      "write": {
+        "orders/consumer.py": "files/consumer.v2.py"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "e7772232d7e56528d2486ad16ee29196d0bee7c1"
+    }
+  ]
+}

@@ -11,4 +11,5 @@ pub mod format;
 pub mod gitbuild;
 pub mod history;
 pub mod relpath;
+pub mod review_output;
 pub mod time;

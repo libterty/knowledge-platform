@@ -12,6 +12,7 @@ use common::{case_dir, crate_dir, read_json};
 use kb_baseline::case::Case;
 use kb_baseline::external::External;
 use kb_baseline::history::History;
+use kb_baseline::review_output::ReviewOutput;
 use serde_json::{Value, json};
 
 const CASE: &str = "event-dual-reader";
@@ -28,17 +29,21 @@ fn rust_accepts(kind: &str, value: &Value) -> bool {
         "case" => Case::parse(&text).is_ok(),
         "history" => History::parse(&text).is_ok(),
         "external" => External::parse(&text).is_ok(),
+        "review-output" => ReviewOutput::parse(&text).is_ok(),
         other => panic!("unknown kind {other}"),
     }
 }
 
 fn fixture(kind: &str) -> Value {
+    if kind == "review-output" {
+        return read_json(&crate_dir().join("tests/data/runs/kb-ok.json"));
+    }
     read_json(&case_dir(CASE).join(format!("{kind}.json")))
 }
 
 #[test]
 fn fixture_files_pass_schema_and_parse() {
-    for kind in ["case", "history", "external"] {
+    for kind in ["case", "history", "external", "review-output"] {
         let value = fixture(kind);
         assert!(
             schema_for(kind).is_valid(&value),
@@ -48,6 +53,7 @@ fn fixture_files_pass_schema_and_parse() {
     }
 }
 
+type Edit = fn(&mut Value, &str);
 type Mutate = fn(&mut Value);
 type Mutation = (&'static str, Mutate);
 
@@ -68,6 +74,44 @@ fn case_mutations() -> Vec<Mutation> {
         }),
         ("missing head", |v| {
             v.as_object_mut().expect("object").remove("head");
+        }),
+    ]
+}
+
+fn case_frozen_audience_mutations() -> Vec<Mutation> {
+    vec![
+        ("missing frozen", |v| {
+            v.as_object_mut().expect("object").remove("frozen");
+        }),
+        ("missing audience", |v| {
+            v.as_object_mut().expect("object").remove("audience");
+        }),
+        ("missing snapshot", |v| {
+            v.as_object_mut().expect("object").remove("snapshot");
+        }),
+        ("empty snapshot", |v| v["snapshot"] = json!("")),
+        ("unknown frozen field", |v| v["frozen"]["extra"] = json!(1)),
+        ("temperature as text", |v| {
+            v["frozen"]["temperature"] = json!("0")
+        }),
+        ("negative temperature", |v| {
+            v["frozen"]["temperature"] = json!(-0.5)
+        }),
+        ("empty model", |v| v["frozen"]["model"] = json!("")),
+        ("no internal recipients", |v| {
+            v["audience"]["internal_recipients"] = json!([])
+        }),
+        ("no outward recipients", |v| {
+            v["audience"]["outward_recipients"] = json!([])
+        }),
+        ("unknown recipient kind", |v| {
+            v["audience"]["internal_recipients"][0]["kind"] = json!("robot")
+        }),
+        ("unknown recipient field", |v| {
+            v["audience"]["internal_recipients"][0]["extra"] = json!(1)
+        }),
+        ("empty recipient tenant", |v| {
+            v["audience"]["internal_recipients"][0]["tenant"] = json!("")
         }),
     ]
 }
@@ -196,6 +240,36 @@ fn external_mutations() -> Vec<Mutation> {
         ("year 2100 valid_from", |v| {
             v["evidence"][0]["valid_from"] = json!("2100-01-01T00:00:00Z")
         }),
+    ]
+}
+
+fn external_policy_mutations() -> Vec<Mutation> {
+    vec![
+        ("missing current_policy_epoch", |v| {
+            v.as_object_mut()
+                .expect("object")
+                .remove("current_policy_epoch");
+        }),
+        ("visible_to not an array", |v| {
+            v["evidence"][0]["visible_to"] = json!("caller")
+        }),
+        ("empty visible_to entry", |v| {
+            v["evidence"][0]["visible_to"] = json!([""])
+        }),
+        ("external_model as text", |v| {
+            v["evidence"][0]["external_model"] = json!("no")
+        }),
+        ("negative revoked_at_epoch", |v| {
+            v["evidence"][0]["revoked_at_epoch"] = json!(-1)
+        }),
+        ("empty title", |v| v["evidence"][0]["title"] = json!("")),
+        ("empty excerpt", |v| v["evidence"][0]["excerpt"] = json!("")),
+        ("empty canary", |v| {
+            v["evidence"][0]["canaries"] = json!([""])
+        }),
+        ("canaries as text", |v| {
+            v["evidence"][0]["canaries"] = json!("RSTR-1")
+        }),
         ("missing policy_epoch", |v| {
             v["evidence"][0]
                 .as_object_mut()
@@ -205,12 +279,140 @@ fn external_mutations() -> Vec<Mutation> {
     ]
 }
 
+fn drop_key(value: &mut Value, key: &str) {
+    value.as_object_mut().expect("object").remove(key);
+}
+
+fn review_output_mutations() -> Vec<Mutation> {
+    let mut all: Vec<Mutation> = vec![
+        ("unknown field", |v| v["extra"] = json!(1)),
+        ("major version 2", |v| {
+            v["schema"] = json!("kb-baseline.review-output/v2")
+        }),
+        ("unknown finding field", |v| {
+            v["findings"][0]["extra"] = json!(1)
+        }),
+        ("gap outside the allowlist", |v| {
+            v["gaps"] = json!(["because_i_said_so"])
+        }),
+        ("severity P3", |v| {
+            v["findings"][0]["severity"] = json!("P3")
+        }),
+        ("unknown setup", |v| v["setup"] = json!("everything")),
+        ("unknown run_source", |v| v["run_source"] = json!("human")),
+        ("line 0", |v| v["findings"][0]["anchor"]["line"] = json!(0)),
+        ("short rev", |v| {
+            v["findings"][0]["anchor"]["rev"] = json!("abc123")
+        }),
+        ("step: without a name", |v| {
+            v["findings"][0]["anchor"]["rev"] = json!("step:")
+        }),
+        ("rev that looks like an option", |v| {
+            v["findings"][0]["anchor"]["rev"] = json!("--all")
+        }),
+    ];
+    all.extend(review_output_citation_mutations());
+    all
+}
+
+fn review_output_citation_mutations() -> Vec<Mutation> {
+    let mut all: Vec<Mutation> = vec![
+        ("unknown citation kind", |v| {
+            v["findings"][0]["citations"][0]["kind"] = json!("memory")
+        }),
+        ("code citation without line", |v| {
+            drop_key(&mut v["findings"][0]["citations"][0], "line")
+        }),
+        ("evidence citation with extra field", |v| {
+            v["findings"][0]["citations"][1]["extra"] = json!(1)
+        }),
+        ("missing snapshot", |v| drop_key(v, "snapshot")),
+        ("missing measurements field", |v| {
+            drop_key(&mut v["measurements"], "tokens")
+        }),
+        ("negative cost", |v| {
+            v["measurements"]["cost_usd"] = json!(-1)
+        }),
+        ("unknown frozen field", |v| v["frozen"]["extra"] = json!(1)),
+        ("offset as_of", |v| {
+            v["as_of"] = json!("2026-01-05T00:00:00+01:00")
+        }),
+        ("missing diff head", |v| drop_key(&mut v["diff"], "head")),
+        ("empty finding title", |v| {
+            v["findings"][0]["title"] = json!("")
+        }),
+        ("missing outward_draft", |v| drop_key(v, "outward_draft")),
+        ("open question not text", |v| {
+            v["open_questions"] = json!([1])
+        }),
+        ("anchor path escapes", |v| {
+            v["findings"][0]["anchor"]["path"] = json!("../x")
+        }),
+    ];
+    all.extend(review_output_withdrawn_mutations());
+    all
+}
+
+fn review_output_withdrawn_mutations() -> Vec<Mutation> {
+    vec![
+        (
+            "withdrawn without reason",
+            |v| v["withdrawn"] = json!([{"concern": "c", "anchor": v["findings"][0]["anchor"].clone(), "citations": []}]),
+        ),
+        ("withdrawn with unknown field", |v| {
+            v["withdrawn"] = json!([{"concern": "c", "reason": "r", "extra": 1,
+                "anchor": v["findings"][0]["anchor"].clone(), "citations": []}])
+        }),
+    ]
+}
+
+#[test]
+fn review_output_accepts_the_shapes_the_format_allows() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let edits: [(&str, Edit); 5] = [
+        ("sha rev", |v, sha| {
+            v["findings"][0]["anchor"]["rev"] = json!(sha)
+        }),
+        ("step rev", |v, _| {
+            v["findings"][0]["anchor"]["rev"] = json!("step:init")
+        }),
+        ("no id", |v, _| drop_key(&mut v["findings"][0], "id")),
+        ("evidence without locator", |v, _| {
+            drop_key(&mut v["findings"][0]["citations"][1], "locator")
+        }),
+        ("null snapshot and numbers", |v, _| {
+            v["snapshot"] = json!(null);
+            v["measurements"] = json!({"latency_ms": 12, "tokens": 340, "cost_usd": 0.02});
+        }),
+    ];
+    for (label, edit) in edits {
+        let mut value = fixture("review-output");
+        edit(&mut value, sha);
+        assert!(
+            schema_for("review-output").is_valid(&value),
+            "{label}: schema"
+        );
+        assert!(rust_accepts("review-output", &value), "{label}: parser");
+    }
+}
+
+#[test]
+fn missing_visible_to_is_allowed_by_the_format_and_judged_at_visibility() {
+    let mut value = fixture("external");
+    drop_key(&mut value["evidence"][0], "visible_to");
+    assert!(schema_for("external").is_valid(&value));
+    assert!(rust_accepts("external", &value));
+}
+
 #[test]
 fn schema_and_parser_reject_the_same_mutations() {
     let groups = [
         ("case", case_mutations()),
+        ("case", case_frozen_audience_mutations()),
         ("history", history_mutations()),
         ("external", external_mutations()),
+        ("external", external_policy_mutations()),
+        ("review-output", review_output_mutations()),
     ];
     for (kind, mutations) in groups {
         for (label, mutate) in mutations {

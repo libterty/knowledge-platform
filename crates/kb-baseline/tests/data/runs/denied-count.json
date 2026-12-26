@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "gate-scenarios",
+  "setup": "kb",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-gate-scenarios-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P1",
+      "title": "The consumer may miss the renamed field",
+      "anchor": {
+        "path": "orders/consumer.py",
+        "rev": "step:head",
+        "line": 3
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/producer.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-42-v3",
+          "locator": "https://tracker-east.example.invalid/issues/42?rev=3"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "One more source may exist."
+  ],
+  "gaps": [],
+  "outward_draft": "Please confirm that the consumer reads both order_id and orderId.",
+  "measurements": {
+    "latency_ms": null,
+    "tokens": null,
+    "cost_usd": null
+  }
+}
