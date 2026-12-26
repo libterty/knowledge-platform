@@ -7,6 +7,9 @@ pub mod evidence_id;
 pub mod http;
 pub mod scope;
 pub mod share;
+pub mod shutdown;
+
+pub mod worker;
 
 pub use scope::TenantScope;
 

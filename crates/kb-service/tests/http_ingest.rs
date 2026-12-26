@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 struct World {
     db: TestDb,
     repository: i64,
-    binding: i64,
     token: String,
 }
 
@@ -41,7 +40,6 @@ async fn world() -> World {
     World {
         db,
         repository,
-        binding,
         token,
     }
 }

@@ -7,7 +7,9 @@
 
 use super::error::internal;
 use super::{ApiError, AppState, QUERY_BODY_LIMIT, decode_request, principal, read_body};
+use crate::TenantScope;
 use crate::auth::{Principal, Role};
+use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
     Filter, GAP_PERMISSION_UNVERIFIED, Window, database_now, find, recheck, repository_id,
 };
@@ -18,6 +20,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
 use kb_contract::{NonEmpty, QueryRequest, QueryResponse};
+use sqlx::postgres::PgConnection;
+use std::collections::HashSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 const DEFAULT_LIMIT: u32 = 50;
@@ -120,17 +125,17 @@ async fn retrieve_within_deadline(
     }
 }
 
-async fn retrieve(
-    state: &AppState,
-    principal: &Principal,
+/// Both reads of permission: `find`, then `recheck` with a fresh clock. Returns the rows that
+/// passed both, and the gaps found on the way.
+async fn read_twice(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
     request: &QueryRequest,
-) -> Result<QueryResponse, ApiError> {
+) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), ApiError> {
     let db_error = |_| internal("query_db_error");
-    let scope = &principal.scope;
-    let mut conn = state.pool.acquire().await.map_err(db_error)?;
     let window = Window {
         as_of: request.as_of,
-        now: database_now(&mut conn).await.map_err(db_error)?,
+        now: database_now(conn).await.map_err(db_error)?,
     };
     let filter = Filter {
         repo: &request.repo,
@@ -138,14 +143,11 @@ async fn retrieve(
         objects: request.objects.as_deref(),
         text: request.text.as_ref().map(NonEmpty::as_str),
         purpose: request.purpose.as_str(),
-        limit: request
-            .limit
-            .map_or(DEFAULT_LIMIT, std::num::NonZeroU32::get),
+        limit: request.limit.map_or(DEFAULT_LIMIT, NonZeroU32::get),
     };
-    let found = find(scope, &mut conn, &filter).await.map_err(db_error)?;
-    // The second check, with a fresh clock: what turned stale while the first read ran is dropped.
+    let found = find(scope, conn, &filter).await.map_err(db_error)?;
     let recheck_window = Window {
-        now: database_now(&mut conn).await.map_err(db_error)?,
+        now: database_now(conn).await.map_err(db_error)?,
         ..window
     };
     let ids: Vec<String> = found
@@ -153,19 +155,21 @@ async fn retrieve(
         .iter()
         .map(|row| row.evidence_id.clone())
         .collect();
-    let still = recheck(
+    let still: HashSet<String> = recheck(
         scope,
-        &mut conn,
+        conn,
         &request.repo,
         &recheck_window,
         filter.purpose,
         &ids,
     )
     .await
-    .map_err(db_error)?;
+    .map_err(db_error)?
+    .into_iter()
+    .collect();
     let mut gaps = found.gaps;
     let before = found.items.len();
-    let rows: Vec<_> = found
+    let rows: Vec<EvidenceRow> = found
         .items
         .into_iter()
         .filter(|row| still.contains(&row.evidence_id))
@@ -173,6 +177,21 @@ async fn retrieve(
     if rows.len() < before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
         gaps.push(GAP_PERMISSION_UNVERIFIED);
     }
+    Ok((rows, gaps))
+}
+
+async fn retrieve(
+    state: &AppState,
+    principal: &Principal,
+    request: &QueryRequest,
+) -> Result<QueryResponse, ApiError> {
+    let scope = &principal.scope;
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|_| internal("pool_error"))?;
+    let (rows, mut gaps) = read_twice(scope, &mut conn, request).await?;
     let reason = match (&request.objects, &request.text) {
         (Some(_), _) => "requested_object",
         (None, Some(_)) => "text_match",
@@ -184,7 +203,7 @@ async fn retrieve(
             tenant: scope.tenant_key(),
             repo: &request.repo,
             recipients: request.recipients.as_deref().unwrap_or_default(),
-            max_excerpt_chars: request.max_excerpt_chars.map(std::num::NonZeroU32::get),
+            max_excerpt_chars: request.max_excerpt_chars.map(NonZeroU32::get),
             reason,
         },
     );
