@@ -38,7 +38,7 @@ Suspension can interrupt any active state. Give each repository a work queue and
 
 [#7](https://github.com/libterty/knowledge-platform/issues/7) · Phase 2
 
-Pin a commit. Cache parsed files by scope, blob, language, parser version and build configuration. Each edge records the two symbols, relationship, path, lines, revision and resolution method. Classify links as resolved, inferred or unknown. Text matches are candidates. Start with Python syntax and textual references without executing project code.
+Pin a commit. Cache parsed files by scope, blob, language, parser version and build configuration. Each edge records the two symbols, relationship, path, lines, revision and resolution method. Classify links as resolved, inferred or unknown. Text matches are candidates. Start with the tree-sitter grammars that `repo-context-review` already uses (Go, JavaScript/TypeScript, Python, Rust) and textual references, without executing project code.
 
 For a diff, remove obsolete edges, parse changed paths and revisit reverse references to changed exports. Rebuild the affected module or repository after ambiguous renames, configuration changes or missing history. PR overlays are private to the repo, base, head and PR. Discard on close. Only an authorized branch update can advance the published graph.
 
