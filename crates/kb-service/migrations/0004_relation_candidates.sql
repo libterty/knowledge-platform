@@ -76,7 +76,7 @@ BEGIN
             IF NOT EXISTS (
                 SELECT 1 FROM %1$I.revoked_evidence WHERE evidence_id = OLD.evidence_id
             ) THEN
-                RAISE EXCEPTION 'a relation candidate is deleted only after its evidence is revoked'
+                RAISE EXCEPTION 'a claim set or relation candidate is deleted only after its evidence is revoked'
                     USING ERRCODE = 'insufficient_privilege';
             END IF;
             RETURN OLD;
@@ -124,7 +124,9 @@ END
 $migration$;
 
 -- kb_api appends the claim sets and candidates of an item it writes, and reads the newest set back to compare a resend. It
--- cannot choose the key, change or delete a row. kb_worker only reads them: the job that turns
+-- cannot change or delete a row, or choose a candidate's key. It does choose the next `claim_set`
+-- number: the service takes it as the newest plus one under a per-evidence lock, and the primary key
+-- refuses a duplicate; the database does not enforce that numbers have no gaps. kb_worker only reads them: the job that turns
 -- candidates into relations is a later change, and it writes `relations`, not this table.
 GRANT SELECT ON claim_sets, relation_candidates TO kb_api, kb_worker;
 GRANT INSERT (evidence_id, repository_id, claim_set) ON claim_sets TO kb_api;

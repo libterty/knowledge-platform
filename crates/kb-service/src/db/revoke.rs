@@ -190,7 +190,8 @@ pub async fn is_revoked(
     .await
 }
 
-/// Deletes what revoked evidence left behind: its body, search entry and relations. Returns
+/// Deletes what revoked evidence left behind: its body, search entry, relations, relation
+/// candidates and claim sets. Returns
 /// `false`, having changed nothing, when the evidence is not revoked. Only `kb_worker` may run it.
 /// The work is done by a database function that checks the revocation itself (see the migration).
 ///

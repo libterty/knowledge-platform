@@ -68,7 +68,7 @@
               "$ref": "common.schema.json#/$defs/relation_claim"
             },
             "maxItems": 1000,
-            "description": "Edges of the code graph the connector found in this item, at most 1000. They are candidates: the server stores them with the item's evidence, only when the item is new, and a resend of an unchanged item must carry the same claims or it is refused with 409. Omitted means none."
+            "description": "Edges of the code graph the connector found in this item, at most 1000. They are candidates, stored as versioned claim sets of the item's evidence, newest wins. A new item stores them as its first set. Resending a known item (same digest) with claims that differ from its newest set appends a new set and is answered unchanged; the same claims (order and repeats ignored) write nothing. Omitted means an empty set, so it retracts earlier claims. Revoked evidence stores none. A 409 means a different digest, never different claims."
           }
         },
         "required": [
