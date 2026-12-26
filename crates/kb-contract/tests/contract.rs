@@ -1192,10 +1192,14 @@ fn an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_ty
     );
 }
 
-/// The second difference kept on purpose. Draft 2020-12 has no keyword that compares two fields,
-/// so `relation.schema.json` can only bound each line alone. Rust checks the pair.
+/// The second kind of difference kept on purpose. Draft 2020-12 has no keyword that compares two
+/// fields, so the schemas can only bound each field alone. Rust checks the pair.
 #[test]
-fn a_relation_that_ends_before_it_starts_is_a_known_difference() {
+fn a_range_that_ends_before_it_starts_is_a_known_difference() {
+    let evidence = mutate(&["valid_to"], Some(json!("2026-01-01T00:00:00Z")));
+    assert!(validator("evidence", &registry()).is_valid(&evidence));
+    assert!(decode::<Evidence>(&evidence).is_err());
+
     let mut doc = example("relation.json");
     doc["location"]["line_start"] = json!(20);
     doc["location"]["line_end"] = json!(10);

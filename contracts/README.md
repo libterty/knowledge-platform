@@ -61,14 +61,14 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 
 ### Known differences between the schemas and the Rust types
 
-`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Two differences are kept on purpose, and they are the only ones:
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Two kinds of difference are kept on purpose, and they are the only ones:
 
 | Input | Schema | Rust | Why it stays |
 |---|---|---|---|
 | An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
-| A relation with `line_end` before `line_start` | accepts (each line is checked alone: an integer from 1 to 4294967295) | refuses | Draft 2020-12 cannot compare two fields. `valid_to >= valid_from` is the same kind of rule. The Rust side is the stricter one, and the service reads documents through it. |
+| A range that ends before it starts: `relation.location.line_end` before `line_start`, evidence `valid_to` before `valid_from` | accepts (each field is checked alone) | refuses | Draft 2020-12 cannot compare two fields. The Rust side is the stricter one, and the service reads documents through it. |
 
-`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_relation_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.
+`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_range_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.
 
 Every optional field is the same on both sides when it is present: it must hold a value, and `null` is refused. `an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types` reads the optional properties from the schemas and sets each one to `null`.
 
