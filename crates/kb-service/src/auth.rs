@@ -28,6 +28,8 @@ pub enum Role {
         purposes: Vec<String>,
         audiences: Vec<String>,
     },
+    /// Revokes bindings and objects of one repository. Reads nothing and writes no evidence.
+    Policy { repository_id: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +61,7 @@ struct ClientRow {
 
 const CLIENT_SQL: &str = "SELECT c.tenant_key, c.kind, c.repository_id, c.binding_id, c.purposes, c.audiences \
      FROM api_clients c WHERE c.token_sha256 = $1 AND ( \
-        (c.kind = 'reader' AND EXISTS (SELECT 1 FROM repositories r \
+        (c.kind IN ('reader', 'policy') AND EXISTS (SELECT 1 FROM repositories r \
             WHERE r.repository_id = c.repository_id AND r.tenant_key = c.tenant_key)) \
         OR (c.kind = 'connector' AND EXISTS (SELECT 1 FROM source_bindings b \
             JOIN repositories r ON r.repository_id = b.repository_id \
@@ -73,6 +75,7 @@ fn principal_of(row: ClientRow) -> Option<Principal> {
             purposes: row.purposes,
             audiences: row.audiences,
         },
+        ("policy", _, Some(repository_id)) => Role::Policy { repository_id },
         _ => return None,
     };
     Some(Principal {
@@ -145,5 +148,10 @@ mod tests {
         assert!(principal_of(row("connector", Some(1), None)).is_none());
         assert!(principal_of(row("admin", Some(1), Some(1))).is_none());
         assert!(principal_of(row("reader", Some(1), None)).is_some());
+        assert!(principal_of(row("policy", None, Some(1))).is_none());
+        assert_eq!(
+            principal_of(row("policy", Some(1), None)).map(|p| p.role),
+            Some(Role::Policy { repository_id: 1 })
+        );
     }
 }
