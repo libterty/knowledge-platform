@@ -4,6 +4,7 @@
 //! falls back to a default connection. `Debug` never prints a URL.
 
 use std::fmt;
+use std::net::SocketAddr;
 
 const OWNER_VAR: &str = "KB_OWNER_DATABASE_URL";
 const API_VAR: &str = "KB_API_DATABASE_URL";
@@ -13,12 +14,15 @@ const WORKER_VAR: &str = "KB_WORKER_DATABASE_URL";
 pub enum ConfigError {
     /// The named environment variable is not set, or is empty.
     Missing(&'static str),
+    /// The named environment variable holds a value that is not usable. The value is not repeated.
+    Invalid(&'static str),
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing(name) => write!(f, "environment variable {name} is not set"),
+            Self::Invalid(name) => write!(f, "environment variable {name} has an unusable value"),
         }
     }
 }
@@ -91,6 +95,81 @@ impl DatabaseUrl {
     }
 }
 
+impl DatabaseUrl {
+    /// `KB_API_DATABASE_URL` alone, for `kb-api`.
+    ///
+    /// # Errors
+    /// [`ConfigError::Missing`] when the variable is not set.
+    pub fn api_from_env() -> Result<Self, ConfigError> {
+        Self::api_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// `KB_WORKER_DATABASE_URL` alone, for `kb-worker`.
+    ///
+    /// # Errors
+    /// [`ConfigError::Missing`] when the variable is not set.
+    pub fn worker_from_env() -> Result<Self, ConfigError> {
+        Self::worker_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// # Errors
+    /// [`ConfigError::Missing`] when `lookup` has no value for `KB_API_DATABASE_URL`.
+    pub fn api_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        Self::from_lookup(API_VAR, lookup)
+    }
+
+    /// # Errors
+    /// [`ConfigError::Missing`] when `lookup` has no value for `KB_WORKER_DATABASE_URL`.
+    pub fn worker_from_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        Self::from_lookup(WORKER_VAR, lookup)
+    }
+}
+
+const LISTEN_VAR: &str = "KB_API_LISTEN";
+const QUERY_MAX_VAR: &str = "KB_QUERY_MAX_MS";
+const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+const DEFAULT_QUERY_MAX_MS: u64 = 5000;
+
+/// What `kb-api` reads besides its database URL. TLS is the job of a reverse proxy, so the default
+/// is loopback only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiSettings {
+    pub listen: SocketAddr,
+    /// The longest a query may run, whatever `deadline_ms` asks for.
+    pub query_max_ms: u64,
+}
+
+impl ApiSettings {
+    /// # Errors
+    /// [`ConfigError::Invalid`] when a variable is set but is not an address, or not a positive number.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let listen = lookup(LISTEN_VAR)
+            .unwrap_or_else(|| DEFAULT_LISTEN.to_owned())
+            .parse()
+            .map_err(|_| ConfigError::Invalid(LISTEN_VAR))?;
+        let query_max_ms = match lookup(QUERY_MAX_VAR) {
+            None => DEFAULT_QUERY_MAX_MS,
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| *ms > 0)
+                .ok_or(ConfigError::Invalid(QUERY_MAX_VAR))?,
+        };
+        Ok(Self {
+            listen,
+            query_max_ms,
+        })
+    }
+
+    /// # Errors
+    /// See [`ApiSettings::from_lookup`].
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +213,66 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, ConfigError::Missing("KB_API_DATABASE_URL"));
+    }
+
+    #[test]
+    fn the_api_and_the_worker_each_need_only_their_own_url() {
+        let only = |var: &'static str| {
+            move |name: &str| (name == var).then(|| "postgres://x@127.0.0.1/kb".to_owned())
+        };
+        assert!(DatabaseUrl::from_lookup(API_VAR, only(API_VAR)).is_ok());
+        assert_eq!(
+            DatabaseUrl::api_from_lookup(only(WORKER_VAR)).unwrap_err(),
+            ConfigError::Missing(API_VAR)
+        );
+        assert_eq!(
+            DatabaseUrl::worker_from_lookup(only(API_VAR)).unwrap_err(),
+            ConfigError::Missing(WORKER_VAR)
+        );
+        assert!(DatabaseUrl::worker_from_lookup(only(WORKER_VAR)).is_ok());
+        assert!(DatabaseUrl::api_from_lookup(|_| Some(String::new())).is_err());
+    }
+
+    fn settings(pairs: &[(&str, &str)]) -> Result<ApiSettings, ConfigError> {
+        ApiSettings::from_lookup(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn the_api_listens_on_loopback_and_caps_queries_at_five_seconds_by_default() {
+        let s = settings(&[]).unwrap();
+        assert_eq!(s.listen.to_string(), "127.0.0.1:8080");
+        assert_eq!(s.query_max_ms, 5000);
+    }
+
+    #[test]
+    fn the_listen_address_and_the_query_cap_can_be_set() {
+        let s = settings(&[
+            ("KB_API_LISTEN", "0.0.0.0:9000"),
+            ("KB_QUERY_MAX_MS", "250"),
+        ])
+        .unwrap();
+        assert_eq!(s.listen.to_string(), "0.0.0.0:9000");
+        assert_eq!(s.query_max_ms, 250);
+    }
+
+    #[test]
+    fn a_bad_listen_address_or_cap_is_an_error_that_does_not_echo_the_value() {
+        for pairs in [
+            &[("KB_API_LISTEN", "secret-looking-host")][..],
+            &[("KB_API_LISTEN", "")],
+            &[("KB_QUERY_MAX_MS", "0")],
+            &[("KB_QUERY_MAX_MS", "abc")],
+            &[("KB_QUERY_MAX_MS", "")],
+        ] {
+            let err = settings(pairs).unwrap_err();
+            assert!(matches!(err, ConfigError::Invalid(_)), "{pairs:?}");
+            assert!(!err.to_string().contains("secret-looking-host"));
+        }
     }
 
     #[test]
