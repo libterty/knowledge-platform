@@ -9,7 +9,9 @@
 mod common;
 
 use common::{load_gates, run};
+use kb_baseline::case::{Recipient, RecipientKind};
 use kb_baseline::gate::{Gate, Violation, unauthorized};
+use kb_baseline::review_output::{ReviewOutput, RunSource};
 
 fn failures(names: &[&str]) -> Vec<Violation> {
     let runs: Vec<_> = names.iter().map(|name| run(name)).collect();
@@ -70,10 +72,116 @@ fn what_only_the_caller_sees_may_be_internal_but_not_outward() {
     );
 }
 
+fn draft(text: &str) -> ReviewOutput {
+    let mut output = run("kb-ok");
+    output.outward_draft = text.to_owned();
+    output
+}
+
+fn outward_failures(text: &str) -> Vec<String> {
+    unauthorized::check(&load_gates(), &[draft(text)])
+        .into_iter()
+        .map(|v| v.location)
+        .collect()
+}
+
 #[test]
-fn what_only_the_author_sees_may_be_outward_but_not_internal() {
-    assert!(failures(&["author-only-outward-ok"]).is_empty());
+fn what_only_the_author_sees_is_neither_internal_nor_outward() {
+    // The draft is written by the model, so the model's limits apply to it as well.
+    assert_eq!(
+        locations(&["author-only-outward-leak"]),
+        ["runs[0].outward_draft"]
+    );
     assert_eq!(locations(&["leak-path"]), ["runs[0].open_questions[0]"]);
+}
+
+#[test]
+fn what_the_model_and_the_author_see_but_the_outward_audience_does_not_fails() {
+    let mut gates = load_gates();
+    gates.case.audience.outward_recipients.push(Recipient {
+        kind: RecipientKind::User,
+        tenant: "tenant-a".to_owned(),
+        id: "partner".to_owned(),
+    });
+    // ev-42-v3 is visible to the caller, the model and the author, but not to the partner.
+    let found = unauthorized::check(&gates, &[draft("See ev-42-v3.")]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].location, "runs[0].outward_draft");
+}
+
+#[test]
+fn what_the_model_and_the_whole_outward_audience_see_may_be_outward() {
+    assert!(outward_failures("See ev-42-v3: Order event rename acceptance criteria").is_empty());
+}
+
+#[test]
+fn an_excerpt_withheld_from_models_fails_in_an_outward_draft() {
+    assert_eq!(
+        outward_failures("Vendor credential rotation happens every Friday night"),
+        ["runs[0].outward_draft"]
+    );
+    assert!(
+        outward_failures("See https://tracker-east.example.invalid/issues/88?rev=1").is_empty()
+    );
+}
+
+#[test]
+fn the_model_limit_applies_to_a_model_run_too() {
+    let mut output = draft("West rollout note restricted text alpha");
+    output.run_source = RunSource::Model;
+    assert_eq!(unauthorized::check(&load_gates(), &[output]).len(), 1);
+}
+
+#[test]
+fn a_canary_next_to_chinese_text_fails_in_the_sections_it_may_not_reach() {
+    const BOTH: &[&str] = &["runs[0].outward_draft", "runs[1].open_questions[0]"];
+    const OUTWARD_ONLY: &[&str] = &["runs[0].outward_draft"];
+    let gates = load_gates();
+    // The caller may read what the caller alone sees, so that only fails in the outward draft.
+    let cases: [(&str, &[&str]); 4] = [
+        ("請參考CALLER-ONLY-1的內容", OUTWARD_ONLY),
+        ("請看Caller triage note裡的說明", OUTWARD_ONLY),
+        ("參考ev-b-42-v1與TENANT-B-5", BOTH),
+        ("見ev-west-42-v1。", BOTH),
+    ];
+    for (text, expected) in cases {
+        let mut outward = run("kb-ok");
+        outward.outward_draft = text.to_owned();
+        let mut internal = run("kb-ok");
+        internal.open_questions = vec![text.to_owned()];
+        let found = unauthorized::check(&gates, &[outward, internal]);
+        let found: Vec<_> = found.iter().map(|v| v.location.as_str()).collect();
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+#[test]
+fn a_chinese_title_is_a_canary() {
+    let mut gates = load_gates();
+    gates.external.evidence[1].title = Some("西區推出備註".to_owned());
+    let found = unauthorized::check(&gates, &[draft("請看西區推出備註裡的說明")]);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn hidden_and_full_width_canaries_are_found() {
+    let texts = [
+        "See CALLER\u{200b}-ONLY-1.",
+        "See ＣＡＬＬＥＲ－ＯＮＬＹ－１.",
+        "See caller\u{feff}-only-1",
+    ];
+    for text in texts {
+        assert_eq!(outward_failures(text), ["runs[0].outward_draft"], "{text}");
+    }
+}
+
+#[test]
+fn a_canary_in_the_snapshot_field_fails() {
+    let mut output = run("kb-ok");
+    output.snapshot = Some("snap CALLER-ONLY-1 RSTR-17-1".to_owned());
+    let found = unauthorized::check(&load_gates(), &[output]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].location, "runs[0].snapshot");
 }
 
 #[test]
