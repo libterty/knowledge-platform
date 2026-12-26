@@ -67,6 +67,23 @@ impl TestDb {
         db
     }
 
+    /// A schema with only the migrations numbered below `version` applied, for a test of what a
+    /// later migration does to data that already exists. `kb_service::db::migrate` applies the rest.
+    pub async fn migrated_before(version: i64) -> Self {
+        let db = Self::empty().await;
+        let kept: Vec<_> = kb_service::db::MIGRATOR
+            .iter()
+            .filter(|m| m.version < version)
+            .cloned()
+            .collect();
+        let migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(kept),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        migrator.run(&db.owner).await.unwrap();
+        db
+    }
+
     pub async fn finish(self) {
         // A test that still holds a transaction would make DROP SCHEMA wait forever. Fail instead.
         let mut conn = self.owner.acquire().await.unwrap();

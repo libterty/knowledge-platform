@@ -85,6 +85,36 @@ CREATE TABLE evidence_basis (
 -- The lineage walks from a basis to what was built from it.
 CREATE INDEX evidence_basis_basis_idx ON evidence_basis (basis_id);
 
+-- Evidence written before this migration has its lineage only in `derivation`. Copy it into
+-- evidence_basis, so a revocation reaches it. A basis that can not be followed (unknown, in another
+-- repository, or the evidence itself) would leave descendants outside every revocation, so the
+-- migration stops instead and the operator fixes the data first. The message holds a count only:
+-- no ID and no content.
+DO $backfill$
+DECLARE
+    unusable bigint;
+BEGIN
+    SELECT count(*) INTO unusable FROM (
+        SELECT e.evidence_id FROM evidence e
+        WHERE e.derivation IS NOT NULL AND jsonb_typeof(e.derivation -> 'basis') IS DISTINCT FROM 'array'
+        UNION ALL
+        SELECT e.evidence_id FROM evidence e,
+            LATERAL jsonb_array_elements_text(e.derivation -> 'basis') AS b(basis_id)
+        WHERE jsonb_typeof(e.derivation -> 'basis') = 'array'
+          AND (b.basis_id = e.evidence_id OR NOT EXISTS (
+                SELECT 1 FROM evidence p
+                WHERE p.evidence_id = b.basis_id AND p.repository_id = e.repository_id))
+    ) bad;
+    IF unusable > 0 THEN
+        RAISE EXCEPTION 'migration 0003: % existing evidence derivation entries name a basis that is unknown, in another repository or the evidence itself; fix the data before migrating', unusable;
+    END IF;
+    INSERT INTO evidence_basis (evidence_id, basis_id, repository_id)
+    SELECT DISTINCT e.evidence_id, b.basis_id, e.repository_id FROM evidence e,
+        LATERAL jsonb_array_elements_text(e.derivation -> 'basis') AS b(basis_id)
+    WHERE jsonb_typeof(e.derivation -> 'basis') = 'array';
+END
+$backfill$;
+
 -- The functions are created from a DO block because the schema is only known when the migration
 -- runs (see 0001). Names are qualified and the search_path is pinned.
 DO $migration$
