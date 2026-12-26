@@ -6,9 +6,7 @@
 
 ### Reporting a vulnerability
 
-Do not report a vulnerability in an issue, pull request, discussion or commit message.
-
-This repository is private, and GitHub private vulnerability reporting is not available for it. Report directly to the lead maintainer in [MAINTAINERS.md](MAINTAINERS.md), through a private channel you already use with them. Everyone who can read this repository was added by a maintainer, so you have one.
+Do not report a vulnerability in a public issue, pull request, discussion or commit message. Use [GitHub private vulnerability reporting](https://github.com/libterty/knowledge-platform/security/advisories/new). Only you and the maintainers in [MAINTAINERS.md](MAINTAINERS.md) can see the report.
 
 Include:
 
@@ -17,8 +15,6 @@ Include:
 - what an attacker could read or do
 
 Do not send real customer content or working credentials, even to show impact. If a credential has already leaked, say so and rotate it first.
-
-If this repository becomes public, reporting moves to GitHub private vulnerability reporting and this section changes in the same pull request ([#29](https://github.com/libterty/knowledge-platform/issues/29)).
 
 ### What we protect
 
@@ -50,9 +46,7 @@ There is no deployable service yet. This repository holds the platform design an
 
 ### 回報安全問題
 
-不要用 issue、PR、Discussion 或 commit message 回報安全問題。
-
-這個 repo 目前是 private，GitHub 的私密弱點回報功能不能用。請直接聯絡 [MAINTAINERS.md](MAINTAINERS.md) 列的主要維護者，用你們平常就有的私下管道。看得到這個 repo 的人都是維護者加進來的，一定有聯絡方式。
+不要用公開的 issue、PR、Discussion 或 commit message 回報安全問題。請用 [GitHub 私密弱點回報](https://github.com/libterty/knowledge-platform/security/advisories/new)，只有你和 [MAINTAINERS.md](MAINTAINERS.md) 列的維護者看得到。
 
 回報內容請包含：
 
@@ -61,8 +55,6 @@ There is no deployable service yet. This repository holds the platform design an
 - 攻擊者能因此讀到什麼或做到什麼
 
 即使是為了證明影響，也不要附上真實的客戶內容或還能用的憑證。如果憑證已經外洩，先撤換再回報，並在回報裡說明。
-
-如果之後 repo 改成公開，回報管道會換成 GitHub 的私密弱點回報，這一段在同一個 PR 一起改（見 [#29](https://github.com/libterty/knowledge-platform/issues/29)）。
 
 ### 要守住的邊界
 

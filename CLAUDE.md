@@ -71,4 +71,5 @@ GitHub Actions 一律用 commit SHA 釘住並註記版本號。已確認可用�
 下面這些在 issue 裡標成要 owner 決定。已拍板的照做，還沒拍板的 **agent 不要自己選**：
 
 - **授權（#23）**：已拍板，用 MIT，`Copyright (c) 2026 libterty`。
-- **公開或維持 private（#29）**：維持 private 是合理選項。免費方案的 private repo 沒有 ruleset、也沒有私密弱點回報，`SECURITY.md` 的回報管道要跟著改寫。
+- **公開或維持 private（#29）**：已拍板，準備公開。git 歷史裡的作者 email 接受公開，不改寫歷史。切換 visibility、開私密弱點回報、建 ruleset 由 owner 本人做，agent 不要代做。
+- **CI 不用 self-hosted runner**：所有 job 都跑在 GitHub-hosted runner。public repo 不能接 self-hosted runner，有人可以改 PR 裡的 workflow，讓自己的程式跑在那台機器上。
