@@ -29,24 +29,6 @@ fn example(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-async fn bind(db: &TestDb, repository: i64, key: &str, purpose: &str) -> i64 {
-    let binding = db
-        .binding(
-            repository,
-            key,
-            ("tracker", &format!("{key}.example.invalid")),
-            3600,
-        )
-        .await;
-    sqlx::query("UPDATE source_bindings SET purpose = $1 WHERE binding_id = $2")
-        .bind(purpose)
-        .bind(binding)
-        .execute(&db.owner)
-        .await
-        .unwrap();
-    binding
-}
-
 fn item_of(binding: &str, object: Value, content: &str) -> Value {
     let mut item = ingest_item("x", content);
     item["binding"] = json!(binding);
@@ -57,40 +39,51 @@ fn item_of(binding: &str, object: Value, content: &str) -> Value {
 }
 
 #[tokio::test]
-async fn one_repository_answers_a_review_request_and_an_onboarding_request() {
+async fn the_same_evidence_answers_a_review_request_and_an_onboarding_request() {
     let db = TestDb::migrated().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
         .await;
-    let review = bind(&db, repository, "tracker-east", "review").await;
-    let onboarding = bind(&db, repository, "docs-west", "onboarding").await;
+    let binding = db
+        .binding(
+            repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
+    sqlx::query(
+        "UPDATE source_bindings SET purposes = '{review,onboarding}' WHERE binding_id = $1",
+    )
+    .bind(binding)
+    .execute(&db.owner)
+    .await
+    .unwrap();
+    // The reader may use a third purpose the binding does not serve.
     let reader = db
-        .reader("tenant-a", repository, &["review", "onboarding"], &["self"])
+        .reader(
+            "tenant-a",
+            repository,
+            &["review", "onboarding", "marketing"],
+            &["self"],
+        )
         .await;
     let router = app(&db, 5000);
-    for (binding, items) in [
-        (
-            review,
-            vec![item_of(
-                "tracker-east",
-                json!({"type": "symbol", "native_id": "OrderCreated.orderId", "revision": REVISION}),
-                "orderId is a string",
-            )],
-        ),
-        (
-            onboarding,
-            vec![item_of(
-                "docs-west",
-                json!({"type": "doc", "native_id": "orders", "revision": "1"}),
-                "How are orders created? An OrderService creates them.",
-            )],
-        ),
-    ] {
-        let token = db.connector("tenant-a", binding).await;
-        let (status, body) =
-            post_json(&router, "/v1/ingest", Some(&token), &ingest_request(&items)).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
+    // One piece of evidence: a symbol that the review asks for by name and the onboarding finds by text.
+    let item = item_of(
+        "tracker-east",
+        json!({"type": "symbol", "native_id": "OrderCreated.orderId", "revision": REVISION}),
+        "How are orders created? An OrderService creates them and orderId is a string.",
+    );
+    let token = db.connector("tenant-a", binding).await;
+    let (status, body) = post_json(
+        &router,
+        "/v1/ingest",
+        Some(&token),
+        &ingest_request(&[item]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     while kb_service::worker::run_once(&db.worker).await.unwrap()
         != kb_service::worker::Outcome::Idle
     {}
@@ -105,19 +98,19 @@ async fn one_repository_answers_a_review_request_and_an_onboarding_request() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let response: QueryResponse = decode(&body).unwrap();
     assert_eq!(response.items.len(), 1);
-    let item = response.items.first().unwrap();
+    let review_item = response.items.first().unwrap();
     assert_eq!(
-        item.evidence.object.native_id.as_str(),
+        review_item.evidence.object.native_id.as_str(),
         "OrderCreated.orderId"
     );
     // The example declares a model as recipient, and the binding allows no external model.
-    assert_eq!(item.excerpt, None);
+    assert_eq!(review_item.excerpt, None);
     assert_eq!(
-        item.excerpt_withheld.as_ref().map(|w| w.as_str()),
+        review_item.excerpt_withheld.as_ref().map(|w| w.as_str()),
         Some("recipient")
     );
 
-    // Onboarding-shaped: the example as it is.
+    // Onboarding-shaped: the example as it is, and it reads the same evidence.
     let (status, body) = post_json(
         &router,
         "/v1/query",
@@ -129,9 +122,26 @@ async fn one_repository_answers_a_review_request_and_an_onboarding_request() {
     let response: QueryResponse = decode(&body).unwrap();
     assert!(response.complete, "{body}");
     assert_eq!(response.items.len(), 1);
-    let item = response.items.first().unwrap();
-    assert_eq!(item.evidence.binding.as_str(), "docs-west");
-    assert!(item.excerpt.as_deref().unwrap().contains("OrderService"));
+    let onboarding_item = response.items.first().unwrap();
+    assert_eq!(
+        onboarding_item.evidence.evidence_id,
+        review_item.evidence.evidence_id
+    );
+    assert!(
+        onboarding_item
+            .excerpt
+            .as_deref()
+            .unwrap()
+            .contains("OrderService")
+    );
+
+    // A purpose the binding does not list sees nothing, and no gap says why.
+    let mut other = example("query-request.onboarding.json");
+    other["purpose"] = json!("marketing");
+    let (status, body) = post_json(&router, "/v1/query", Some(&reader), &other).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: QueryResponse = decode(&body).unwrap();
+    assert!(response.items.is_empty() && response.gaps.is_empty() && response.complete);
 
     // A future major version of the request is refused as such.
     let mut v2 = example("query-request.onboarding.json");

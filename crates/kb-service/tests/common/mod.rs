@@ -108,8 +108,8 @@ impl TestDb {
     ) -> i64 {
         sqlx::query_scalar(
             "INSERT INTO source_bindings (repository_id, binding_key, config_version, provider, source_instance, \
-             owner, purpose, region, retention_policy, max_permission_age_seconds) \
-             VALUES ($1, $2, 1, $3, $4, 'team-a', 'review', 'region-a', 'standard', $5) RETURNING binding_id",
+             owner, purposes, region, retention_policy, max_permission_age_seconds) \
+             VALUES ($1, $2, 1, $3, $4, 'team-a', ARRAY['review'], 'region-a', 'standard', $5) RETURNING binding_id",
         )
         .bind(repository_id)
         .bind(key)

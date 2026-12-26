@@ -872,7 +872,7 @@ async fn evidence_of_another_purpose_is_invisible_and_leaves_no_gap() {
             300,
         )
         .await;
-    sqlx::query("UPDATE source_bindings SET purpose = 'onboarding' WHERE binding_id = $1")
+    sqlx::query("UPDATE source_bindings SET purposes = '{onboarding}' WHERE binding_id = $1")
         .bind(other)
         .execute(&w.db.owner)
         .await
@@ -968,4 +968,64 @@ async fn recheck_is_scoped_to_the_tenant_the_repository_and_the_purpose() {
     );
     assert!(ask("tenant-a", &r, "onboarding").await.is_empty());
     w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_binding_with_several_purposes_is_visible_to_each_and_to_no_other() {
+    let w = world().await;
+    sqlx::query("UPDATE source_bindings SET purposes = '{review,onboarding}'")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            ..ev("stale")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    for purpose in ["review", "onboarding"] {
+        let f = Filter {
+            purpose,
+            ..filter(&r, &window, None, None)
+        };
+        assert_eq!(
+            ids(&w, &scope, &f).await,
+            (vec!["a-1".to_owned()], vec![GAP_PERMISSION_UNVERIFIED]),
+            "{purpose}"
+        );
+    }
+    let other = Filter {
+        purpose: "marketing",
+        ..filter(&r, &window, None, None)
+    };
+    assert_eq!(ids(&w, &scope, &other).await, (vec![], vec![]));
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let kept = recheck(
+        &scope,
+        &mut conn,
+        &r,
+        &window,
+        "onboarding",
+        &[ids_of(&w).await],
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 1);
+    drop(conn);
+    w.db.finish().await;
+}
+
+async fn ids_of(w: &World) -> String {
+    sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE native_id = 'a-1'")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
 }

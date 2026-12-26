@@ -140,7 +140,7 @@ pub struct Filter<'a> {
     pub objects: Option<&'a [Object]>,
     /// Full-text query over indexed evidence. Free text: it is never parsed as SQL or as tsquery syntax.
     pub text: Option<&'a str>,
-    /// Only evidence of bindings made for this purpose. Required: a caller cannot forget it.
+    /// Only evidence of bindings that list this purpose. Required: a caller cannot forget it.
     pub purpose: &'a str,
     pub limit: u32,
 }
@@ -175,7 +175,7 @@ const FRESH_SQL: &str = concat!(
     window_where!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " AND b.purpose = $7 \
+    " AND $7 = ANY(b.purposes) \
      AND ($8::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
           (SELECT * FROM unnest($8::text[], $9::text[], $10::text[], $11::text[]))) \
      AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
@@ -196,7 +196,7 @@ const STALE_SQL: &str = concat!(
     acl_join!(),
     " WHERE ",
     scope_where!(),
-    " AND b.purpose = $6 AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
+    " AND $6 = ANY(b.purposes) AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
      AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
     stale_expr!("$5"),
     ")"
@@ -278,7 +278,7 @@ const RECHECK_SQL: &str = concat!(
     window_where!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " AND b.purpose = $7 AND e.evidence_id = ANY($8::text[])"
+    " AND $7 = ANY(b.purposes) AND e.evidence_id = ANY($8::text[])"
 );
 
 /// The second permission check, run just before a result is shared: which of `evidence_ids` the

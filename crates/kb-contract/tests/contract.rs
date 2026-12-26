@@ -695,6 +695,34 @@ fn a_binding_needs_a_positive_permission_age() {
 }
 
 #[test]
+fn a_binding_lists_one_or_more_distinct_non_empty_purposes() {
+    let registry = registry();
+    let schema = validator("source-binding", &registry);
+    let base = example("source-binding.tracker-east.json");
+    for (value, ok) in [
+        (json!(["review"]), true),
+        (json!(["review", "onboarding"]), true),
+        (json!([]), false),
+        (json!(["review", "review"]), false),
+        (json!([""]), false),
+        (json!("review"), false),
+        (json!(null), false),
+    ] {
+        let mut doc = base.clone();
+        doc["purposes"] = value.clone();
+        assert_eq!(schema.is_valid(&doc), ok, "schema {value}");
+        assert_eq!(decode::<SourceBinding>(&doc).is_ok(), ok, "Rust {value}");
+    }
+    // The old single `purpose` is not accepted in place of the list.
+    let mut old = base;
+    let object = old.as_object_mut().unwrap();
+    object.remove("purposes");
+    object.insert("purpose".into(), json!("review"));
+    assert!(!schema.is_valid(&old));
+    assert!(decode::<SourceBinding>(&old).is_err());
+}
+
+#[test]
 fn relation_lines_start_at_one_and_confidence_is_a_fraction() {
     let registry = registry();
     let schema = validator("relation", &registry);

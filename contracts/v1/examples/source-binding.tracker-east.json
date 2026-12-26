@@ -14,7 +14,10 @@
   },
   "approved_scope": "project:ORD",
   "owner": "team-orders",
-  "purpose": "review",
+  "purposes": [
+    "review",
+    "onboarding"
+  ],
   "region": "example-region",
   "retention": {
     "policy": "default"

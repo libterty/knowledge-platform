@@ -87,3 +87,37 @@ async fn the_api_and_the_worker_cannot_loosen_or_read_what_they_should_not() {
     }
     db.finish().await;
 }
+
+#[tokio::test]
+async fn a_binding_needs_at_least_one_purpose_and_no_empty_entry() {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    let binding = db
+        .binding(
+            repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
+    for bad in ["'{}'::text[]", "ARRAY[NULL]::text[]"] {
+        let sql = format!("UPDATE source_bindings SET purposes = {bad} WHERE binding_id = $1");
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(binding)
+            .execute(&db.owner)
+            .await
+            .unwrap_err();
+        assert_eq!(sqlstate(&error).as_deref(), Some("23514"), "{bad}");
+    }
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'source_bindings' AND column_name = 'purpose'",
+    )
+    .fetch_optional(&db.owner)
+    .await
+    .unwrap();
+    assert_eq!(column, None, "the single purpose column is gone");
+    db.finish().await;
+}

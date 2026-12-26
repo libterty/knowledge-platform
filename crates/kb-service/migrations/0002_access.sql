@@ -14,6 +14,19 @@ ALTER TABLE source_bindings
     -- The regions such a model may run in. Only read when external_model is true.
     ADD COLUMN model_regions text[] NOT NULL DEFAULT '{}';
 
+-- A binding serves a list of purposes, not one: the same evidence can answer a review and an
+-- onboarding query. The single `purpose` of 0001 becomes the first entry of the list. A binding
+-- always has at least one purpose and no empty entry; a query for a purpose not in the list does
+-- not see the binding's evidence.
+ALTER TABLE source_bindings ADD COLUMN purposes text[];
+UPDATE source_bindings SET purposes = ARRAY[purpose];
+ALTER TABLE source_bindings
+    ALTER COLUMN purposes SET NOT NULL,
+    ADD CONSTRAINT source_bindings_purposes_check
+        CHECK (cardinality(purposes) >= 1 AND array_position(purposes, NULL) IS NULL
+               AND array_position(purposes, '') IS NULL),
+    DROP COLUMN purpose;
+
 ALTER TABLE api_clients
     ADD COLUMN purposes text[] NOT NULL DEFAULT '{}',
     ADD COLUMN audiences text[] NOT NULL DEFAULT '{}';
