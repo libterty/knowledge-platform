@@ -784,6 +784,242 @@ fn relation_lines_start_at_one_and_confidence_is_a_fraction() {
     }
 }
 
+/// The claims of one item, the way a connector sends them.
+fn relations_doc() -> Value {
+    example("ingest-request.relations.json")
+}
+
+fn both_judge(doc: &Value, ok: bool, what: &str) {
+    let schema = validator("ingest-request", &registry());
+    assert_eq!(schema.is_valid(doc), ok, "schema, {what}");
+    assert_eq!(decode::<IngestRequest>(doc).is_ok(), ok, "Rust, {what}");
+}
+
+#[test]
+fn an_ingest_item_holds_at_most_one_thousand_relation_claims() {
+    let base = relations_doc();
+    let claim = base["items"][0]["relations"][0].clone();
+    for (count, ok) in [(0, true), (1, true), (1000, true), (1001, false)] {
+        let mut doc = base.clone();
+        doc["items"][0]["relations"] = Value::Array(vec![claim.clone(); count]);
+        both_judge(&doc, ok, &format!("{count} claims"));
+    }
+    // The limit is per item: two full items are fine.
+    let mut two = base.clone();
+    let item = {
+        let mut item = base["items"][0].clone();
+        item["relations"] = Value::Array(vec![claim; 1000]);
+        item
+    };
+    two["items"] = json!([item.clone(), item]);
+    both_judge(&two, true, "two items of 1000 claims");
+}
+
+#[test]
+fn a_relation_claim_breaks_the_same_rules_as_a_relation() {
+    let base = relations_doc();
+    let edits: [(&str, Value); 14] = [
+        ("/items/0/relations/0/location/line_start", json!(0)),
+        ("/items/0/relations/0/location/line_end", json!(0)),
+        (
+            "/items/0/relations/0/location/line_start",
+            json!(4_294_967_296_u64),
+        ),
+        ("/items/0/relations/0/confidence", json!(1.5)),
+        ("/items/0/relations/0/confidence", json!(-0.1)),
+        ("/items/0/relations/0/confidence", json!("0.5")),
+        ("/items/0/relations/0/resolution", json!("guess")),
+        ("/items/0/relations/0/resolution", json!("Resolved")),
+        ("/items/0/relations/0/type", json!("")),
+        ("/items/0/relations/0/from/id", json!("")),
+        ("/items/0/relations/0/to/kind", json!(null)),
+        ("/items/0/relations/0/location/revision", json!("main")),
+        ("/items/0/relations/0", json!(null)),
+        ("/items/0/relations", json!({})),
+    ];
+    for (pointer, value) in edits {
+        let doc = with_leaf(&base, pointer, value.clone());
+        both_judge(&doc, false, &format!("{pointer} = {value}"));
+    }
+    for key in ["from", "to", "type", "location", "resolution", "confidence"] {
+        let mut doc = base.clone();
+        doc["items"][0]["relations"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        both_judge(&doc, false, &format!("missing {key}"));
+    }
+    // Both ends of the confidence range, and a whole number, are values.
+    for confidence in [json!(0), json!(0.0), json!(1), json!(1.0)] {
+        let doc = with_leaf(&base, "/items/0/relations/0/confidence", confidence.clone());
+        both_judge(&doc, true, &format!("confidence {confidence}"));
+    }
+}
+
+/// The third kind of difference kept on purpose: a rule that compares two fields. The schema
+/// checks each field alone, so Rust is the stricter side.
+#[test]
+fn rules_that_compare_fields_of_a_relation_claim_are_enforced_by_the_rust_types() {
+    let schema = validator("ingest-request", &registry());
+    let base = relations_doc();
+    let mut backwards = base.clone();
+    backwards["items"][0]["relations"][1]["location"]["line_start"] = json!(30);
+    backwards["items"][0]["relations"][1]["location"]["line_end"] = json!(29);
+    assert!(schema.is_valid(&backwards));
+    assert!(
+        decode::<IngestRequest>(&backwards).is_err(),
+        "line_end < line_start"
+    );
+
+    // For code, the location revision is the object's revision.
+    let mut other = base.clone();
+    other["items"][0]["relations"][1]["location"]["revision"] = json!("b".repeat(40));
+    assert!(schema.is_valid(&other));
+    assert!(
+        decode::<IngestRequest>(&other).is_err(),
+        "code revision mismatch"
+    );
+    // The claim that is wrong fails the request, wherever it is.
+    let mut first = base.clone();
+    first["items"][0]["relations"][0]["location"]["revision"] = json!("c".repeat(64));
+    assert!(decode::<IngestRequest>(&first).is_err());
+
+    // Other objects keep the provider's own revision, so there is nothing to compare. A claim of
+    // an issue still has to name a code revision.
+    let mut issue = example("ingest-request.json");
+    issue["items"][0]["relations"] = base["items"][0]["relations"].clone();
+    both_judge(&issue, true, "claims of an issue at a code revision");
+}
+
+fn issue_doc() -> Value {
+    example("ingest-request.relations-issue.json")
+}
+
+#[test]
+fn a_claim_about_a_non_code_object_may_leave_out_its_location() {
+    let base = issue_doc();
+    assert!(base["items"][0]["object"]["type"] == "issue");
+    assert!(base["items"][0]["relations"][0].get("location").is_none());
+    both_judge(&base, true, "an issue claim without location");
+    // With a location it is held to the rules of a relation, except the revision match.
+    let location = relations_doc()["items"][0]["relations"][0]["location"].clone();
+    let mut with = base.clone();
+    with["items"][0]["relations"][0]["location"] = location;
+    both_judge(&with, true, "an issue claim with a location");
+    for (pointer, value) in [
+        ("/items/0/relations/0/location/line_start", json!(0)),
+        ("/items/0/relations/0/location/revision", json!("main")),
+        ("/items/0/relations/0/location", json!(null)),
+        ("/items/0/relations/0/location", json!({})),
+    ] {
+        let mut doc = with.clone();
+        *doc.pointer_mut(pointer).unwrap() = value.clone();
+        both_judge(&doc, false, &format!("{pointer} = {value}"));
+    }
+    let mut backwards = with.clone();
+    backwards["items"][0]["relations"][0]["location"]["line_start"] = json!(30);
+    backwards["items"][0]["relations"][0]["location"]["line_end"] = json!(29);
+    assert!(decode::<IngestRequest>(&backwards).is_err());
+}
+
+#[test]
+fn a_claim_about_a_code_object_needs_its_location() {
+    // `commit`, `file` and `symbol` are the code objects (Object::is_code).
+    for object_type in ["commit", "file", "symbol"] {
+        let mut doc = relations_doc();
+        doc["items"][0]["object"]["type"] = json!(object_type);
+        both_judge(&doc, true, object_type);
+        doc["items"][0]["relations"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("location");
+        both_judge(
+            &doc,
+            false,
+            &format!("{object_type} claim without location"),
+        );
+    }
+    // Any other type may leave it out, even next to a claim that has one.
+    let mut mixed = issue_doc();
+    mixed["items"][0]["relations"] = json!([
+        relations_doc()["items"][0]["relations"][0].clone(),
+        issue_doc()["items"][0]["relations"][0].clone()
+    ]);
+    both_judge(
+        &mixed,
+        true,
+        "an issue with one located and one unlocated claim",
+    );
+}
+
+#[test]
+fn a_conflict_error_may_name_the_item_that_conflicts() {
+    let base = example("error.conflict-item.json");
+    for (value, ok) in [
+        (json!(0), true),
+        (json!(99), true),
+        (json!(4_294_967_295_u64), true),
+        (json!(4_294_967_296_u64), false),
+        (json!(-1), false),
+        (json!("2"), false),
+        (json!(null), false),
+        (json!(1.5), false),
+    ] {
+        let mut doc = base.clone();
+        doc["error"]["item"] = value.clone();
+        let schema = validator("error", &registry()).is_valid(&doc);
+        assert_eq!(schema, ok, "schema {value}");
+        assert_eq!(decode::<ErrorResponse>(&doc).is_ok(), ok, "Rust {value}");
+    }
+    // Without it the error is as it was.
+    let mut plain = base;
+    plain["error"].as_object_mut().unwrap().remove("item");
+    assert!(validator("error", &registry()).is_valid(&plain));
+    assert!(decode::<ErrorResponse>(&plain).is_ok());
+}
+
+/// The service compares the confidence of a resend with the stored one by its bits. That is only
+/// sound when every spelling of one number reads to the same bits. serde_json without its
+/// `float_roundtrip` feature once did not promise it; this guards the version in use against the
+/// standard library's correctly rounded parser, on the shortest form, 17 significant digits, the
+/// exact expansion, and the cases next to a midpoint between two neighbours (where an inexact
+/// parser goes wrong first).
+#[test]
+fn every_spelling_of_one_confidence_reads_to_the_same_bits() {
+    let mut cases: Vec<String> = Vec::new();
+    for v in [
+        0.1_f64,
+        0.3,
+        0.7,
+        0.9,
+        0.5,
+        1.0,
+        0.0,
+        0.055_172_241_254_906_496,
+        1e-300,
+    ] {
+        cases.push(format!("{v}"));
+        cases.push(format!("{v:.16e}"));
+        cases.push(format!("{v:.60}"));
+    }
+    // 0.5 + 2^-54 is the midpoint between 0.5 and the next number up: it rounds to even (0.5),
+    // and anything above it rounds up.
+    cases.push("0.5000000000000000555111512312578270211815834045410156250".into());
+    cases.push("0.50000000000000005551115123125782702118158340454101562501".into());
+    cases.push("0.50000000000000005551115123125782702118158340454101562499".into());
+    for text in cases {
+        let from_json: f64 = serde_json::from_str(&text).unwrap();
+        let from_std: f64 = text.parse().unwrap();
+        assert_eq!(from_json.to_bits(), from_std.to_bits(), "{text}");
+        // And through a claim.
+        let mut doc = relations_doc();
+        doc["items"][0]["relations"][0]["confidence"] = serde_json::from_str(&text).unwrap();
+        let request: IngestRequest = decode(&doc).unwrap();
+        let read = request.items[0].relations.as_ref().unwrap()[0].confidence;
+        assert_eq!(read.to_bits(), from_std.to_bits(), "{text}");
+    }
+}
+
 #[test]
 fn error_codes_are_the_eight_documented_ones() {
     for code in [
@@ -1004,7 +1240,7 @@ const MAX_U32: u64 = 4_294_967_295;
 fn integer_limit(field: &str) -> u64 {
     match field {
         "version" | "config_version" | "line_start" | "line_end" | "max_excerpt_chars"
-        | "limit" | "deadline_ms" => MAX_U32,
+        | "limit" | "deadline_ms" | "item" => MAX_U32,
         "generation" | "policy_epoch" | "epoch" | "max_permission_age_seconds" => MAX_SAFE_INTEGER,
         other => panic!("integer field {other} has no limit in integer_limit"),
     }

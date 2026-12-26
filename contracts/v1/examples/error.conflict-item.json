@@ -1,0 +1,8 @@
+{
+  "schema": "error/v1",
+  "error": {
+    "code": "conflict",
+    "message": "an item conflicts with stored evidence; nothing was written",
+    "item": 2
+  }
+}

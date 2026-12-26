@@ -1,0 +1,68 @@
+{
+  "schema": "ingest-request/v1",
+  "items": [
+    {
+      "binding": "scm-main",
+      "source": {
+        "provider": "scm",
+        "instance": "scm.example.invalid"
+      },
+      "object": {
+        "type": "file",
+        "native_id": "src/orders.rs",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "locator": "https://github.com/example-org/repo-17/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/orders.rs",
+      "content_digest": "sha256:f9de2e461787d45058f74ef416a4d3e4761eff2dae475cd866554acd3cfcc87c",
+      "retrieved_at": "2026-01-04T08:00:00Z",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "sensitivity": "internal",
+      "acl_version": "acl-7",
+      "acl_checked_at": "2026-01-04T08:30:00Z",
+      "retention": {
+        "policy": "default"
+      },
+      "content": "pub fn create(order: Order) { emit(OrderCreated { order_id: order.id }); }",
+      "relations": [
+        {
+          "from": {
+            "kind": "symbol",
+            "id": "OrderService.create"
+          },
+          "to": {
+            "kind": "symbol",
+            "id": "OrderCreated.orderId"
+          },
+          "type": "emits",
+          "location": {
+            "path": "src/orders.rs",
+            "line_start": 10,
+            "line_end": 14,
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "resolution": "resolved",
+          "confidence": 0.9
+        },
+        {
+          "from": {
+            "kind": "symbol",
+            "id": "OrderService.create"
+          },
+          "to": {
+            "kind": "symbol",
+            "id": "other-repo/Billing.charge"
+          },
+          "type": "calls",
+          "location": {
+            "path": "src/orders.rs",
+            "line_start": 21,
+            "line_end": 21,
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "resolution": "unknown",
+          "confidence": 0.2
+        }
+      ]
+    }
+  ]
+}

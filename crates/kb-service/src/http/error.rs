@@ -17,7 +17,8 @@ pub enum ApiError {
     NotFound,
     InvalidRequest,
     UnsupportedSchemaVersion,
-    Conflict,
+    /// A conflict. For an ingest request, the 0-based index of the item that conflicts.
+    Conflict(Option<u32>),
     PayloadTooLarge,
     UnsupportedAudience,
     /// The body did not arrive in time. The contract has no code for it; the body says `invalid_request`.
@@ -37,7 +38,7 @@ impl ApiError {
             Self::Forbidden | Self::UnsupportedAudience => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::InvalidRequest | Self::UnsupportedSchemaVersion => StatusCode::BAD_REQUEST,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -55,7 +56,7 @@ impl ApiError {
                 ErrorCode::UnsupportedSchemaVersion,
                 "this schema version is not supported",
             ),
-            Self::Conflict => (
+            Self::Conflict(_) => (
                 ErrorCode::Conflict,
                 "an item conflicts with stored evidence; nothing was written",
             ),
@@ -76,10 +77,13 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = match self.contract() {
-            Some((code, message)) => json!({
-                "schema": "error/v1",
-                "error": {"code": code, "message": message}
-            }),
+            Some((code, message)) => {
+                let mut error = json!({"code": code, "message": message});
+                if let (Self::Conflict(Some(item)), Some(map)) = (self, error.as_object_mut()) {
+                    map.insert("item".to_owned(), json!(item));
+                }
+                json!({"schema": "error/v1", "error": error})
+            }
             None if self == Self::Unavailable => json!({"error": "unavailable"}),
             None => json!({"error": "internal_error"}),
         };
@@ -111,13 +115,14 @@ mod tests {
     use kb_contract::ErrorResponse;
     use kb_contract::schema_tag::decode_str;
 
-    const ALL: [ApiError; 11] = [
+    const ALL: [ApiError; 12] = [
         ApiError::Unauthorized,
         ApiError::Forbidden,
         ApiError::NotFound,
         ApiError::InvalidRequest,
         ApiError::UnsupportedSchemaVersion,
-        ApiError::Conflict,
+        ApiError::Conflict(None),
+        ApiError::Conflict(Some(3)),
         ApiError::PayloadTooLarge,
         ApiError::UnsupportedAudience,
         ApiError::RequestTimeout,
@@ -152,7 +157,7 @@ mod tests {
         assert_eq!(ApiError::NotFound.status(), 404);
         assert_eq!(ApiError::InvalidRequest.status(), 400);
         assert_eq!(ApiError::UnsupportedSchemaVersion.status(), 400);
-        assert_eq!(ApiError::Conflict.status(), 409);
+        assert_eq!(ApiError::Conflict(None).status(), 409);
         assert_eq!(ApiError::PayloadTooLarge.status(), 413);
         assert_eq!(ApiError::RequestTimeout.status(), 408);
         assert_eq!(ApiError::Unavailable.status(), 503);

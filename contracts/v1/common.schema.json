@@ -221,6 +221,91 @@
       "required": [
         "generation"
       ]
+    },
+    "node_ref": {
+      "description": "One end of a relation.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "relation_location": {
+      "description": "Where a relation was found. Lines start at 1; line_end is not before line_start (the Rust types check that, the schema cannot).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line_start": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "line_end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "revision": {
+          "$ref": "common.schema.json#/$defs/code_revision"
+        }
+      },
+      "required": [
+        "path",
+        "line_start",
+        "line_end",
+        "revision"
+      ]
+    },
+    "relation_claim": {
+      "description": "An edge a connector found in the item it sends. The server adds relation_id, snapshot and evidence_id. location is required when the item's object is code (commit, file, symbol; the item schema says so) and optional otherwise. For a code object location.revision equals object.revision; the Rust types check that, the schema cannot.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "common.schema.json#/$defs/node_ref"
+        },
+        "to": {
+          "$ref": "common.schema.json#/$defs/node_ref"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "location": {
+          "$ref": "common.schema.json#/$defs/relation_location"
+        },
+        "resolution": {
+          "enum": [
+            "resolved",
+            "inferred",
+            "unknown"
+          ]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "type",
+        "resolution",
+        "confidence"
+      ]
     }
   }
 }
