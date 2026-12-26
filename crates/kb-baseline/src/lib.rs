@@ -19,5 +19,6 @@ pub mod relpath;
 pub mod review_output;
 pub mod score;
 pub mod taxonomy;
+pub mod thresholds;
 pub mod time;
 pub mod visibility;
