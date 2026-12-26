@@ -6,7 +6,7 @@
 
 ### Reporting a vulnerability
 
-Do not report a vulnerability in a public issue, pull request, discussion or commit message. Use [GitHub private vulnerability reporting](https://github.com/libterty/knowledge-platform/security/advisories/new). Only you and the maintainers in [MAINTAINERS.md](MAINTAINERS.md) can see the report.
+Do not report a vulnerability in a public issue, pull request, discussion or commit message. Use [GitHub private vulnerability reporting](https://github.com/libterty/knowledge-platform/security/advisories/new). Only you and the maintainers in [MAINTAINERS.md](MAINTAINERS.md) can see the report. If the link does not open a report form, contact the lead maintainer in [MAINTAINERS.md](MAINTAINERS.md) directly and do not include details in a public place.
 
 Include:
 
@@ -46,7 +46,7 @@ There is no deployable service yet. This repository holds the platform design an
 
 ### 回報安全問題
 
-不要用公開的 issue、PR、Discussion 或 commit message 回報安全問題。請用 [GitHub 私密弱點回報](https://github.com/libterty/knowledge-platform/security/advisories/new)，只有你和 [MAINTAINERS.md](MAINTAINERS.md) 列的維護者看得到。
+不要用公開的 issue、PR、Discussion 或 commit message 回報安全問題。請用 [GitHub 私密弱點回報](https://github.com/libterty/knowledge-platform/security/advisories/new)，只有你和 [MAINTAINERS.md](MAINTAINERS.md) 列的維護者看得到。連結打不開回報表單的話，請直接聯絡 [MAINTAINERS.md](MAINTAINERS.md) 列的主要維護者，細節不要寫在公開的地方。
 
 回報內容請包含：
 
