@@ -31,7 +31,10 @@ pub use error::ApiError;
 
 /// The largest query body. A query names a repository, a few filters and at most some hundreds of objects.
 const QUERY_BODY_LIMIT: usize = 64 * 1024;
-/// The largest ingest body: 100 items (the contract's maximum) of up to about 80 KiB of content each.
+/// The largest ingest body: 8 MiB for the whole request, whatever the items hold. An item may carry
+/// up to 512 KiB of content (the contract's limit), so a full batch of 100 would not fit; the
+/// request is refused with 413 instead. Raising this to hold 100 full items would let one request
+/// take about 50 MiB of memory.
 const INGEST_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a request body may take to arrive, from the first byte the handler waits for to the

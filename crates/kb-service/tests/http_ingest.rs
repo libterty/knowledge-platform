@@ -280,3 +280,21 @@ async fn a_body_over_512_kib_is_refused_for_the_whole_batch_and_exactly_512_kib_
     assert_eq!(count(&w, "evidence").await, 1);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn the_whole_request_is_limited_to_8_mib_whatever_each_item_holds() {
+    let w = world().await;
+    let big = unique_words(512 * 1024);
+    let batch =
+        |n: usize| -> Vec<Value> { (0..n).map(|i| ingest_item(&i.to_string(), &big)).collect() };
+    // 16 items of 512 KiB are 8 MiB of content alone, so with their metadata the body is over the limit.
+    let (status, body) = ingest(&w, &batch(16)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(error_code(&body), ErrorCode::PayloadTooLarge);
+    assert_eq!(count(&w, "evidence").await, 0);
+    // 15 items of the largest allowed size are under it.
+    let (status, body) = ingest(&w, &batch(15)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(count(&w, "evidence").await, 15);
+    w.db.finish().await;
+}

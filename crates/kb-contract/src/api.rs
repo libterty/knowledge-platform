@@ -61,6 +61,9 @@ pub struct IngestItem {
     pub content: String,
 }
 
+/// A batch of 1 to [`MAX_INGEST_ITEMS`] items, each with at most [`MAX_CONTENT_BYTES`] of content.
+/// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
+/// batch of items near the per-item limit holds fewer than 100.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestRequest {
     pub schema: Tag<IngestRequest>,
