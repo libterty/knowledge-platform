@@ -81,8 +81,10 @@ async fn revoke_object(w: &World, binding: &str, native_id: &str) {
 }
 
 async fn index(w: &World, id: &str) -> bool {
-    let mut conn = w.db.worker.acquire().await.unwrap();
-    index_evidence(&w.scope, &mut conn, id).await.unwrap()
+    let mut tx = w.db.worker.begin().await.unwrap();
+    let indexed = index_evidence(&w.scope, &mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
+    indexed
 }
 
 async fn now_window(w: &World, as_of: Option<Timestamp>) -> Window {
@@ -307,7 +309,7 @@ async fn relations_of_revoked_evidence_are_neither_found_nor_inserted() {
     let w = world().await;
     let a = w.db.put_evidence(w.east, "a", "x").await;
     let b = w.db.put_evidence(w.east, "b", "y").await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     for (id, from) in [(&a, "pkg::from_a"), (&b, "pkg::from_b")] {
         assert!(
             insert_relation(&w.scope, &mut conn, &repo(), &relation(id, from))
@@ -316,7 +318,7 @@ async fn relations_of_revoked_evidence_are_neither_found_nor_inserted() {
                 .is_some()
         );
     }
-    drop(conn);
+    conn.commit().await.unwrap();
     let callee = NodeRef {
         kind: ne("symbol"),
         id: ne("pkg::callee"),
@@ -332,7 +334,7 @@ async fn relations_of_revoked_evidence_are_neither_found_nor_inserted() {
     };
     assert_eq!(edges(&w, Direction::From, &from_a).await, 0);
     // Neither the new edge of revoked evidence nor the one that is already there comes back from a write.
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     assert!(
         insert_relation(&w.scope, &mut conn, &repo(), &relation(&a, "pkg::from_a"))
             .await
@@ -355,7 +357,7 @@ async fn relations_of_revoked_evidence_are_neither_found_nor_inserted() {
         "the edge written before the revocation is deleted by the purge, not by the write"
     );
     assert!(SQL_INCOMING.contains("revoked_evidence") && SQL_OUTGOING.contains("revoked_evidence"));
-    drop(conn);
+    conn.commit().await.unwrap();
     w.db.finish().await;
 }
 
@@ -382,13 +384,13 @@ async fn is_revoked_answers_only_inside_the_tenant() {
     let a = w.db.put_evidence(w.east, "a", "x").await;
     let b = w.db.put_evidence(w.east, "b", "x").await;
     revoke_object(&w, "tracker-east", "a").await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     assert!(is_revoked(&w.scope, &mut conn, &a).await.unwrap());
     assert!(!is_revoked(&w.scope, &mut conn, &b).await.unwrap());
     assert!(!is_revoked(&w.scope, &mut conn, "ev-unknown").await.unwrap());
     let other = TenantScope::for_tests("tenant-b");
     assert!(!is_revoked(&other, &mut conn, &a).await.unwrap());
-    drop(conn);
+    conn.commit().await.unwrap();
     w.db.finish().await;
 }
 
@@ -430,8 +432,7 @@ async fn the_policy_epoch_counts_revocations_and_is_scoped_to_the_tenant() {
 async fn a_revocation_waits_for_an_index_write_in_progress_so_the_purge_cannot_miss_it() {
     let w = world().await;
     let a = w.db.put_evidence(w.east, "a", "alpha").await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
-    sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     // The entry is written but not committed: a revocation that did not wait would commit, queue
     // its purge, and the purge would run before this entry exists and miss it.
     assert!(index_evidence(&w.scope, &mut conn, &a).await.unwrap());
@@ -450,8 +451,7 @@ async fn a_revocation_waits_for_an_index_write_in_progress_so_the_purge_cannot_m
         "the revocation did not wait for the index write"
     );
 
-    sqlx::query("COMMIT").execute(&mut *conn).await.unwrap();
-    drop(conn);
+    conn.commit().await.unwrap();
     task.await.unwrap().unwrap();
     // The purge now finds the committed entry.
     let purged: bool = sqlx::query_scalar("SELECT purge_evidence($1)")
@@ -465,5 +465,79 @@ async fn a_revocation_waits_for_an_index_write_in_progress_so_the_purge_cannot_m
         .await
         .unwrap();
     assert_eq!(left, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn index_and_relation_writes_wait_for_a_revocation_in_progress_and_nothing_survives_its_purge()
+ {
+    let w = world().await;
+    let a = w.db.put_evidence(w.east, "a", "alpha").await;
+    // A revocation in progress: it holds the exclusive lock and has not committed.
+    let mut revoking = w.db.owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.revocation:' || $1::text, 0))")
+        .bind(w.repository)
+        .execute(&mut *revoking)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH r AS (INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
+             VALUES ($1, $2, 'binding', 'r', now()) RETURNING revocation_id) \
+         INSERT INTO revoked_evidence (evidence_id, repository_id, revocation_id) \
+         SELECT $3, $1, revocation_id FROM r",
+    )
+    .bind(w.repository)
+    .bind(w.east)
+    .bind(&a)
+    .execute(&mut *revoking)
+    .await
+    .unwrap();
+
+    let indexing = {
+        let (pool, scope, a) = (w.db.worker.clone(), w.scope.clone(), a.clone());
+        tokio::spawn(async move {
+            let mut tx = pool.begin().await.unwrap();
+            let done = index_evidence(&scope, &mut tx, &a).await.unwrap();
+            tx.commit().await.unwrap();
+            done
+        })
+    };
+    let relating = {
+        let (pool, scope, a) = (w.db.worker.clone(), w.scope.clone(), a.clone());
+        tokio::spawn(async move {
+            let mut tx = pool.begin().await.unwrap();
+            let done = insert_relation(&scope, &mut tx, &repo(), &relation(&a, "pkg::from_a"))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            done
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !indexing.is_finished(),
+        "the index write did not wait for the revocation"
+    );
+    assert!(
+        !relating.is_finished(),
+        "the relation write did not wait for the revocation"
+    );
+
+    revoking.commit().await.unwrap();
+    assert!(!indexing.await.unwrap());
+    assert!(relating.await.unwrap().is_none());
+    let purged: bool = sqlx::query_scalar("SELECT purge_evidence($1)")
+        .bind(&a)
+        .fetch_one(&w.db.worker)
+        .await
+        .unwrap();
+    assert!(purged);
+    let left: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM evidence_search), (SELECT count(*) FROM relations)",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(left, (0, 0));
     w.db.finish().await;
 }

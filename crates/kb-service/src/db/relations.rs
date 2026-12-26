@@ -11,7 +11,8 @@ use super::query::{
 use super::revoke::lock_repository;
 use crate::TenantScope;
 use kb_contract::{EvidenceId, Location, NodeRef, NonEmpty, RepoRef, Resolution};
-use sqlx::postgres::PgConnection;
+use sqlx::Transaction;
+use sqlx::postgres::{PgConnection, Postgres};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewRelation {
@@ -114,6 +115,15 @@ const SELECT_EXISTING_SQL: &str = "SELECT rel.relation_pk FROM relations rel \
        AND rel.to_id = $9 AND rel.rel_type = $10 AND rel.path = $11 AND rel.line_start = $12 \
        AND rel.line_end = $13 AND rel.revision = $14 AND rel.evidence_id = $15";
 
+/// The first and last line of the relation, as the database stores them.
+fn line_numbers(relation: &NewRelation) -> Result<(i32, i32), sqlx::Error> {
+    let to_i32 = |n: u32| i32::try_from(n).map_err(|e| sqlx::Error::Encode(Box::new(e)));
+    Ok((
+        to_i32(relation.location.line_start.get())?,
+        to_i32(relation.location.line_end.get())?,
+    ))
+}
+
 /// Adds an edge to a repository of the caller's tenant.
 ///
 /// Returns the new row's key, or the key of the row that is already there: the same edge written
@@ -121,28 +131,26 @@ const SELECT_EXISTING_SQL: &str = "SELECT rel.relation_pk FROM relations rel \
 /// job does not double an edge. `resolution` and `confidence` are not part of that identity: when
 /// the same edge is sent again, the values of the first write stay. Returns `None` when the repository is not in the caller's tenant,
 /// the cited evidence is not evidence of that repository, or it is revoked. Nothing is written then.
-/// A revocation waits for a write in progress (see `revoke`).
+/// A revocation waits for a write in progress (see `revoke`), which is why this takes a transaction:
+/// the lock lasts until the caller commits.
 ///
 /// # Errors
 /// Fails when the database refuses the statement, for example a line range or confidence that
 /// breaks a column check, or a generation above `i64::MAX`.
 pub async fn insert_relation(
     scope: &TenantScope,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     repo: &RepoRef,
     relation: &NewRelation,
 ) -> Result<Option<i64>, sqlx::Error> {
     let generation =
         i64::try_from(relation.generation).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let line_start = i32::try_from(relation.location.line_start.get())
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let line_end = i32::try_from(relation.location.line_end.get())
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let lines = (line_start, line_end);
-    let Some(repository) = repository_id(scope, conn, repo).await? else {
+    let lines = line_numbers(relation)?;
+    let Some(repository) = repository_id(scope, tx, repo).await? else {
         return Ok(None);
     };
-    lock_repository(conn, repository).await?;
+    lock_repository(tx, repository).await?;
+    let conn: &mut PgConnection = tx;
     let inserted = bind_identity!(
         sqlx::query_scalar(
             "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \

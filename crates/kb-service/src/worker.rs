@@ -21,7 +21,8 @@ use crate::db::outbox::{
 };
 use crate::db::revoke::{KIND_PURGE, is_revoked, purge_evidence};
 use crate::db::search::index_evidence;
-use sqlx::postgres::{PgConnection, PgPool};
+use sqlx::Transaction;
+use sqlx::postgres::{PgConnection, PgPool, Postgres};
 use std::future::Future;
 use std::time::Duration;
 
@@ -61,13 +62,16 @@ enum JobResult {
 const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 
 /// The work of one job. Runs inside a savepoint, which the caller releases or rolls back.
-async fn work(conn: &mut PgConnection, job: &OutboxJob) -> Result<JobResult, sqlx::Error> {
-    let Some(scope) = tenant_of(conn, job.repository_id).await? else {
+async fn work(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &OutboxJob,
+) -> Result<JobResult, sqlx::Error> {
+    let Some(scope) = tenant_of(tx, job.repository_id).await? else {
         return Ok(JobResult::Failed(CODE_REPOSITORY_MISSING.to_owned()));
     };
     match job.kind.as_str() {
-        KIND_INDEX => index(&scope, conn, job).await,
-        KIND_PURGE => purge(conn, job).await,
+        KIND_INDEX => index(&scope, tx, job).await,
+        KIND_PURGE => purge(tx, job).await,
         _ => Ok(JobResult::Failed(CODE_UNKNOWN_KIND.to_owned())),
     }
 }
@@ -76,11 +80,11 @@ async fn work(conn: &mut PgConnection, job: &OutboxJob) -> Result<JobResult, sql
 /// nothing left to retry, and the purge job of the revocation removes the rest.
 async fn index(
     scope: &TenantScope,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     job: &OutboxJob,
 ) -> Result<JobResult, sqlx::Error> {
-    if index_evidence(scope, conn, &job.evidence_id).await?
-        || is_revoked(scope, conn, &job.evidence_id).await?
+    if index_evidence(scope, tx, &job.evidence_id).await?
+        || is_revoked(scope, tx, &job.evidence_id).await?
     {
         Ok(JobResult::Done)
     } else {
@@ -132,14 +136,17 @@ fn classify(result: Result<JobResult, sqlx::Error>) -> JobResult {
     }
 }
 
-async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sqlx::Error> {
-    sqlx::query("SAVEPOINT job").execute(&mut *conn).await?;
-    let result = classify(work(conn, job).await);
+async fn process(
+    tx: &mut Transaction<'_, Postgres>,
+    job: &OutboxJob,
+) -> Result<Outcome, sqlx::Error> {
+    sqlx::query("SAVEPOINT job").execute(&mut **tx).await?;
+    let result = classify(work(tx, job).await);
     if let JobResult::Done = result {
         sqlx::query("RELEASE SAVEPOINT job")
-            .execute(&mut *conn)
+            .execute(&mut **tx)
             .await?;
-        mark_done(conn, job.outbox_id).await?;
+        mark_done(tx, job.outbox_id).await?;
         return Ok(Outcome::Done);
     }
     let (failure, permanent) = match result {
@@ -150,7 +157,7 @@ async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sq
     let error_code = ErrorCode::parse(&failure)
         .map_err(|_| sqlx::Error::Protocol("invalid error code".into()))?;
     sqlx::query("ROLLBACK TO SAVEPOINT job")
-        .execute(&mut *conn)
+        .execute(&mut **tx)
         .await?;
     tracing::warn!(
         outbox_id = job.outbox_id,
@@ -159,11 +166,11 @@ async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sq
         "job failed"
     );
     if permanent {
-        fail_permanently(conn, job.outbox_id, &error_code).await?;
+        fail_permanently(tx, job.outbox_id, &error_code).await?;
         return Ok(Outcome::Failed);
     }
     Ok(
-        match record_failure(conn, job.outbox_id, &error_code).await? {
+        match record_failure(tx, job.outbox_id, &error_code).await? {
             Some(FailureOutcome::Failed) => Outcome::Failed,
             _ => Outcome::Retry,
         },

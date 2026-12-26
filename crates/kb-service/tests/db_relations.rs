@@ -143,12 +143,12 @@ async fn found(
 #[tokio::test]
 async fn an_inserted_relation_is_found_from_both_ends() {
     let w = world().await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     let pk = insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
         .await
         .unwrap();
     assert!(pk.is_some());
-    drop(conn);
+    conn.commit().await.unwrap();
 
     let want = vec![("pkg::caller".to_owned(), "pkg::callee".to_owned())];
     assert_eq!(
@@ -202,11 +202,11 @@ async fn an_inserted_relation_is_found_from_both_ends() {
 #[tokio::test]
 async fn another_generation_is_not_mixed_in() {
     let w = world().await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
         .await
         .unwrap();
-    drop(conn);
+    conn.commit().await.unwrap();
     assert!(
         found(
             &w,
@@ -225,7 +225,7 @@ async fn another_generation_is_not_mixed_in() {
 async fn another_tenant_can_neither_read_nor_write_relations() {
     let w = world().await;
     let other = TenantScope::for_tests("tenant-b");
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     assert_eq!(
         insert_relation(&other, &mut conn, &repo(), &relation(&w.evidence_id, 1))
             .await
@@ -235,7 +235,7 @@ async fn another_tenant_can_neither_read_nor_write_relations() {
     insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
         .await
         .unwrap();
-    drop(conn);
+    conn.commit().await.unwrap();
     assert!(
         found(
             &w,
@@ -272,14 +272,14 @@ async fn a_relation_cannot_cite_evidence_of_another_repository() {
         "2026-01-09T23:59:00Z",
     )
     .await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     assert_eq!(
         insert_relation(&w.scope, &mut conn, &repo(), &relation(&foreign, 1))
             .await
             .unwrap(),
         None
     );
-    drop(conn);
+    conn.commit().await.unwrap();
     w.db.finish().await;
 }
 
@@ -295,11 +295,11 @@ async fn a_relation_whose_evidence_has_a_stale_permission_is_hidden() {
         .await
         .unwrap();
     let stale = put_evidence(&w.db, repository, binding, 'd', "2026-01-09T23:00:00Z").await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     insert_relation(&w.scope, &mut conn, &repo(), &relation(&stale, 1))
         .await
         .unwrap();
-    drop(conn);
+    conn.commit().await.unwrap();
     assert!(
         found(
             &w,
@@ -317,7 +317,7 @@ async fn a_relation_whose_evidence_has_a_stale_permission_is_hidden() {
 #[tokio::test]
 async fn both_directions_use_their_index() {
     let w = world().await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     for i in 0..200 {
         let mut r = relation(&w.evidence_id, 1);
         r.from = node("symbol", &format!("pkg::from_{i}"));
@@ -326,7 +326,7 @@ async fn both_directions_use_their_index() {
             .await
             .unwrap();
     }
-    drop(conn);
+    conn.commit().await.unwrap();
     sqlx::query("ANALYZE").execute(&w.db.owner).await.unwrap();
 
     let mut conn = w.db.api.acquire().await.unwrap();
@@ -368,7 +368,7 @@ async fn both_directions_use_their_index() {
 #[tokio::test]
 async fn writing_the_same_relation_twice_keeps_one_row_and_returns_its_key() {
     let w = world().await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     let first = insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
         .await
         .unwrap();
@@ -390,7 +390,7 @@ async fn writing_the_same_relation_twice_keeps_one_row_and_returns_its_key() {
             .await
             .unwrap();
     assert!(next_generation.is_some() && next_generation != first);
-    drop(conn);
+    conn.commit().await.unwrap();
 
     let from = node("symbol", "pkg::caller");
     assert_eq!(
@@ -407,7 +407,7 @@ async fn writing_the_same_relation_twice_keeps_one_row_and_returns_its_key() {
 #[tokio::test]
 async fn the_same_relation_from_another_tenant_is_not_a_duplicate_to_return() {
     let w = world().await;
-    let mut conn = w.db.worker.acquire().await.unwrap();
+    let mut conn = w.db.worker.begin().await.unwrap();
     insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
         .await
         .unwrap();
@@ -419,6 +419,6 @@ async fn the_same_relation_from_another_tenant_is_not_a_duplicate_to_return() {
             .unwrap(),
         None
     );
-    drop(conn);
+    conn.commit().await.unwrap();
     w.db.finish().await;
 }

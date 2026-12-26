@@ -15,7 +15,8 @@
 
 use crate::TenantScope;
 use kb_contract::{RevokeRequest, RevokeTarget, Timestamp};
-use sqlx::postgres::{PgConnection, PgPool};
+use sqlx::Transaction;
+use sqlx::postgres::{PgConnection, PgPool, Postgres};
 use std::fmt;
 use time::OffsetDateTime;
 
@@ -63,19 +64,35 @@ impl From<sqlx::Error> for RevokeError {
 /// Takes the shared lock of a repository for the rest of the transaction: for a writer of evidence,
 /// index entries or relations. Any number of writers hold it together; a revocation waits for them.
 ///
+/// It takes a transaction, not a connection, on purpose: the lock ends with the transaction. On a
+/// connection in autocommit mode it would end with its own statement, before the write it is meant
+/// to cover, and the type keeps a caller from doing that.
+///
 /// # Errors
 /// Fails when the database refuses the statement.
 pub(crate) async fn lock_repository(
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     repository_id: i64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(concat!(
-        "SELECT pg_advisory_xact_lock_shared(",
-        "hashtextextended('kb.revocation:' || $1::text, 0))"
-    ))
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('kb.revocation:' || $1::text, 0))",
+    )
     .bind(repository_id)
-    .execute(conn)
+    .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// The exclusive lock of a repository, for a revocation: waits for every writer that holds the
+/// shared one, and holds the writers that come after it back until the transaction ends.
+async fn lock_repository_exclusive(
+    tx: &mut Transaction<'_, Postgres>,
+    repository_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.revocation:' || $1::text, 0))")
+        .bind(repository_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -218,10 +235,7 @@ pub async fn revoke(
     let binding = binding_id(scope, &mut tx, repository_id, request.binding.as_str())
         .await?
         .ok_or(RevokeError::UnknownBinding)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.revocation:' || $1::text, 0))")
-        .bind(repository_id)
-        .execute(&mut *tx)
-        .await?;
+    lock_repository_exclusive(&mut tx, repository_id).await?;
     let (revocation_id, epoch) = append_to_ledger(&mut tx, repository_id, binding, request).await?;
     let object = request.object.as_ref();
     let walked = sqlx::query(REVOKE_SQL)
