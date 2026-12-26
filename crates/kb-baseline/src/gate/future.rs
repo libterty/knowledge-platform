@@ -42,17 +42,23 @@ pub struct Position {
     pub citation: Option<usize>,
 }
 
-impl fmt::Display for Position {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Position {
+    /// The position inside its run, such as `findings[1].citations[2]`.
+    pub fn within_run(&self) -> String {
         let section = match self.section {
             Section::Findings => "findings",
             Section::Withdrawn => "withdrawn",
         };
-        write!(f, "runs[{}].{section}[{}]", self.run, self.item)?;
         match self.citation {
-            Some(at) => write!(f, ".citations[{at}]"),
-            None => f.write_str(".anchor"),
+            Some(at) => format!("{section}[{}].citations[{at}]", self.item),
+            None => format!("{section}[{}].anchor", self.item),
         }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "runs[{}].{}", self.run, self.within_run())
     }
 }
 
