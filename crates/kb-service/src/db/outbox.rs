@@ -9,6 +9,7 @@
 //! commit. The row stays locked until the transaction ends. If the worker crashes or drops the
 //! transaction, the lock goes away and the row is due again, so no lease or timer is needed.
 
+use crate::TenantScope;
 use sqlx::postgres::PgConnection;
 use std::fmt;
 
@@ -81,6 +82,24 @@ pub async fn claim_next(conn: &mut PgConnection) -> Result<Option<OutboxJob>, sq
     )
     .fetch_optional(conn)
     .await
+}
+
+/// The tenant of a job's repository, from the database and nowhere else. This is how a worker gets
+/// the [`TenantScope`] it needs for everything else it reads or writes. `None` when the repository
+/// does not exist.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn tenant_of(
+    conn: &mut PgConnection,
+    repository_id: i64,
+) -> Result<Option<TenantScope>, sqlx::Error> {
+    let tenant: Option<String> =
+        sqlx::query_scalar("SELECT tenant_key FROM repositories WHERE repository_id = $1")
+            .bind(repository_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(tenant.map(TenantScope::new))
 }
 
 /// Marks a pending row done. Returns `false` when the row is not pending.
