@@ -131,9 +131,23 @@ fn repo() -> RepoRef {
 
 /// The evidence a reader sees at `base + NOW`, and the gaps.
 async fn read(w: &World) -> (Vec<EvidenceRow>, Vec<&'static str>) {
+    read_at(w, w.base + NOW).await
+}
+
+/// The evidence a reader sees at the database clock, cut to the second: the moment right after a write.
+async fn read_now(w: &World) -> (Vec<EvidenceRow>, Vec<&'static str>) {
+    let now: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM date_trunc('second', now())))::bigint")
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap();
+    read_at(w, now).await
+}
+
+async fn read_at(w: &World, now: i64) -> (Vec<EvidenceRow>, Vec<&'static str>) {
     let window = Window {
         as_of: None,
-        now: Timestamp::from_unix(w.base + NOW),
+        now: Timestamp::from_unix(now),
     };
     let repo = repo();
     let mut conn = w.db.api.acquire().await.unwrap();
@@ -438,6 +452,59 @@ async fn a_check_a_little_ahead_of_the_database_clock_is_accepted() {
         WriteOutcome::Created
     );
     assert_eq!(count(&w, "acl_checks").await, 1);
+    w.db.finish().await;
+}
+
+/// Every `acl_checked_at` stored, in the checks and on the evidence rows, is at or before the database clock.
+async fn nothing_is_dated_after_the_database_clock(w: &World) -> bool {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM acl_checks WHERE acl_checked_at > now()) \
+             AND NOT EXISTS (SELECT 1 FROM evidence WHERE acl_checked_at > now())",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn evidence_from_a_connector_with_a_fast_clock_is_visible_at_once() {
+    let w = world().await;
+    assert_eq!(
+        send(&w, &check("acl-1", DB_NOW + 30)).await,
+        WriteOutcome::Created
+    );
+    let (items, gaps) = read_now(&w).await;
+    assert_eq!(items.len(), 1);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(items[0].acl_checked_at <= OffsetDateTime::now_utc());
+    assert!(nothing_is_dated_after_the_database_clock(&w).await);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_recheck_from_a_fast_clock_keeps_fresh_evidence_visible() {
+    let w = world().await;
+    send(&w, &check("acl-1", DB_NOW - 10)).await;
+    assert_eq!(read_now(&w).await.0.len(), 1);
+    assert_eq!(
+        send(&w, &check("acl-2", DB_NOW + 30)).await,
+        WriteOutcome::Unchanged
+    );
+    let (items, gaps) = read_now(&w).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].acl_version, "acl-2");
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(nothing_is_dated_after_the_database_clock(&w).await);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_just_past_the_skew_limit_is_still_refused() {
+    let w = world().await;
+    let error = try_send(&w, &check("acl-1", DB_NOW + 90))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::Invalid(_)), "{error}");
     w.db.finish().await;
 }
 

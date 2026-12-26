@@ -24,6 +24,8 @@
 //!
 //! The permission rule is the same as `kb_contract::is_permission_stale`: exactly the maximum age
 //! is fresh, one second more is stale, a check dated in the future is stale.
+//! A write never stores a check dated after the database clock (see `evidence`): a connector whose
+//! clock runs a little fast is stored as checked now, so its evidence does not turn stale at once.
 
 use super::evidence::EvidenceRow;
 use crate::TenantScope;

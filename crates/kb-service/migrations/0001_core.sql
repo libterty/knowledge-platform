@@ -112,6 +112,8 @@ CREATE INDEX evidence_object_idx ON evidence (repository_id, object_type, native
 -- A check can only tighten what a reader sees. The sensitivity in effect is the strictest one ever
 -- recorded, and valid_to and expires_at in effect are the earliest ever recorded. A check that
 -- loosens them is stored and moves acl_checked_at, but the looser value has no effect.
+-- acl_checked_at is never after the database clock: a write dated up to 60 seconds ahead is stored as
+-- dated now, because a reader treats a check dated after its own time as stale.
 CREATE TABLE acl_checks (
     acl_check_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     evidence_id    text NOT NULL,

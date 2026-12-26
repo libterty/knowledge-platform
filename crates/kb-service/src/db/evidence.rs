@@ -30,7 +30,9 @@ use time::OffsetDateTime;
 /// How far ahead of the database clock a permission check may be dated, in seconds. It allows for
 /// clock drift between a connector and the database. A check dated later than this is refused:
 /// the newest check decides the permission age (see `query`), so one dated hours ahead would
-/// hide every correct re-check after it and leave the evidence stale.
+/// hide every correct re-check after it and leave the evidence stale. A check inside the limit is
+/// stored as dated at the database clock, because a reader treats a check dated after its own
+/// `now` as stale (see `query`): a connector with a fast clock must not make its evidence vanish.
 const MAX_CLOCK_SKEW_SECONDS: i32 = 60;
 
 /// The outbox kind that asks a worker to build the search index entry of a piece of evidence.
@@ -185,22 +187,26 @@ fn derive_id(
     ))
 }
 
-/// Refuses a check dated too far ahead of the database clock. The comparison uses the database's
-/// `now()`, not the clock of this process.
-async fn ensure_check_not_in_future(
+/// The time to store as `acl_checked_at`: the item's, but never after the database clock (cut to
+/// the second, like `recorded_at`). Refuses a check dated more than [`MAX_CLOCK_SKEW_SECONDS`]
+/// ahead. The comparison uses the database's `now()`, not the clock of this process; `now()` is
+/// fixed for the transaction, so the evidence row and the check store the same time.
+async fn checked_at_to_store(
     conn: &mut PgConnection,
     item: &IngestItem,
-) -> Result<(), WriteError> {
-    let too_late: bool =
-        sqlx::query_scalar("SELECT $1::timestamptz > now() + make_interval(secs => $2)")
-            .bind(to_time(item.acl_checked_at)?)
-            .bind(MAX_CLOCK_SKEW_SECONDS)
-            .fetch_one(conn)
-            .await?;
+) -> Result<OffsetDateTime, WriteError> {
+    let (too_late, stored): (bool, OffsetDateTime) = sqlx::query_as(
+        "SELECT $1::timestamptz > now() + make_interval(secs => $2), \
+                LEAST($1::timestamptz, date_trunc('second', now()))",
+    )
+    .bind(to_time(item.acl_checked_at)?)
+    .bind(MAX_CLOCK_SKEW_SECONDS)
+    .fetch_one(conn)
+    .await?;
     if too_late {
         return Err(WriteError::Invalid("acl_checked_at is in the future"));
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// Inserts the evidence row. `None` means the identity already exists.
@@ -211,6 +217,7 @@ async fn insert_evidence(
     binding: &BindingRow,
     item: &IngestItem,
     policy_epoch: i64,
+    checked_at: OffsetDateTime,
 ) -> Result<Option<String>, WriteError> {
     let derivation = item
         .derivation
@@ -245,7 +252,7 @@ async fn insert_evidence(
     .bind(to_time_opt(item.valid_to)?)
     .bind(sensitivity_text(item.sensitivity))
     .bind(item.acl_version.as_str())
-    .bind(to_time(item.acl_checked_at)?)
+    .bind(checked_at)
     .bind(policy_epoch)
     .bind(item.retention.policy.as_str())
     .bind(to_time_opt(item.retention.expires_at)?)
@@ -261,6 +268,7 @@ async fn insert_acl_check(
     id: &str,
     repository_id: i64,
     item: &IngestItem,
+    checked_at: OffsetDateTime,
 ) -> Result<(), WriteError> {
     sqlx::query(
         "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, \
@@ -270,7 +278,7 @@ async fn insert_acl_check(
     .bind(id)
     .bind(repository_id)
     .bind(item.acl_version.as_str())
-    .bind(to_time(item.acl_checked_at)?)
+    .bind(checked_at)
     .bind(sensitivity_text(item.sensitivity))
     .bind(to_time_opt(item.valid_to)?)
     .bind(to_time_opt(item.retention.expires_at)?)
@@ -298,7 +306,8 @@ async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Resul
 /// For a new identity this writes the evidence, its first permission check and an outbox row.
 /// For a known identity with the same digest it writes only a permission check: the evidence row
 /// stays as it is and nothing is queued. A check can keep evidence fresh and can tighten access;
-/// it cannot loosen it (see `acl_checks` in the migration).
+/// it cannot loosen it (see `acl_checks` in the migration). A check dated up to 60 seconds ahead of
+/// the database clock is stored as dated at the clock.
 ///
 /// # Errors
 /// [`WriteError::UnknownBinding`] when the binding is not in the caller's tenant,
@@ -322,13 +331,13 @@ pub async fn write_evidence(
     {
         return Err(WriteError::BindingMismatch);
     }
-    ensure_check_not_in_future(&mut tx, item).await?;
+    let checked_at = checked_at_to_store(&mut tx, item).await?;
     let id = derive_id(scope, &binding, item)?;
-    let outcome = if insert_evidence(&mut tx, &id, binding_id, &binding, item, epoch)
+    let outcome = if insert_evidence(&mut tx, &id, binding_id, &binding, item, epoch, checked_at)
         .await?
         .is_some()
     {
-        insert_acl_check(&mut tx, &id, binding.repository_id, item).await?;
+        insert_acl_check(&mut tx, &id, binding.repository_id, item, checked_at).await?;
         enqueue(&mut tx, binding.repository_id, &id).await?;
         WriteOutcome::Created
     } else {
@@ -343,7 +352,14 @@ pub async fn write_evidence(
             ));
         }
         if stored.content_digest == item.content_digest.as_str() {
-            insert_acl_check(&mut tx, &stored.evidence_id, binding.repository_id, item).await?;
+            insert_acl_check(
+                &mut tx,
+                &stored.evidence_id,
+                binding.repository_id,
+                item,
+                checked_at,
+            )
+            .await?;
             WriteOutcome::Unchanged
         } else {
             WriteOutcome::Conflict
