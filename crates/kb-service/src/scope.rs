@@ -11,8 +11,8 @@ compile_error!(
 /// The tenant of the authenticated client, derived on the server.
 ///
 /// Every function in `db` takes one as its first argument and puts its tenant in the query. There
-/// is no public constructor: the authentication layer (a later phase) builds it from the client
-/// row that matches the token hash. Nothing builds one from an email address or a request field.
+/// is no public constructor: `auth::authenticate` builds it from the client row
+/// that matches the token hash, and the outbox worker from the tenant of a job's repository. Nothing builds one from an email address or a request field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TenantScope {
     tenant_key: String,
