@@ -10,7 +10,7 @@
 
 mod common;
 use common::{TestDb, sqlstate};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Connection, PgConnection};
 use std::str::FromStr;
 
@@ -60,27 +60,6 @@ async fn a_second_migration_does_nothing() {
             .await
             .unwrap();
     assert_eq!(before, after);
-    db.finish().await;
-}
-
-#[tokio::test]
-async fn the_migration_does_not_rely_on_the_postgresql_default_for_the_public_schema() {
-    let db = TestDb::empty().await;
-    // PostgreSQL 14 and older let every role create objects in `public`. Put that back, then migrate.
-    sqlx::query("GRANT CREATE ON SCHEMA public TO PUBLIC")
-        .execute(&db.owner)
-        .await
-        .unwrap();
-    kb_service::db::migrate(&db.owner).await.unwrap();
-    for role in ["kb_api", "kb_worker"] {
-        let can_create: bool =
-            sqlx::query_scalar("SELECT has_schema_privilege($1, 'public', 'CREATE')")
-                .bind(role)
-                .fetch_one(&db.owner)
-                .await
-                .unwrap();
-        assert!(!can_create, "{role} can create objects in public");
-    }
     db.finish().await;
 }
 
@@ -228,6 +207,100 @@ async fn superuser_options() -> Option<PgConnectOptions> {
     }
 }
 
+/// A database of its own, owned by kb_owner. `public` schema privileges belong to the whole database,
+/// so a test that changes them must not do it in the shared `kb` database: the migrations of the
+/// other tests running at the same time would see it.
+struct TempDatabase {
+    _one_at_a_time: tokio::sync::MutexGuard<'static, ()>,
+    name: String,
+    admin: PgConnection,
+    superuser: PgConnectOptions,
+}
+
+impl TempDatabase {
+    async fn create(superuser: &PgConnectOptions) -> Self {
+        // CREATE DATABASE copies template1 and wants nobody else using it, so creating two at once can fail.
+        static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let guard = CREATING.lock().await;
+        let name = format!("kb_t_{}", uuid_hex());
+        let mut admin = PgConnection::connect_with(&superuser.clone().database("postgres"))
+            .await
+            .unwrap();
+        // The name is generated above from hex digits, so it is safe to place in DDL.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {name} OWNER kb_owner"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        Self {
+            _one_at_a_time: guard,
+            name,
+            admin,
+            superuser: superuser.clone(),
+        }
+    }
+
+    async fn as_superuser(&self) -> Result<PgConnection, sqlx::Error> {
+        PgConnection::connect_with(&self.superuser.clone().database(&self.name)).await
+    }
+
+    async fn as_owner(&self) -> Result<PgPool, sqlx::Error> {
+        let owner = PgConnectOptions::from_str(&std::env::var("KB_OWNER_DATABASE_URL").unwrap())
+            .unwrap()
+            .database(&self.name);
+        PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(owner)
+            .await
+    }
+
+    async fn drop_database(mut self) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.name
+        )))
+        .execute(&mut self.admin)
+        .await
+        .unwrap();
+    }
+}
+
+/// PostgreSQL 14 and older let every role create objects in `public`. Put that back, then migrate:
+/// the migration must close `public` itself.
+#[tokio::test]
+async fn the_migration_does_not_rely_on_the_postgresql_default_for_the_public_schema() {
+    let Some(superuser) = superuser_options().await else {
+        return;
+    };
+    let database = TempDatabase::create(&superuser).await;
+
+    let outcome = async {
+        let pool = database.as_owner().await?;
+        sqlx::query("GRANT CREATE ON SCHEMA public TO PUBLIC")
+            .execute(&pool)
+            .await?;
+        kb_service::db::migrate(&pool).await.unwrap();
+        let mut closed = Vec::new();
+        for role in ["kb_api", "kb_worker"] {
+            let can_create: bool =
+                sqlx::query_scalar("SELECT has_schema_privilege($1, 'public', 'CREATE')")
+                    .bind(role)
+                    .fetch_one(&pool)
+                    .await?;
+            closed.push((role, can_create));
+        }
+        pool.close().await;
+        Ok::<_, sqlx::Error>(closed)
+    }
+    .await;
+
+    database.drop_database().await;
+    for (role, can_create) in outcome.unwrap() {
+        assert!(!can_create, "{role} can create objects in public");
+    }
+}
+
 /// A database where a superuser owns `public` and PUBLIC may create in it, as on PostgreSQL 14 and
 /// older. `REVOKE` by kb_owner then only warns. The migration must fail, and must pass once a
 /// superuser has revoked.
@@ -236,33 +309,17 @@ async fn the_migration_fails_when_it_cannot_close_the_public_schema() {
     let Some(superuser) = superuser_options().await else {
         return;
     };
-    let name = format!("kb_t_{}", uuid_hex());
-    let mut admin = PgConnection::connect_with(&superuser.clone().database("postgres"))
-        .await
-        .unwrap();
-    // The name is generated above from hex digits, so it is safe to place in DDL.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {name} OWNER kb_owner"
-    )))
-    .execute(&mut admin)
-    .await
-    .unwrap();
+    let database = TempDatabase::create(&superuser).await;
 
     let outcome = async {
-        let mut su = PgConnection::connect_with(&superuser.clone().database(&name)).await?;
+        let mut su = database.as_superuser().await?;
         for sql in [
             "ALTER SCHEMA public OWNER TO postgres",
             "GRANT CREATE ON SCHEMA public TO PUBLIC",
         ] {
             sqlx::query(sql).execute(&mut su).await?;
         }
-        let owner = PgConnectOptions::from_str(&std::env::var("KB_OWNER_DATABASE_URL").unwrap())
-            .unwrap()
-            .database(&name);
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(owner)
-            .await?;
+        let pool = database.as_owner().await?;
 
         let refused = kb_service::db::migrate(&pool).await;
         let tables_after_refusal: i64 = sqlx::query_scalar(
@@ -285,12 +342,7 @@ async fn the_migration_fails_when_it_cannot_close_the_public_schema() {
     }
     .await;
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE {name} WITH (FORCE)"
-    )))
-    .execute(&mut admin)
-    .await
-    .unwrap();
+    database.drop_database().await;
 
     let (refused, tables_after_refusal, accepted) = outcome.unwrap();
     let message = refused.unwrap_err().to_string();
