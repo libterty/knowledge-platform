@@ -8,6 +8,9 @@
 allow = [
     "Apache-2.0",
     "MIT",
+    # unicode-ident is "(MIT OR Apache-2.0) AND Unicode-3.0"; kb-baseline gets it through
+    # proc-macro2 and syn (serde_derive, clap_derive).
+    "Unicode-3.0",
 ]
 
 [sources]

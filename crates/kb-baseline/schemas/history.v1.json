@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kb-baseline.history/v1",
+  "title": "kb-baseline history, version 1",
+  "description": "Rust also checks calendar dates, step order, parents and that each branch tip is the step's parent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "author", "steps"],
+  "properties": {
+    "schema": {"const": "kb-baseline.history/v1"},
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "email"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "email": {"type": "string", "minLength": 1}
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "branch", "date", "message", "write", "delete", "parent", "expected_sha"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "branch": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/-]*$"},
+          "date": {"$ref": "#/$defs/timestamp"},
+          "message": {"type": "string", "minLength": 1},
+          "write": {
+            "type": "object",
+            "propertyNames": {"$ref": "#/$defs/relpath"},
+            "additionalProperties": {"$ref": "#/$defs/relpath", "pattern": "^files/"}
+          },
+          "delete": {"type": "array", "items": {"$ref": "#/$defs/relpath"}},
+          "parent": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/name"}]},
+          "expected_sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "relpath": {
+      "type": "string",
+      "pattern": "^[^/\\\\\\u0000-\\u001f]+(/[^/\\\\\\u0000-\\u001f]+)*$",
+      "not": {"pattern": "(^|/)(\\.|\\.\\.|\\.[gG][iI][tT])(/|$)"}
+    }
+  }
+}

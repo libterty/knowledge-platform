@@ -1,0 +1,8 @@
+{
+  "schema": "kb-baseline.case/v1",
+  "id": "event-dual-reader",
+  "title": "The consumer reads both spellings of the renamed event field",
+  "as_of": "2026-01-05T00:00:00Z",
+  "base": "init",
+  "head": "head"
+}

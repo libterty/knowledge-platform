@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kb-baseline.external/v1",
+  "title": "kb-baseline external evidence, version 1",
+  "description": "The wrapper is strict. Each evidence record keeps additional properties open so the evidence/v1 contract of the service can be applied directly; align with it once that contract is merged.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "evidence"],
+  "properties": {
+    "schema": {"const": "kb-baseline.external/v1"},
+    "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
+  },
+  "$defs": {
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "text": {"type": "string", "minLength": 1},
+    "evidence": {
+      "type": "object",
+      "required": [
+        "schema", "scope", "binding", "object", "evidence_id", "locator",
+        "valid_from", "recorded_at", "policy_epoch"
+      ],
+      "properties": {
+        "schema": {"const": "evidence/v1"},
+        "scope": {
+          "type": "object",
+          "required": ["tenant", "org", "provider_instance", "repository"],
+          "properties": {
+            "tenant": {"$ref": "#/$defs/text"},
+            "org": {"$ref": "#/$defs/text"},
+            "provider_instance": {"$ref": "#/$defs/text"},
+            "repository": {"$ref": "#/$defs/text"}
+          }
+        },
+        "binding": {"$ref": "#/$defs/text"},
+        "object": {
+          "type": "object",
+          "required": ["type", "native_id", "revision"],
+          "properties": {
+            "type": {"$ref": "#/$defs/text"},
+            "native_id": {"$ref": "#/$defs/text"},
+            "revision": {"$ref": "#/$defs/text"},
+            "fragment": {"$ref": "#/$defs/text"}
+          }
+        },
+        "evidence_id": {"$ref": "#/$defs/text"},
+        "locator": {"$ref": "#/$defs/text"},
+        "valid_from": {"$ref": "#/$defs/timestamp"},
+        "recorded_at": {"$ref": "#/$defs/timestamp"},
+        "policy_epoch": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

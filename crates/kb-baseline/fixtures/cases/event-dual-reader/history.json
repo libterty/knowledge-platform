@@ -1,0 +1,40 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {"name": "Fixture", "email": "fixture@example.invalid"},
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(orders): publish order.created and read it",
+      "write": {
+        "orders/producer.py": "files/producer.v1.py",
+        "orders/consumer.py": "files/consumer.v1.py",
+        "tests/test_consumer.py": "files/test_consumer.py"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "a09c6b742857aad326a4238a10c493787b14fdb9"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(orders): rename orderId to order_id in order.created",
+      "write": {"orders/producer.py": "files/producer.v2.py"},
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "fedf3d9f935c905c47ab9fc64a2faba0425678e2"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(orders): fail loudly when order.created has no id",
+      "write": {"orders/consumer.py": "files/consumer.v2.py"},
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "a82965a78dd46d7182dfb6b9c01928d63d57d974"
+    }
+  ]
+}

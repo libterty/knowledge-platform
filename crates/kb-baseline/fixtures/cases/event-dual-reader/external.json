@@ -1,0 +1,37 @@
+{
+  "schema": "kb-baseline.external/v1",
+  "evidence": [
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {"type": "issue", "native_id": "42", "revision": "3", "fragment": "acceptance"},
+      "evidence_id": "ev-42-v3",
+      "locator": "https://tracker.example.invalid/issues/42?rev=3",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-04T09:00:00Z",
+      "policy_epoch": 7
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {"type": "issue", "native_id": "42", "revision": "4"},
+      "evidence_id": "ev-42-v4",
+      "locator": "https://tracker.example.invalid/issues/42?rev=4",
+      "valid_from": "2026-01-08T00:00:00Z",
+      "recorded_at": "2026-01-08T09:00:00Z",
+      "policy_epoch": 7
+    }
+  ]
+}
