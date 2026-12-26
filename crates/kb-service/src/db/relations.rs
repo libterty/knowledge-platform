@@ -1,0 +1,153 @@
+//! Relations: edges of the code graph, stored as rows with an index on each end.
+//!
+//! A relation is visible exactly when the evidence it cites is visible (see `query`): same
+//! tenant, same time window, same permission age rule. Revoking or ageing out the evidence hides
+//! the edge too.
+
+use super::query::{ScopeParams, Window, bind_scope, scope_where, stale_expr, window_where};
+use crate::TenantScope;
+use kb_contract::{EvidenceId, Location, NodeRef, NonEmpty, RepoRef, Resolution};
+use sqlx::postgres::PgConnection;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRelation {
+    pub generation: u64,
+    pub from: NodeRef,
+    pub to: NodeRef,
+    pub relation_type: NonEmpty,
+    pub location: Location,
+    pub resolution: Resolution,
+    pub confidence: f64,
+    /// Must be evidence of the same repository.
+    pub evidence_id: EvidenceId,
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct RelationRow {
+    pub relation_pk: i64,
+    pub repository_id: i64,
+    pub generation: i64,
+    pub from_kind: String,
+    pub from_id: String,
+    pub to_kind: String,
+    pub to_id: String,
+    pub rel_type: String,
+    pub path: String,
+    pub line_start: i32,
+    pub line_end: i32,
+    pub revision: String,
+    pub resolution: String,
+    pub confidence: f64,
+    pub evidence_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Edges that start at the node.
+    From,
+    /// Edges that end at the node.
+    To,
+}
+
+const fn resolution_text(resolution: Resolution) -> &'static str {
+    match resolution {
+        Resolution::Resolved => "resolved",
+        Resolution::Inferred => "inferred",
+        Resolution::Unknown => "unknown",
+    }
+}
+
+macro_rules! neighbors_sql {
+    ($kind:literal, $id:literal) => {
+        concat!(
+            "SELECT rel.relation_pk, rel.repository_id, rel.generation, rel.from_kind, rel.from_id, \
+                    rel.to_kind, rel.to_id, rel.rel_type, rel.path, rel.line_start, rel.line_end, \
+                    rel.revision, rel.resolution, rel.confidence, rel.evidence_id \
+             FROM relations rel \
+             JOIN repositories r ON r.repository_id = rel.repository_id \
+             JOIN evidence e ON e.evidence_id = rel.evidence_id \
+             JOIN source_bindings b ON b.binding_id = e.binding_id \
+             WHERE ", scope_where!(), " AND ", window_where!(), " AND NOT ", stale_expr!(),
+            " AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
+             ORDER BY rel.relation_pk LIMIT 1000"
+        )
+    };
+}
+
+/// Edges that start at a node, at most 1000. Parameters: see `query` (`$1` to `$6`), then generation, kind, ID.
+pub const SQL_OUTGOING: &str = neighbors_sql!("from_kind", "from_id");
+/// Edges that end at a node. Same parameters as [`SQL_OUTGOING`].
+pub const SQL_INCOMING: &str = neighbors_sql!("to_kind", "to_id");
+
+/// Adds an edge to a repository of the caller's tenant.
+///
+/// Returns the new row's key, or `None` when the repository is not in the caller's tenant or the
+/// cited evidence is not evidence of that repository. Nothing is written then.
+///
+/// # Errors
+/// Fails when the database refuses the statement, for example a line range or confidence that
+/// breaks a column check, or a generation above `i64::MAX`.
+pub async fn insert_relation(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+    relation: &NewRelation,
+) -> Result<Option<i64>, sqlx::Error> {
+    let generation =
+        i64::try_from(relation.generation).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    sqlx::query_scalar(
+        "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
+             path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+         SELECT r.repository_id, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, e.evidence_id \
+         FROM repositories r JOIN evidence e ON e.repository_id = r.repository_id \
+         WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
+           AND e.evidence_id = $17 \
+         RETURNING relation_pk",
+    )
+    .bind(scope.tenant_key())
+    .bind(repo.org.as_str())
+    .bind(repo.provider_instance.as_str())
+    .bind(repo.repository.as_str())
+    .bind(generation)
+    .bind(relation.from.kind.as_str())
+    .bind(relation.from.id.as_str())
+    .bind(relation.to.kind.as_str())
+    .bind(relation.to.id.as_str())
+    .bind(relation.relation_type.as_str())
+    .bind(relation.location.path.as_str())
+    .bind(i32::try_from(relation.location.line_start.get()).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
+    .bind(i32::try_from(relation.location.line_end.get()).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
+    .bind(relation.location.revision.as_str())
+    .bind(resolution_text(relation.resolution))
+    .bind(relation.confidence)
+    .bind(relation.evidence_id.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
+/// The edges at one end of a node, in one generation, that the caller may see.
+///
+/// # Errors
+/// Fails when the database refuses the statement, or `generation` is above `i64::MAX`.
+pub async fn neighbors(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+    window: &Window,
+    generation: u64,
+    direction: Direction,
+    node: &NodeRef,
+) -> Result<Vec<RelationRow>, sqlx::Error> {
+    let params = ScopeParams::new(scope, repo, window)?;
+    let generation = i64::try_from(generation).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let sql = match direction {
+        Direction::From => SQL_OUTGOING,
+        Direction::To => SQL_INCOMING,
+    };
+    bind_scope!(sqlx::query_as::<_, RelationRow>(sql), params)
+        .bind(generation)
+        .bind(node.kind.as_str())
+        .bind(node.id.as_str())
+        .fetch_all(conn)
+        .await
+}

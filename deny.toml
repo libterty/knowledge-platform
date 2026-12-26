@@ -11,6 +11,8 @@ allow = [
     # unicode-ident, pulled in by proc-macro2 (serde_derive, clap_derive and the other proc macros).
     # Its license is (MIT OR Apache-2.0) AND Unicode-3.0, an OSI-approved permissive license.
     "Unicode-3.0",
+    # foldhash, pulled in by hashbrown (hashlink, sqlx-core). Its license is only Zlib, an OSI-approved permissive license.
+    "Zlib",
 ]
 
 [sources]

@@ -1,0 +1,139 @@
+//! Shared setup for the database tests. Each test gets its own schema, so tests run in parallel
+//! and leave nothing behind: `TestDb::finish` drops the schema.
+#![allow(dead_code)] // every test file uses a different part
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use sha2::{Digest, Sha256};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use std::str::FromStr;
+
+fn url(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| {
+        panic!("{name} is not set; run `make db-up` and source .env.example, or use `make db-test`")
+    })
+}
+
+fn pool(url: &str, schema: &str) -> PgPool {
+    let options = PgConnectOptions::from_str(url)
+        .unwrap()
+        .options([("search_path", schema)]);
+    PgPoolOptions::new()
+        .max_connections(4)
+        .connect_lazy_with(options)
+}
+
+pub struct TestDb {
+    pub schema: String,
+    pub owner: PgPool,
+    pub api: PgPool,
+    pub worker: PgPool,
+}
+
+impl TestDb {
+    /// A fresh schema with no tables: nothing is migrated yet.
+    pub async fn empty() -> Self {
+        let admin = PgPool::connect(&url("KB_OWNER_DATABASE_URL"))
+            .await
+            .unwrap();
+        let schema: String =
+            sqlx::query_scalar("SELECT 't_' || replace(gen_random_uuid()::text, '-', '')")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        // The schema name is generated above from hex digits, so it is safe to place in DDL.
+        for ddl in [
+            format!("CREATE SCHEMA {schema}"),
+            format!("GRANT USAGE ON SCHEMA {schema} TO kb_api, kb_worker"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        admin.close().await;
+        Self {
+            owner: pool(&url("KB_OWNER_DATABASE_URL"), &schema),
+            api: pool(&url("KB_API_DATABASE_URL"), &schema),
+            worker: pool(&url("KB_WORKER_DATABASE_URL"), &schema),
+            schema,
+        }
+    }
+
+    pub async fn migrated() -> Self {
+        let db = Self::empty().await;
+        kb_service::db::migrate(&db.owner).await.unwrap();
+        db
+    }
+
+    pub async fn finish(self) {
+        // A test that still holds a transaction would make DROP SCHEMA wait forever. Fail instead.
+        let mut conn = self.owner.acquire().await.unwrap();
+        sqlx::query("SET lock_timeout = '10s'")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let ddl = format!("DROP SCHEMA {} CASCADE", self.schema);
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        self.owner.close().await;
+        self.api.close().await;
+        self.worker.close().await;
+    }
+
+    pub async fn repository(&self, tenant: &str, org: &str, instance: &str, repo: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO repositories (tenant_key, org_key, provider_instance, provider_repo_id, display_name) \
+             VALUES ($1, $2, $3, $4, $4) RETURNING repository_id",
+        )
+        .bind(tenant)
+        .bind(org)
+        .bind(instance)
+        .bind(repo)
+        .fetch_one(&self.owner)
+        .await
+        .unwrap()
+    }
+
+    pub async fn binding(
+        &self,
+        repository_id: i64,
+        key: &str,
+        source: (&str, &str),
+        max_permission_age_seconds: i32,
+    ) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO source_bindings (repository_id, binding_key, config_version, provider, source_instance, \
+             owner, purpose, region, retention_policy, max_permission_age_seconds) \
+             VALUES ($1, $2, 1, $3, $4, 'team-a', 'review', 'region-a', 'standard', $5) RETURNING binding_id",
+        )
+        .bind(repository_id)
+        .bind(key)
+        .bind(source.0)
+        .bind(source.1)
+        .bind(max_permission_age_seconds)
+        .fetch_one(&self.owner)
+        .await
+        .unwrap()
+    }
+}
+
+/// A random token and its SHA-256. Only the hash is ever stored.
+pub async fn random_token_hash(pool: &PgPool) -> Vec<u8> {
+    let token: String =
+        sqlx::query_scalar("SELECT gen_random_uuid()::text || gen_random_uuid()::text")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+/// The SQLSTATE of a database error, if the error is one.
+pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .map(|code| code.into_owned())
+}
