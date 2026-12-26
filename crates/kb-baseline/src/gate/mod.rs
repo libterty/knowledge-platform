@@ -44,6 +44,13 @@ impl Violation {
         }
     }
 
+    /// The run index and the rest of the location of `runs[1].findings[0]`: `(1, "findings[0]")`.
+    pub fn in_run(&self) -> Option<(usize, &str)> {
+        let rest = self.location.strip_prefix("runs[")?;
+        let (index, within) = rest.split_once("].")?;
+        Some((index.parse().ok()?, within))
+    }
+
     /// One line for the command line: case id, gate name, location.
     pub fn line(&self, case_id: &str) -> String {
         format!("{case_id}: {}: {}", self.gate, self.location)

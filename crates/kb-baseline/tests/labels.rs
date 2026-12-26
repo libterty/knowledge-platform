@@ -146,6 +146,7 @@ fn a_missing_labels_file_is_an_error_naming_the_file() {
     let (_dir, root) = tempdir();
     let case = root.join("case");
     copy_dir_to(&data_case_dir("gates"), &case);
+    std::fs::remove_file(case.join("labels.json")).expect("the gates case has labels");
     let loaded = kb_baseline::case::LoadedCase::load(&case).expect("case");
     let err = Labels::load(&loaded)
         .expect_err("no labels.json")

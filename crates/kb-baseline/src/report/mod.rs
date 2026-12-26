@@ -17,6 +17,8 @@ use crate::score::wilson::wilson;
 use crate::thresholds::{Metric, Rule, Thresholds};
 
 mod aggregate;
+pub mod load;
+pub mod markdown;
 
 pub use aggregate::{Measured, Paired, Rate, SetupSummary};
 
