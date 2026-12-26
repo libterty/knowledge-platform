@@ -36,8 +36,9 @@ CREATE TABLE revocations (
     binding_id    bigint NOT NULL,
     target        text NOT NULL CHECK (target IN ('binding', 'object')),
     -- Set for an object revocation, absent for a binding revocation. An object revocation covers
-    -- every revision of (object_type, native_id, fragment) in the binding, also the ones written
-    -- later; `revision` is the one the caller named and has no effect.
+    -- every revision of the object in the binding, also the ones written later; `revision` is the
+    -- one the caller named and has no effect. Without a fragment it covers every fragment of the
+    -- object and the object itself (fragment NULL); with one it covers only that fragment.
     object_type   text,
     native_id     text,
     revision      text,
@@ -51,8 +52,9 @@ CREATE TABLE revocations (
     CHECK (
         (target = 'binding' AND object_type IS NULL AND native_id IS NULL AND revision IS NULL
             AND fragment IS NULL)
-        OR (target = 'object' AND object_type <> '' AND native_id <> '' AND revision <> ''
-            AND fragment IS NOT NULL)
+        OR (target = 'object' AND object_type IS NOT NULL AND object_type <> ''
+            AND native_id IS NOT NULL AND native_id <> '' AND revision IS NOT NULL AND revision <> ''
+            AND (fragment IS NULL OR fragment <> ''))
     ),
     UNIQUE (repository_id, policy_epoch),
     -- Lets revoked_evidence point at a revocation and its repository together.
@@ -71,7 +73,8 @@ CREATE TABLE revoked_evidence (
     FOREIGN KEY (revocation_id, repository_id) REFERENCES revocations (revocation_id, repository_id)
 );
 
--- Which evidence was built from which. Both ends are in the same repository. A piece of evidence
+-- Which evidence was built from which. Both ends are in the same repository, and ingest accepts
+-- only a basis of the connector's own binding. A piece of evidence
 -- is written after everything in its basis, so the edges point back in time and cannot form a cycle.
 CREATE TABLE evidence_basis (
     evidence_id   text NOT NULL,
@@ -88,8 +91,10 @@ CREATE INDEX evidence_basis_basis_idx ON evidence_basis (basis_id);
 -- Evidence written before this migration has its lineage only in `derivation`. Copy it into
 -- evidence_basis, so a revocation reaches it. A basis that can not be followed (unknown, in another
 -- repository, or the evidence itself) would leave descendants outside every revocation, so the
--- migration stops instead and the operator fixes the data first. The message holds a count only:
--- no ID and no content.
+-- migration stops instead and the operator fixes the data first. So does a basis in another binding
+-- of the same repository: ingest accepts only a basis of the connector's own binding, and history
+-- is held to the same rule instead of being let through because it is older. The message holds a
+-- count only: no ID and no content.
 DO $backfill$
 DECLARE
     unusable bigint;
@@ -103,10 +108,11 @@ BEGIN
         WHERE jsonb_typeof(e.derivation -> 'basis') = 'array'
           AND (b.basis_id = e.evidence_id OR NOT EXISTS (
                 SELECT 1 FROM evidence p
-                WHERE p.evidence_id = b.basis_id AND p.repository_id = e.repository_id))
+                WHERE p.evidence_id = b.basis_id AND p.repository_id = e.repository_id
+                  AND p.binding_id = e.binding_id))
     ) bad;
     IF unusable > 0 THEN
-        RAISE EXCEPTION 'migration 0003: % existing evidence derivation entries name a basis that is unknown, in another repository or the evidence itself; fix the data before migrating', unusable;
+        RAISE EXCEPTION 'migration 0003: % existing evidence derivation entries name a basis that is unknown, in another repository or binding, or the evidence itself; fix the data before migrating', unusable;
     END IF;
     INSERT INTO evidence_basis (evidence_id, basis_id, repository_id)
     SELECT DISTINCT e.evidence_id, b.basis_id, e.repository_id FROM evidence e,

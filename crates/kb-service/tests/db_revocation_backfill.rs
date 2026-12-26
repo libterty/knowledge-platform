@@ -114,18 +114,38 @@ async fn a_basis_the_migration_cannot_follow_stops_it_and_the_message_holds_only
     let a = o.db.put_evidence(o.east, "a", "a").await;
     let b = o.db.put_evidence(o.east, "b", "b").await;
     let c = o.db.put_evidence(o.east, "c", "c").await;
+    let west =
+        o.db.binding(
+            o.repository,
+            "tracker-west",
+            ("tracker", "tracker-west.example.invalid"),
+            3600,
+        )
+        .await;
+    let d = o.db.put_evidence(west, "d", "d").await;
     let unknown = format!("ev-{}", "cd".repeat(32));
     set_basis(&o.db, &a, &[&foreign]).await; // another repository
     set_basis(&o.db, &b, &[&unknown]).await; // unknown
     set_basis(&o.db, &c, &[&c]).await; // itself
+    set_basis(&o.db, &d, &[&a]).await; // another binding of the same repository
 
-    let error = kb_service::db::migrate(&o.db.owner)
+    // On one connection that is then released: when a migration fails, sqlx leaves its advisory
+    // lock (one per database, shared by every test schema) with the connection that ran it, and the
+    // next migration on another connection of the pool would wait for it forever.
+    let mut conn = o.db.owner.acquire().await.unwrap();
+    let error = kb_service::db::MIGRATOR
+        .run(&mut *conn)
         .await
         .unwrap_err()
         .to_string();
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
 
-    assert!(error.contains("3 "), "{error}");
-    for secret in [&foreign, &unknown, &a, &b, &c] {
+    assert!(error.contains("4 "), "{error}");
+    for secret in [&foreign, &unknown, &a, &b, &c, &d] {
         assert!(!error.contains(secret.as_str()), "{error}");
     }
     assert!(!error.contains("tenant-b secret"));
@@ -146,6 +166,7 @@ async fn a_basis_the_migration_cannot_follow_stops_it_and_the_message_holds_only
     set_basis(&o.db, &a, &[]).await;
     set_basis(&o.db, &b, &[&a]).await;
     set_basis(&o.db, &c, &[&a]).await;
+    set_basis(&o.db, &d, &[]).await;
     kb_service::db::migrate(&o.db.owner).await.unwrap();
     o.db.finish().await;
 }

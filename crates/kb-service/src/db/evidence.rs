@@ -339,10 +339,12 @@ async fn binding_is_revoked(conn: &mut PgConnection, binding_id: i64) -> Result<
 }
 
 /// Records what the item was derived from, so a later revocation of the basis reaches it. Every
-/// basis must be evidence of the repository: one that is not there would never be walked.
+/// basis must be evidence of the connector's own binding (so a connector can not use a citation to
+/// find out what another binding holds, and the cause is never told): one that is not there would never be walked.
 async fn insert_basis(
     conn: &mut PgConnection,
     id: &str,
+    binding_id: i64,
     repository_id: i64,
     item: &IngestItem,
 ) -> Result<(), WriteError> {
@@ -359,11 +361,13 @@ async fn insert_basis(
     let written = sqlx::query(
         "INSERT INTO evidence_basis (evidence_id, basis_id, repository_id) \
          SELECT $1, e.evidence_id, e.repository_id FROM evidence e \
-         WHERE e.repository_id = $2 AND e.evidence_id = ANY($3::text[]) AND e.evidence_id <> $1",
+         WHERE e.repository_id = $2 AND e.binding_id = $4 AND e.evidence_id = ANY($3::text[]) \
+           AND e.evidence_id <> $1",
     )
     .bind(id)
     .bind(repository_id)
     .bind(&basis)
+    .bind(binding_id)
     .execute(conn)
     .await?;
     if usize::try_from(written.rows_affected()).ok() == Some(basis.len()) {
@@ -387,7 +391,8 @@ async fn revoke_if_covered(
          SELECT $1, $2, x.revocation_id FROM ( \
              SELECT rv.revocation_id FROM revocations rv \
              WHERE rv.repository_id = $2 AND rv.target = 'object' AND rv.binding_id = $3 \
-               AND rv.object_type = $4 AND rv.native_id = $5 AND rv.fragment = $6 \
+               AND rv.object_type = $4 AND rv.native_id = $5 \
+               AND (rv.fragment IS NULL OR rv.fragment = $6) \
              UNION ALL \
              SELECT re.revocation_id FROM evidence_basis eb \
              JOIN revoked_evidence re ON re.evidence_id = eb.basis_id WHERE eb.evidence_id = $1 \
@@ -522,7 +527,7 @@ async fn write_item(
     {
         insert_acl_check(tx, &id, binding.repository_id, item, checked_at).await?;
         enqueue(tx, binding.repository_id, &id).await?;
-        insert_basis(tx, &id, binding.repository_id, item).await?;
+        insert_basis(tx, &id, binding_id, binding.repository_id, item).await?;
         revoke_if_covered(tx, &id, binding_id, binding, item).await?;
         WriteOutcome::Created
     } else {

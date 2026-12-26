@@ -83,6 +83,17 @@ fn revoke_object_request(binding: &str, native_id: &str) -> Value {
     })
 }
 
+fn revoke_fragment_request(binding: &str, native_id: &str, fragment: &str) -> Value {
+    let mut request = revoke_object_request(binding, native_id);
+    request["object"]["fragment"] = json!(fragment);
+    request
+}
+
+fn with_fragment(mut item: Value, fragment: &str) -> Value {
+    item["object"]["fragment"] = json!(fragment);
+    item
+}
+
 async fn ingest(w: &World, native_ids: &[&str]) {
     let items: Vec<Value> = native_ids
         .iter()
@@ -573,20 +584,103 @@ async fn a_later_revision_of_a_revoked_object_is_written_and_revoked_at_once() {
     assert!(is_revoked(&w, &evidence_id_of(&w, "42", "4").await).await);
     assert!(is_revoked(&w, &evidence_id_of(&w, "99", "3").await).await);
     assert!(!is_revoked(&w, &evidence_id_of(&w, "43", "3").await).await);
-    // The fragment is another object: it is not covered by the revocation of the whole.
+    // A revocation of the object names no fragment, so it covers the fragments of the object too.
     let fragments: Vec<String> =
         sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE fragment = 'comment-1'")
             .fetch_all(&w.db.owner)
             .await
             .unwrap();
-    assert!(!is_revoked(&w, &fragments[0]).await);
-    assert_eq!(visible(&w, &json!({})).await, ["42", "43"]); // the fragment of 42 and 43
+    assert!(is_revoked(&w, &fragments[0]).await);
+    assert_eq!(visible(&w, &json!({})).await, ["43"]);
     // The body of what was revoked is queued for the purge.
     let purges: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox WHERE kind = 'purge'")
         .fetch_one(&w.db.owner)
         .await
         .unwrap();
-    assert_eq!(purges, 3);
+    assert_eq!(purges, 4);
+    w.db.finish().await;
+}
+
+/// The fragments of issue 42 that a reader can see, sorted; `-` is the issue itself.
+async fn fragments_of_42(w: &World) -> Vec<String> {
+    let mut request = query_request("repo-17", &json!({"recipients": [{"type": "person"}]}));
+    request["objects"] = json!([]);
+    request.as_object_mut().unwrap().remove("objects");
+    let (_, body) = post_json(&w.router, "/v1/query", Some(&w.reader), &request).await;
+    let response: QueryResponse = decode(&body).unwrap();
+    let mut found: Vec<String> = response
+        .items
+        .iter()
+        .filter(|i| i.evidence.object.native_id.as_str() == "42")
+        .map(|i| {
+            i.evidence
+                .object
+                .fragment
+                .as_ref()
+                .map_or("-", |f| f.as_str())
+                .to_owned()
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn revoking_an_issue_revokes_its_comments_that_exist_and_those_ingested_later() {
+    let w = world().await;
+    let items = [
+        ingest_item("42", "the issue"),
+        with_fragment(ingest_item("42", "first"), "comment-1"),
+        ingest_item("43", "another issue"),
+    ];
+    assert_eq!(ingest_raw(&w, &items).await.0, StatusCode::OK);
+    assert_eq!(fragments_of_42(&w).await, ["-", "comment-1"]);
+
+    let (status, _) = revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "42"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fragments_of_42(&w).await.is_empty());
+
+    let later = [
+        with_fragment(ingest_item("42", "second"), "comment-2"),
+        revision(with_fragment(ingest_item("42", "edited"), "comment-1"), "4"),
+    ];
+    assert_eq!(ingest_raw(&w, &later).await.0, StatusCode::OK);
+    assert!(fragments_of_42(&w).await.is_empty());
+    assert_eq!(visible(&w, &json!({})).await, ["43"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn revoking_one_fragment_leaves_its_siblings_and_the_issue_visible() {
+    let w = world().await;
+    let items = [
+        ingest_item("42", "the issue"),
+        with_fragment(ingest_item("42", "first"), "comment-1"),
+        with_fragment(ingest_item("42", "second"), "comment-2"),
+    ];
+    assert_eq!(ingest_raw(&w, &items).await.0, StatusCode::OK);
+
+    let (status, _) = revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_fragment_request("tracker-east", "42", "comment-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fragments_of_42(&w).await, ["-", "comment-2"]);
+
+    // Every revision of that fragment, also one written later; the siblings still come in.
+    let later = [
+        revision(with_fragment(ingest_item("42", "edited"), "comment-1"), "4"),
+        revision(with_fragment(ingest_item("42", "edited"), "comment-2"), "4"),
+    ];
+    assert_eq!(ingest_raw(&w, &later).await.0, StatusCode::OK);
+    assert_eq!(fragments_of_42(&w).await, ["-", "comment-2", "comment-2"]);
     w.db.finish().await;
 }
 
@@ -629,7 +723,8 @@ async fn evidence_derived_from_revoked_evidence_is_written_and_revoked_at_once()
 }
 
 #[tokio::test]
-async fn a_basis_that_is_unknown_or_in_another_repository_is_a_400_and_writes_nothing() {
+async fn a_basis_of_another_binding_or_repository_or_an_unknown_one_is_the_same_400_and_writes_nothing()
+ {
     let w = world().await;
     let other =
         w.db.repository("tenant-b", "example-org", "scm.example.invalid", "repo-99")
@@ -644,11 +739,19 @@ async fn a_basis_that_is_unknown_or_in_another_repository_is_a_400_and_writes_no
         .await;
     let foreign = w.db.put_evidence(theirs, "1", "tenant-b secret").await;
     let unknown = format!("ev-{}", "ab".repeat(32));
+    // Evidence of another binding of this very repository: also not citable.
+    let west: i64 = sqlx::query_scalar(
+        "SELECT binding_id FROM source_bindings WHERE binding_key = 'tracker-west'",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    let sibling = w.db.put_evidence(west, "7", "west content").await;
     ingest(&w, &["42"]).await;
     let before = (count(&w, "evidence").await, count(&w, "outbox").await);
 
     let mut bodies = Vec::new();
-    for basis in [&foreign, &unknown] {
+    for basis in [&foreign, &unknown, &sibling] {
         let item = derived_from(ingest_item("summary", "x"), &[basis]);
         // A good item first: the batch is atomic.
         let (status, body) = ingest_raw(&w, &[ingest_item("43", "y"), item]).await;
@@ -658,6 +761,7 @@ async fn a_basis_that_is_unknown_or_in_another_repository_is_a_400_and_writes_no
     }
     // The two causes are not told apart.
     assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(bodies[0], bodies[2]);
     assert_eq!(
         (count(&w, "evidence").await, count(&w, "outbox").await),
         before

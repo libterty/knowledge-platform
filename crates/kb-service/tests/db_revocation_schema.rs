@@ -234,11 +234,17 @@ async fn a_revocation_names_a_binding_of_its_repository_and_the_object_only_for_
         // A binding revocation carries no object.
         "INSERT INTO revocations (repository_id, binding_id, target, object_type, reason, effective_at) \
          VALUES ($1, $2, 'binding', 'issue', 'r', now())",
-        // An object revocation needs all four parts.
+        // An object revocation needs the type, the native ID and the revision; a fragment, when
+        // there is one, is not empty.
         "INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
          VALUES ($1, $2, 'object', 'r', now())",
-        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, reason, effective_at) \
-         VALUES ($1, $2, 'object', 'issue', '42', '3', 'r', now())",
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, reason, effective_at) \
+         VALUES ($1, $2, 'object', 'issue', '42', 'r', now())",
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, \
+         fragment, reason, effective_at) VALUES ($1, $2, 'object', 'issue', '42', '3', '', 'r', now())",
+        // A binding revocation carries no fragment either.
+        "INSERT INTO revocations (repository_id, binding_id, target, fragment, reason, effective_at) \
+         VALUES ($1, $2, 'binding', 'comment-7', 'r', now())",
         // An unknown target, an empty reason.
         "INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
          VALUES ($1, $2, 'repository', 'r', now())",
@@ -247,14 +253,28 @@ async fn a_revocation_names_a_binding_of_its_repository_and_the_object_only_for_
     ] {
         assert_eq!(insert(bad).await.unwrap_err(), CHECK_VIOLATION, "{bad}");
     }
+    // No fragment means every fragment of the object; a fragment names one.
+    insert(
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision) \
+         VALUES ($1, $2, 'object', 'issue', '42', '3')",
+    )
+    .await
+    .unwrap_err();
     insert(
         "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, \
-         fragment, reason, effective_at) VALUES ($1, $2, 'object', 'issue', '42', '3', '', 'r', now())",
+         reason, effective_at) VALUES ($1, $2, 'object', 'issue', '42', '3', 'r', now())",
     )
     .await
     .unwrap();
-    // A failed insert did not take an epoch.
-    assert_eq!(repository_epoch(&f.db, f.repository).await, 1);
+    insert(
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, \
+         fragment, reason, effective_at) \
+         VALUES ($1, $2, 'object', 'issue', '42', '3', 'comment-7', 'r', now())",
+    )
+    .await
+    .unwrap();
+    // The failed inserts did not take an epoch.
+    assert_eq!(repository_epoch(&f.db, f.repository).await, 2);
     f.db.finish().await;
 }
 

@@ -179,12 +179,13 @@ async fn revoking_a_binding_revokes_all_its_evidence_and_nothing_of_other_bindin
 }
 
 #[tokio::test]
-async fn revoking_an_object_covers_every_revision_of_it_but_not_other_objects_or_fragments() {
+async fn revoking_an_object_without_a_fragment_covers_every_fragment_and_revision_of_it() {
     let w = world().await;
     let r1 = put_revision(&w, w.east, "42", "1", "").await;
     let r2 = put_revision(&w, w.east, "42", "2", "").await;
+    let comment = put_revision(&w, w.east, "42", "1", "comment-7").await;
+    let later_comment = put_revision(&w, w.east, "42", "3", "comment-8").await;
     let other_object = put_revision(&w, w.east, "43", "1", "").await;
-    let other_fragment = put_revision(&w, w.east, "42", "1", "comment-7").await;
     let other_binding = put_revision(&w, w.west, "42", "1", "").await;
 
     // The revision in the request is only a name for the object: all revisions go.
@@ -192,20 +193,35 @@ async fn revoking_an_object_covers_every_revision_of_it_but_not_other_objects_or
         .await
         .unwrap();
 
-    assert_eq!(done.evidence, 2);
-    assert_eq!(revoked(&w).await, BTreeSet::from([r1, r2]));
+    assert_eq!(done.evidence, 4);
+    assert_eq!(
+        revoked(&w).await,
+        BTreeSet::from([r1, r2, comment, later_comment])
+    );
     assert!(!revoked(&w).await.contains(&other_object));
-    assert!(!revoked(&w).await.contains(&other_fragment));
     assert!(!revoked(&w).await.contains(&other_binding));
+    w.db.finish().await;
+}
 
-    let fragment = run(
+#[tokio::test]
+async fn revoking_a_fragment_covers_only_that_fragment_in_every_revision() {
+    let w = world().await;
+    let whole = put_revision(&w, w.east, "42", "1", "").await;
+    let c7_r1 = put_revision(&w, w.east, "42", "1", "comment-7").await;
+    let c7_r2 = put_revision(&w, w.east, "42", "2", "comment-7").await;
+    let c8 = put_revision(&w, w.east, "42", "1", "comment-8").await;
+
+    let done = run(
         &w,
         &object_request("tracker-east", "42", "1", Some("comment-7")),
     )
     .await
     .unwrap();
-    assert_eq!((fragment.policy_epoch, fragment.evidence), (2, 1));
-    assert!(revoked(&w).await.contains(&other_fragment));
+
+    assert_eq!(done.evidence, 2);
+    assert_eq!(revoked(&w).await, BTreeSet::from([c7_r1, c7_r2]));
+    assert!(!revoked(&w).await.contains(&whole));
+    assert!(!revoked(&w).await.contains(&c8));
     w.db.finish().await;
 }
 

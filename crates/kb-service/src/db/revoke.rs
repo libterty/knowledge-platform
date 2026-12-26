@@ -143,7 +143,7 @@ async fn append_to_ledger(
     .bind(object.map(|o| o.object_type.as_str()))
     .bind(object.map(|o| o.native_id.as_str()))
     .bind(object.map(|o| o.revision.as_str()))
-    .bind(object.map(|o| o.fragment.as_ref().map_or("", |f| f.as_str())))
+    .bind(object.and_then(|o| o.fragment.as_ref().map(|f| f.as_str())))
     .bind(request.reason.as_str())
     .bind(to_time(request.effective_at)?)
     .fetch_one(conn)
@@ -158,7 +158,8 @@ async fn append_to_ledger(
 const REVOKE_SQL: &str = "WITH RECURSIVE hit AS ( \
         SELECT e.evidence_id FROM evidence e \
         WHERE e.repository_id = $1 AND e.binding_id = $2 \
-          AND ($3::text IS NULL OR (e.object_type = $3 AND e.native_id = $4 AND e.fragment = $5)) \
+          AND ($3::text IS NULL OR (e.object_type = $3 AND e.native_id = $4 \
+               AND ($5::text IS NULL OR e.fragment = $5))) \
         UNION \
         SELECT eb.evidence_id FROM evidence_basis eb JOIN hit h ON eb.basis_id = h.evidence_id \
         WHERE eb.repository_id = $1 \
@@ -243,7 +244,7 @@ pub async fn revoke(
         .bind(binding)
         .bind(object.map(|o| o.object_type.as_str()))
         .bind(object.map(|o| o.native_id.as_str()))
-        .bind(object.map(|o| o.fragment.as_ref().map_or("", |f| f.as_str())))
+        .bind(object.and_then(|o| o.fragment.as_ref().map(|f| f.as_str())))
         .bind(revocation_id)
         .bind(KIND_PURGE)
         .execute(&mut *tx)
