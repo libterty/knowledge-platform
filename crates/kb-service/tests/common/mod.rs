@@ -139,14 +139,15 @@ impl TestDb {
     }
 }
 
-/// A random token and its SHA-256. Only the hash is ever stored.
-pub async fn random_token_hash(pool: &PgPool) -> Vec<u8> {
+/// A random token and its SHA-256, as `(token, hash)`. Only the hash is ever stored.
+pub async fn random_token_hash(pool: &PgPool) -> (String, Vec<u8>) {
     let token: String =
         sqlx::query_scalar("SELECT gen_random_uuid()::text || gen_random_uuid()::text")
             .fetch_one(pool)
             .await
             .unwrap();
-    Sha256::digest(token.as_bytes()).to_vec()
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    (token, hash)
 }
 
 /// The SQLSTATE of a database error, if the error is one.

@@ -90,6 +90,13 @@ pub struct EvidenceRow {
     pub evidence_id: String,
     pub repository_id: i64,
     pub binding_id: i64,
+    pub binding_key: String,
+    pub source_provider: String,
+    pub source_instance: String,
+    /// What the binding allows its recipients (see migration 0002), read with the row so the
+    /// decision to share an excerpt uses the same state as the decision to find it.
+    pub external_model: bool,
+    pub model_regions: Vec<String>,
     pub object_type: String,
     pub native_id: String,
     pub revision: String,

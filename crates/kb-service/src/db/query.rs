@@ -140,6 +140,8 @@ pub struct Filter<'a> {
     pub objects: Option<&'a [Object]>,
     /// Full-text query over indexed evidence. Free text: it is never parsed as SQL or as tsquery syntax.
     pub text: Option<&'a str>,
+    /// Only evidence of bindings made for this purpose. Required: a caller cannot forget it.
+    pub purpose: &'a str,
     pub limit: u32,
 }
 
@@ -152,7 +154,8 @@ pub struct Found {
 /// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect.
 macro_rules! effective_columns {
     () => {
-        "e.evidence_id, e.repository_id, e.binding_id, e.object_type, e.native_id, e.revision, \
+        "e.evidence_id, e.repository_id, e.binding_id, b.binding_key, e.source_provider, \
+         e.source_instance, b.external_model, b.model_regions, e.object_type, e.native_id, e.revision, \
          e.fragment, e.locator, e.content_digest, e.body, e.retrieved_at, e.event_time, e.recorded_at, \
          e.valid_from, a.valid_to, a.sensitivity, a.acl_version, a.acl_checked_at, e.policy_epoch, \
          e.retention_policy, a.expires_at, e.derivation"
@@ -172,19 +175,20 @@ const FRESH_SQL: &str = concat!(
     window_where!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " \
-     AND ($7::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
-          (SELECT * FROM unnest($7::text[], $8::text[], $9::text[], $10::text[]))) \
-     AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
+    " AND b.purpose = $7 \
+     AND ($8::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
+          (SELECT * FROM unnest($8::text[], $9::text[], $10::text[], $11::text[]))) \
+     AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
           WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
-            AND s.tsv @@ websearch_to_tsquery('simple', $11::text))) \
-     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
+            AND s.tsv @@ websearch_to_tsquery('simple', $12::text))) \
+     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $13"
 );
 
 /// Whether the repository holds retained evidence, valid at `now`, with a stale check. Evidence
 /// whose `valid_from` is still ahead, or whose (earliest) `valid_to` has passed, is not a gap: it
 /// can not be visible now, whatever its check says. Parameters: `$1` to `$4`
-/// the repository, `$5` now. Nothing the caller chose goes in: no text, no objects, no as-of time.
+/// the repository, `$5` now, `$6` the purpose. Nothing else the caller chose goes in: no text, no
+/// objects, no as-of time. The purpose is there so a binding made for another purpose is not a gap.
 const STALE_SQL: &str = concat!(
     "SELECT EXISTS (SELECT 1 FROM evidence e \
      JOIN repositories r ON r.repository_id = e.repository_id \
@@ -192,7 +196,7 @@ const STALE_SQL: &str = concat!(
     acl_join!(),
     " WHERE ",
     scope_where!(),
-    " AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
+    " AND b.purpose = $6 AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
      AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
     stale_expr!("$5"),
     ")"
@@ -237,6 +241,7 @@ pub async fn find(
     let limit = i64::from(filter.limit.min(MAX_LIMIT));
 
     let items = bind_scope!(sqlx::query_as::<_, EvidenceRow>(FRESH_SQL), params)
+        .bind(filter.purpose)
         .bind(&types)
         .bind(&ids)
         .bind(&revisions)
@@ -251,6 +256,7 @@ pub async fn find(
         .bind(&params.provider_instance)
         .bind(&params.repository)
         .bind(params.now)
+        .bind(filter.purpose)
         .fetch_one(conn)
         .await?;
     let gaps = if stale_exists {
@@ -259,4 +265,42 @@ pub async fn find(
         Vec::new()
     };
     Ok(Found { items, gaps })
+}
+
+const RECHECK_SQL: &str = concat!(
+    "SELECT e.evidence_id FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND ",
+    window_where!(),
+    " AND NOT ",
+    stale_expr!("$6"),
+    " AND b.purpose = $7 AND e.evidence_id = ANY($8::text[])"
+);
+
+/// The second permission check, run just before a result is shared: which of `evidence_ids` the
+/// caller may still see at `window.now`. It reads the permission state again, so a check that
+/// aged out, a retention that ended or a validity that closed since [`find`] returns false here.
+/// The rules and the tenant, repository and purpose conditions are those of [`find`]; a row it
+/// does not return must not be shared.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn recheck(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+    window: &Window,
+    purpose: &str,
+    evidence_ids: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    let params = ScopeParams::new(scope, repo, window)?;
+    bind_scope!(sqlx::query_scalar(RECHECK_SQL), params)
+        .bind(purpose)
+        .bind(evidence_ids)
+        .fetch_all(conn)
+        .await
 }
