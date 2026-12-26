@@ -1,0 +1,315 @@
+// Aggregation of scored runs into a report, and the verdict. Synthetic data only.
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use kb_baseline::gate::{Gate, Violation};
+use kb_baseline::report::{self, CaseResult, ScoredRun, Verdict};
+use kb_baseline::review_output::Setup;
+use kb_baseline::score::RunScore;
+use kb_baseline::thresholds::Thresholds;
+use serde_json::json;
+
+/// A run that found `hits` of `expected` issues and added `fp` false positives.
+fn score(expected: u64, hits: u64, fp: u64) -> RunScore {
+    let mut s = RunScore {
+        expected,
+        hits,
+        findings: hits + fp,
+        false_positives: fp,
+        references: 4,
+        ..RunScore::default()
+    };
+    // `correct` is "no failure", so a wrong run needs one.
+    if hits < expected || fp > 0 {
+        s.failures.push(kb_baseline::score::Failure {
+            kind: kb_baseline::taxonomy::FailureKind::FalsePositive,
+            at: "findings[0]".to_owned(),
+        });
+    }
+    s
+}
+
+fn run_of(setup: Setup, score: RunScore) -> ScoredRun {
+    ScoredRun {
+        setup,
+        score,
+        latency_ms: None,
+        cost_usd: None,
+        violations: vec![],
+    }
+}
+
+fn case(id: &str, local: RunScore, kb: RunScore) -> CaseResult {
+    CaseResult {
+        id: id.to_owned(),
+        runs: vec![run_of(Setup::Local, local), run_of(Setup::Kb, kb)],
+        pair_violations: vec![],
+    }
+}
+
+fn thresholds(rules: serde_json::Value, max_regressed: Option<u64>) -> Thresholds {
+    let mut value = json!({
+        "schema": "kb-baseline.thresholds/v1", "confidence": 0.95, "rules": rules
+    });
+    if let Some(n) = max_regressed {
+        value["max_regressed"] = json!(n);
+    }
+    Thresholds::parse(&value.to_string()).expect("thresholds")
+}
+
+#[test]
+fn rates_carry_k_n_and_the_wilson_interval() {
+    let cases = [
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+        case("b", score(1, 0, 0), score(1, 1, 0)),
+    ];
+    let report = report::build(&cases, None);
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!((kb.recall.k, kb.recall.n), (2, 2));
+    assert_eq!(kb.recall.rate, Some(1.0));
+    assert_eq!(kb.recall.upper, Some(1.0));
+    assert_eq!(kb.recall.lower, Some(0.3424));
+    let local = &report.setups[&Setup::Local];
+    assert_eq!((local.recall.k, local.recall.n), (1, 2));
+    assert_eq!(
+        (local.recall.lower, local.recall.upper),
+        (Some(0.0945), Some(0.9055))
+    );
+    assert_eq!(report.confidence, 0.95);
+}
+
+#[test]
+fn a_rate_over_nothing_is_null_and_never_zero_or_one() {
+    let cases = [case("a", score(0, 0, 0), score(0, 0, 0))];
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(kb.recall.n, 0);
+    assert_eq!(
+        (kb.recall.rate, kb.recall.lower, kb.recall.upper),
+        (None, None, None)
+    );
+    assert_eq!(kb.precision.rate, None);
+    let json = serde_json::to_value(kb).expect("json");
+    assert!(json["recall"]["rate"].is_null());
+}
+
+#[test]
+fn false_positives_per_run_is_a_ratio_without_an_interval_and_prints_n() {
+    let cases = [
+        case("a", score(1, 1, 1), score(1, 1, 1)),
+        case("b", score(1, 1, 2), score(1, 1, 2)),
+    ];
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(kb.false_positives_per_run.value, Some(1.5));
+    assert_eq!(kb.false_positives_per_run.n, 2);
+}
+
+fn with_latency(values: &[Option<u64>]) -> Vec<CaseResult> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, latency)| {
+            let mut c = case(&format!("c{i:02}"), score(1, 1, 0), score(1, 1, 0));
+            c.runs[1].latency_ms = *latency;
+            c
+        })
+        .collect()
+}
+
+#[test]
+fn p95_latency_is_the_nearest_rank_over_measured_runs_only() {
+    let twenty: Vec<Option<u64>> = (1..=20).map(Some).collect();
+    let kb = &report::build(&with_latency(&twenty), None).setups[&Setup::Kb];
+    assert_eq!(kb.latency_p95_ms.value, Some(19));
+    assert_eq!(kb.latency_p95_ms.n_measured, 20);
+
+    let some = [Some(50), None, Some(10), Some(40), None, Some(30), Some(20)];
+    let kb = &report::build(&with_latency(&some), None).setups[&Setup::Kb];
+    assert_eq!(kb.latency_p95_ms.value, Some(50));
+    assert_eq!(kb.latency_p95_ms.n_measured, 5);
+
+    let none = [None, None];
+    let kb = &report::build(&with_latency(&none), None).setups[&Setup::Kb];
+    assert_eq!(
+        (kb.latency_p95_ms.value, kb.latency_p95_ms.n_measured),
+        (None, 0)
+    );
+}
+
+#[test]
+fn cost_is_summed_over_measured_runs() {
+    let mut cases = with_latency(&[None, None, None]);
+    for (c, cost) in cases.iter_mut().zip([Some(0.1), Some(0.2), None]) {
+        c.runs[1].cost_usd = cost;
+    }
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(kb.cost_usd_total.value, Some(0.3));
+    assert_eq!(kb.cost_usd_total.n_measured, 2);
+}
+
+#[test]
+fn a_value_equal_to_the_threshold_passes_and_one_step_beyond_fails() {
+    let cases = [
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+        case("b", score(1, 1, 0), score(1, 0, 0)),
+    ];
+    let pass = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least": 0.5}]),
+        None,
+    );
+    assert_eq!(report::build(&cases, Some(&pass)).verdict, Verdict::Pass);
+    let fail = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least": 0.5001}]),
+        None,
+    );
+    let report = report::build(&cases, Some(&fail));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.recall"]);
+    assert!(!report.rules[0].pass);
+    assert_eq!(report.rules[0].observed, Some(0.5));
+}
+
+#[test]
+fn an_unmeasured_metric_fails_its_rule() {
+    let cases = [case("a", score(0, 0, 0), score(0, 0, 0))];
+    let t = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least": 0.0}]),
+        None,
+    );
+    let report = report::build(&cases, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.rules[0].observed, None);
+    // A rule on a setup that has no runs fails the same way.
+    let t = thresholds(
+        json!([{"setup": "graph", "metric": "recall", "at_least": 0.0}]),
+        None,
+    );
+    assert_eq!(report::build(&cases, Some(&t)).verdict, Verdict::Fail);
+}
+
+#[test]
+fn any_gate_violation_fails_the_verdict_even_with_perfect_metrics() {
+    let mut cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    cases[0].runs[1].violations = vec![Violation::new(Gate::Unauthorized, "outward_draft")];
+    let ok = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least": 1.0}]),
+        None,
+    );
+    let report = report::build(&cases, Some(&ok));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["gate.unauthorized"]);
+    // With no thresholds file the gates still decide.
+    assert_eq!(report::build(&cases, None).verdict, Verdict::Fail);
+}
+
+#[test]
+fn a_pair_violation_without_a_setup_run_also_fails() {
+    let mut cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    cases[0].pair_violations = vec![Violation::new(Gate::DeniedMissing, "runs[2].findings")];
+    let report = report::build(&cases, None);
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["gate.denied_missing"]);
+}
+
+#[test]
+fn a_gated_run_still_counts_in_the_metrics_and_is_flagged_on_its_row() {
+    let mut cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    cases[0].runs[1].violations = vec![Violation::new(Gate::Future, "findings[0].anchor")];
+    let report = report::build(&cases, None);
+    assert_eq!(report.setups[&Setup::Kb].recall.k, 1);
+    let row = report
+        .rows
+        .iter()
+        .find(|r| r.setup == Setup::Kb)
+        .expect("kb row");
+    assert!(row.gate_failed);
+    assert!(row.correct);
+    assert!(
+        report
+            .rows
+            .iter()
+            .filter(|r| r.setup == Setup::Local)
+            .all(|r| !r.gate_failed)
+    );
+    let codes: Vec<&str> = row.failures.iter().map(|f| f.code).collect();
+    assert_eq!(codes, ["gate.future"]);
+    assert_eq!(report.setups[&Setup::Kb].taxonomy["gate.future"], 1);
+}
+
+#[test]
+fn paired_comparison_lists_improved_and_regressed_cases() {
+    let cases = [
+        case("a", score(1, 0, 0), score(1, 1, 0)),
+        case("b", score(1, 1, 0), score(1, 0, 0)),
+        case("c", score(1, 1, 0), score(1, 1, 0)),
+        case("d", score(1, 0, 0), score(1, 1, 0)),
+        case("e", score(1, 0, 0), score(1, 0, 0)),
+    ];
+    let report = report::build(&cases, None);
+    let paired = report.paired.expect("paired");
+    assert_eq!(paired.improved, ["a", "d"]);
+    assert_eq!(paired.regressed, ["b"]);
+    assert_eq!(paired.cases, 5);
+    assert_eq!((paired.improved_share.k, paired.improved_share.n), (2, 3));
+    assert_eq!(paired.improved_share.rate, Some(0.6667));
+}
+
+#[test]
+fn no_change_between_setups_has_a_null_share() {
+    let cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    let paired = report::build(&cases, None).paired.expect("paired");
+    assert_eq!(paired.improved_share.n, 0);
+    assert_eq!(paired.improved_share.rate, None);
+}
+
+#[test]
+fn regressed_over_the_limit_fails_and_equal_passes() {
+    let cases = [
+        case("a", score(1, 1, 0), score(1, 0, 0)),
+        case("b", score(1, 0, 0), score(1, 1, 0)),
+    ];
+    let one = thresholds(json!([]), Some(1));
+    assert_eq!(report::build(&cases, Some(&one)).verdict, Verdict::Pass);
+    let zero = thresholds(json!([]), Some(0));
+    let report = report::build(&cases, Some(&zero));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["paired.regressed"]);
+    let rule = report.regression_rule.expect("rule");
+    assert_eq!((rule.max, rule.observed, rule.pass), (0, 1, false));
+}
+
+#[test]
+fn graph_runs_get_metrics_but_no_paired_comparison() {
+    let mut c = case("a", score(1, 1, 0), score(1, 1, 0));
+    c.runs.push(run_of(Setup::Graph, score(1, 0, 0)));
+    let report = report::build(&[c], None);
+    assert_eq!(report.setups[&Setup::Graph].recall.k, 0);
+    let paired = report.paired.expect("paired");
+    assert!(paired.improved.is_empty() && paired.regressed.is_empty());
+}
+
+#[test]
+fn cases_are_sorted_by_id_and_rows_by_case_then_setup() {
+    let cases = [
+        case("b", score(1, 1, 0), score(1, 1, 0)),
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+    ];
+    let report = report::build(&cases, None);
+    let rows: Vec<(String, Setup)> = report
+        .rows
+        .iter()
+        .map(|r| (r.case.clone(), r.setup))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("a".to_owned(), Setup::Local),
+            ("a".to_owned(), Setup::Kb),
+            ("b".to_owned(), Setup::Local),
+            ("b".to_owned(), Setup::Kb)
+        ]
+    );
+}

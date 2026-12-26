@@ -16,6 +16,7 @@ pub mod history;
 pub mod labels;
 pub mod normalize;
 pub mod relpath;
+pub mod report;
 pub mod review_output;
 pub mod score;
 pub mod taxonomy;
