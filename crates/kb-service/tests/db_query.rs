@@ -1099,3 +1099,67 @@ async fn recipient_settings_tightened_after_the_first_read_apply_at_sharing() {
     );
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_sensitivity_tightened_after_the_first_read_withholds_the_excerpt() {
+    use kb_contract::Recipient;
+    use kb_service::share::{ShareContext, share};
+    let w = world().await;
+    let id = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "secret text",
+            ..ev("a-1")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert_eq!(found.items.first().unwrap().sensitivity, "internal");
+    // A later permission check marks the evidence restricted, between the two reads.
+    sqlx::query(
+        "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+         SELECT evidence_id, repository_id, 'acl-2', acl_checked_at, 'restricted' FROM evidence WHERE evidence_id = $1",
+    )
+    .bind(&id)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    let ids = vec![id];
+    let checked = recheck(&scope, &mut conn, &r, &window, "review", &ids)
+        .await
+        .unwrap();
+    drop(conn);
+    assert_eq!(checked.first().unwrap().sensitivity, "restricted");
+    let rows = apply_recheck(found.items, checked);
+    let person = Recipient {
+        recipient_type: ne("person"),
+        provider: None,
+        region: None,
+    };
+    let shared = share(
+        rows,
+        &ShareContext {
+            tenant: "tenant-a",
+            repo: &r,
+            recipients: &[person],
+            max_excerpt_chars: None,
+            reason: "recent",
+        },
+    );
+    let item = shared.items.first().unwrap();
+    assert_eq!(item.excerpt, None);
+    assert_eq!(
+        item.excerpt_withheld.as_ref().map(|w| w.as_str()),
+        Some("sensitivity")
+    );
+    assert!(shared.incomplete);
+    w.db.finish().await;
+}

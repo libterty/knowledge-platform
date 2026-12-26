@@ -7,6 +7,8 @@
 //!   and a model may only receive an excerpt when the evidence's binding allows external models
 //!   and lists the model's region. Anything this code does not recognise is refused. The locator
 //!   is still returned;
+//! - evidence whose sensitivity is `restricted`, `unknown` or a level this code does not know gets
+//!   no excerpt for any recipient, only its locator (`excerpt_withheld: "sensitivity"`);
 //! - `max_excerpt_chars` is the total for all excerpts of one response: the request's value, at
 //!   most [`MAX_EXCERPT_CHARS`], or [`DEFAULT_EXCERPT_CHARS`] when it names none. Items are served in
 //!   order until it is spent; later items get no excerpt. Cuts fall on character boundaries;
@@ -35,6 +37,7 @@ pub const GAP_ITEM_UNAVAILABLE: &str = "item_unavailable";
 
 const WITHHELD_RECIPIENT: &str = "recipient";
 const WITHHELD_BUDGET: &str = "budget";
+const WITHHELD_SENSITIVITY: &str = "sensitivity";
 /// The only recipient type known not to be a model.
 const PERSON: &str = "person";
 
@@ -146,15 +149,26 @@ fn build_evidence(row: &EvidenceRow, ctx: &ShareContext<'_>) -> Result<Evidence,
     })
 }
 
+/// Whether evidence at this sensitivity may have an excerpt at all. Only the three levels this code
+/// knows to be shareable do; `restricted`, `unknown` and any level it does not know do not, whoever
+/// the recipient is.
+fn excerpt_allowed_at(sensitivity: &str) -> bool {
+    matches!(sensitivity, "public" | "internal" | "confidential")
+}
+
 /// The excerpt of one item, or why there is none. `remaining` is what is left of the total budget.
 fn excerpt_for(
     row: &EvidenceRow,
+    sensitivity_ok: bool,
     allowed: bool,
     remaining: &mut usize,
 ) -> (Option<String>, Option<&'static str>) {
     let Some(body) = row.body.as_deref().filter(|body| !body.is_empty()) else {
         return (None, None);
     };
+    if !sensitivity_ok {
+        return (None, Some(WITHHELD_SENSITIVITY));
+    }
     if !allowed {
         return (None, Some(WITHHELD_RECIPIENT));
     }
@@ -188,7 +202,12 @@ pub fn share(rows: Vec<EvidenceRow>, ctx: &ShareContext<'_>) -> Shared {
             continue;
         };
         let allowed = recipients_allowed(ctx.recipients, row.external_model, &row.model_regions);
-        let (excerpt, withheld) = excerpt_for(row, allowed, &mut remaining);
+        let (excerpt, withheld) = excerpt_for(
+            row,
+            excerpt_allowed_at(&row.sensitivity),
+            allowed,
+            &mut remaining,
+        );
         if withheld.is_some() {
             note_gap(&mut shared, GAP_EXCERPT_WITHHELD);
         }
@@ -380,6 +399,50 @@ mod tests {
         // A binding that allows external models does not change that.
         let shared = share_one(allowed_in(&["region-a"]), &[], None);
         assert_eq!(shared.items.first().unwrap().excerpt, None);
+    }
+
+    #[test]
+    fn restricted_and_unknown_evidence_gets_no_excerpt_for_anyone() {
+        for level in ["restricted", "unknown", "top-secret", "RESTRICTED"] {
+            let mut r = allowed_in(&["region-a"]);
+            r.sensitivity = level.into();
+            for recipients in [vec![person()], vec![model(Some("region-a"))]] {
+                let shared = share_one(r.clone(), &recipients, None);
+                let item = shared.items.first().unwrap();
+                assert_eq!(item.excerpt, None, "{level:?}");
+                assert_eq!(
+                    item.excerpt_withheld.as_ref().map(NonEmpty::as_str),
+                    Some("sensitivity"),
+                    "{level:?}"
+                );
+                assert_eq!(
+                    item.evidence.locator.as_str(),
+                    "https://tracker-east.example.invalid/issues/42"
+                );
+                assert_eq!(shared.gaps, [GAP_EXCERPT_WITHHELD]);
+                assert!(shared.incomplete);
+            }
+        }
+    }
+
+    #[test]
+    fn public_internal_and_confidential_follow_the_recipient_rules() {
+        for level in ["public", "internal", "confidential"] {
+            let mut r = allowed_in(&["region-a"]);
+            r.sensitivity = level.into();
+            let ok = share_one(r.clone(), &[person(), model(Some("region-a"))], None);
+            assert_eq!(
+                ok.items.first().unwrap().excerpt.as_deref(),
+                Some("text"),
+                "{level}"
+            );
+            let refused = share_one(r, &[model(Some("region-z"))], None);
+            let item = refused.items.first().unwrap();
+            assert_eq!(
+                item.excerpt_withheld.as_ref().map(NonEmpty::as_str),
+                Some("recipient")
+            );
+        }
     }
 
     #[test]

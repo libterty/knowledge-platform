@@ -268,7 +268,7 @@ pub async fn find(
 }
 
 const RECHECK_SQL: &str = concat!(
-    "SELECT e.evidence_id, b.external_model, b.model_regions FROM evidence e \
+    "SELECT e.evidence_id, a.sensitivity, b.external_model, b.model_regions FROM evidence e \
      JOIN repositories r ON r.repository_id = e.repository_id \
      JOIN source_bindings b ON b.binding_id = e.binding_id ",
     acl_join!(),
@@ -286,6 +286,8 @@ const RECHECK_SQL: &str = concat!(
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct Rechecked {
     pub evidence_id: String,
+    /// The sensitivity in effect now: the strictest ever recorded.
+    pub sensitivity: String,
     pub external_model: bool,
     pub model_regions: Vec<String>,
 }
@@ -302,6 +304,7 @@ pub fn apply_recheck(rows: Vec<EvidenceRow>, checked: Vec<Rechecked>) -> Vec<Evi
     rows.into_iter()
         .filter_map(|mut row| {
             let current = by_id.get(&row.evidence_id)?;
+            row.sensitivity.clone_from(&current.sensitivity);
             row.external_model = current.external_model;
             row.model_regions.clone_from(&current.model_regions);
             Some(row)
