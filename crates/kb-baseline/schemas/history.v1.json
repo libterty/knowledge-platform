@@ -13,7 +13,7 @@
       "additionalProperties": false,
       "required": ["name", "email"],
       "properties": {
-        "name": {"$ref": "#/$defs/person-text"},
+        "name": {"$ref": "#/$defs/author-name"},
         "email": {"$ref": "#/$defs/person-text"}
       }
     },
@@ -45,10 +45,14 @@
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
     "timestamp": {"type": "string", "pattern": "^(19[7-9][0-9]|20[0-9]{2})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "person-text": {"type": "string", "pattern": "^[^\\u0000\\n<>]+$"},
+    "author-name": {
+      "type": "string",
+      "pattern": "^[^\\u0000\\n<>]*[^\\u0000-\\u0020,:;<>\"\\\\'][^\\u0000\\n<>]*$"
+    },
     "branch": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/-]*$",
-      "not": {"pattern": "\\.\\.|//|/\\.|[/.]$|\\.lock$"}
+      "not": {"pattern": "\\.\\.|//|/\\.|[/.]$|\\.lock(/|$)|^HEAD$"}
     },
     "relpath": {
       "type": "string",

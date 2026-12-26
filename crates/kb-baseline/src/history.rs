@@ -72,7 +72,14 @@ impl History {
         if self.steps.is_empty() {
             return Err("`steps` must not be empty".to_owned());
         }
+        if !has_ident_char(&self.author.name) {
+            return Err(
+                "`author.name` needs a character git accepts in a name (not only spaces, control characters or `,:;<>\"\\'`)"
+                    .to_owned(),
+            );
+        }
         self.check_case_collisions()?;
+        self.check_branch_collisions()?;
         let mut earlier: HashMap<&str, &Step> = HashMap::new();
         let mut tips: HashMap<&str, &str> = HashMap::new();
         for step in &self.steps {
@@ -112,6 +119,52 @@ impl History {
                         ));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl History {
+    /// Rejects branch names that would share a ref on a case-insensitive disk, and a branch that is
+    /// also the directory of another (`a` and `a/b`): git cannot create both. Repeating the exact same
+    /// branch in several steps is normal.
+    fn check_branch_collisions(&self) -> Result<(), String> {
+        let mut spelling: HashMap<String, &str> = HashMap::new();
+        let mut leaves: HashSet<String> = HashSet::new();
+        let mut dirs: HashSet<String> = HashSet::new();
+        for step in &self.steps {
+            let branch = step.branch.as_str();
+            let ends = branch.match_indices('/').map(|(at, _)| at);
+            for end in ends.chain([branch.len()]) {
+                let Some(prefix) = branch.get(..end) else {
+                    continue;
+                };
+                let key = prefix.to_ascii_lowercase();
+                let first = *spelling.entry(key.clone()).or_insert(prefix);
+                if first != prefix {
+                    return Err(format!(
+                        "step {:?}: branches {first:?} and {prefix:?} differ only in case",
+                        step.name
+                    ));
+                }
+                let is_leaf = end == branch.len();
+                let clash = if is_leaf {
+                    dirs.contains(&key)
+                } else {
+                    leaves.contains(&key)
+                };
+                if clash {
+                    return Err(format!(
+                        "step {:?}: branch {prefix:?} is also the directory of another branch",
+                        step.name
+                    ));
+                }
+                if is_leaf {
+                    leaves.insert(key)
+                } else {
+                    dirs.insert(key)
+                };
             }
         }
         Ok(())
@@ -190,7 +243,15 @@ fn valid_branch(name: &str) -> bool {
         && !name.contains("//")
         && !name.contains("/.")
         && !name.ends_with(['/', '.'])
-        && !name.ends_with(".lock")
+        && name != "HEAD"
+        && !name.split('/').any(|part| part.ends_with(".lock"))
+}
+
+/// Git refuses an ident name made only of bytes up to space and `,:;<>"\\'`. `<` and `>` are already
+/// rejected for the author, so only the rest matters here.
+fn has_ident_char(name: &str) -> bool {
+    name.chars()
+        .any(|c| c > ' ' && !matches!(c, ',' | ':' | ';' | '<' | '>' | '"' | '\\' | '\''))
 }
 
 #[cfg(test)]
@@ -327,13 +388,83 @@ mod tests {
 
     #[test]
     fn branch_names() {
-        for ok in ["main", "topic/x-1", "a.b"] {
+        for ok in [
+            "main",
+            "topic/x-1",
+            "a.b",
+            "HEADS",
+            "head",
+            "a.locks/b",
+            "lock/a",
+        ] {
             assert!(valid_branch(ok), "{ok}");
         }
         for bad in [
-            "", "-x", "a..b", "a//b", "a/", "a.", "x.lock", "a b", "a/.b", ".hidden", "a;b",
+            "",
+            "-x",
+            "a..b",
+            "a//b",
+            "a/",
+            "a.",
+            "x.lock",
+            "a b",
+            "a/.b",
+            ".hidden",
+            "a;b",
+            "HEAD",
+            "a.lock/b",
+            "x/a.lock/y",
         ] {
             assert!(!valid_branch(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_branches_that_collide_on_a_case_insensitive_disk_or_as_file_and_directory() {
+        let two = |first: &str, second: &str| {
+            history(&[
+                step("a", first, None, "2026-01-01T00:00:00Z"),
+                step("b", second, Some("a"), "2026-01-02T00:00:00Z"),
+            ])
+        };
+        for (label, first, second) in [
+            ("case only", "main", "Main"),
+            ("case only in a directory", "topic/x", "Topic/y"),
+            ("file then directory", "a", "a/b"),
+            ("directory then file", "a/b", "a"),
+            ("file then directory, other case", "a", "A/b"),
+            ("deeper", "a/b", "a/b/c"),
+        ] {
+            assert!(History::parse(&two(first, second)).is_err(), "{label}");
+        }
+        for (first, second) in [
+            ("main", "main"),
+            ("a/b", "a/c"),
+            ("a", "ab"),
+            ("a/b", "a/b"),
+        ] {
+            assert!(
+                History::parse(&two(first, second)).is_ok(),
+                "{first} {second}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_an_author_name_git_would_refuse() {
+        for bad in [
+            " ", "\t", " \t ", ",", ";", ":", "'", "\"", "\\", " ,; ", "\u{1}",
+        ] {
+            let text = history(&[step("a", "main", None, "2026-01-01T00:00:00Z")]);
+            let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            value["author"]["name"] = serde_json::json!(bad);
+            assert!(History::parse(&value.to_string()).is_err(), "{bad:?}");
+        }
+        for ok in ["a", " a ", ".", "\u{a0}", "測試"] {
+            let text = history(&[step("a", "main", None, "2026-01-01T00:00:00Z")]);
+            let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+            value["author"]["name"] = serde_json::json!(ok);
+            assert!(History::parse(&value.to_string()).is_ok(), "{ok:?}");
         }
     }
 }

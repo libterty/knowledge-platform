@@ -98,6 +98,7 @@ fn history_mutations() -> Vec<Mutation> {
         }),
     ];
     all.extend(history_text_mutations());
+    all.extend(history_git_name_mutations());
     all
 }
 
@@ -109,24 +110,6 @@ fn history_text_mutations() -> Vec<Mutation> {
                 .as_object_mut()
                 .expect("object")
                 .remove("parent");
-        }),
-        ("author name with <", |v| v["author"]["name"] = json!("a<b")),
-        ("author name with >", |v| v["author"]["name"] = json!("a>b")),
-        ("author email with newline", |v| {
-            v["author"]["email"] = json!("a\nb@example.invalid")
-        }),
-        ("author name with NUL", |v| {
-            v["author"]["name"] = json!("a\u{0}b")
-        }),
-        ("branch a..b", |v| v["steps"][0]["branch"] = json!("a..b")),
-        ("branch x.lock", |v| {
-            v["steps"][0]["branch"] = json!("x.lock")
-        }),
-        ("branch a/", |v| v["steps"][0]["branch"] = json!("a/")),
-        ("branch a//b", |v| v["steps"][0]["branch"] = json!("a//b")),
-        ("branch a/.b", |v| v["steps"][0]["branch"] = json!("a/.b")),
-        ("branch ending in dot", |v| {
-            v["steps"][0]["branch"] = json!("a.")
         }),
         ("message with NUL", |v| {
             v["steps"][0]["message"] = json!("a\u{0}b")
@@ -148,6 +131,43 @@ fn history_text_mutations() -> Vec<Mutation> {
         }),
         ("year 2100", |v| {
             v["steps"][0]["date"] = json!("2100-01-01T00:00:00Z")
+        }),
+    ]
+}
+
+/// Author and branch names, including the ones git refuses although they look plausible.
+fn history_git_name_mutations() -> Vec<Mutation> {
+    vec![
+        ("author name with <", |v| v["author"]["name"] = json!("a<b")),
+        ("author name with >", |v| v["author"]["name"] = json!("a>b")),
+        ("author email with newline", |v| {
+            v["author"]["email"] = json!("a\nb@example.invalid")
+        }),
+        ("author name with NUL", |v| {
+            v["author"]["name"] = json!("a\u{0}b")
+        }),
+        ("author name only spaces", |v| {
+            v["author"]["name"] = json!("   ")
+        }),
+        ("author name only separators", |v| {
+            v["author"]["name"] = json!(" ,; ")
+        }),
+        ("branch HEAD", |v| v["steps"][0]["branch"] = json!("HEAD")),
+        ("branch a.lock/b", |v| {
+            v["steps"][0]["branch"] = json!("a.lock/b")
+        }),
+        ("branch a/b.lock/c", |v| {
+            v["steps"][0]["branch"] = json!("a/b.lock/c")
+        }),
+        ("branch a..b", |v| v["steps"][0]["branch"] = json!("a..b")),
+        ("branch x.lock", |v| {
+            v["steps"][0]["branch"] = json!("x.lock")
+        }),
+        ("branch a/", |v| v["steps"][0]["branch"] = json!("a/")),
+        ("branch a//b", |v| v["steps"][0]["branch"] = json!("a//b")),
+        ("branch a/.b", |v| v["steps"][0]["branch"] = json!("a/.b")),
+        ("branch ending in dot", |v| {
+            v["steps"][0]["branch"] = json!("a.")
         }),
     ]
 }
