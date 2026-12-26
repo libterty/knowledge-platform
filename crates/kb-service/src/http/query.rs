@@ -4,7 +4,8 @@
 //! then the time, retention and permission-age rules inside the SQL of `db::query::find_rows`) and
 //! again just before sharing (`db::query::recheck`, then the sensitivity and recipient rules in
 //! `share`). An answer only ever loses items between the two checks. A revocation that commits
-//! between the two reads drops every item and gives the gap `policy_changed` (see `read_twice`).
+//! between the first read and the end of the excerpt reads drops every item and gives the gap
+//! `policy_changed` (see `read_guarded`).
 //!
 //! One deadline covers the whole request: waiting for a connection, authentication, authorization
 //! and both reads. It starts when the handler starts. See [`Budget`].
@@ -195,9 +196,11 @@ async fn answer(
         // No snapshot exists yet, and a revision is never answered from the default branch.
         return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));
     }
-    let (mut rows, gaps) =
-        read_twice(&principal.scope, &mut tx, budget, &request, repository).await?;
-    fetch_excerpts(&principal.scope, &mut tx, budget, &request, &mut rows).await?;
+    let Some((rows, gaps)) =
+        read_guarded(&principal.scope, &mut tx, budget, &request, repository).await?
+    else {
+        return Ok(reply(Vec::new(), vec![GAP_POLICY_CHANGED]));
+    };
     tx.commit().await?;
     Ok(share_rows(&principal.scope, &request, rows, gaps))
 }
@@ -247,27 +250,29 @@ fn reply(items: Vec<kb_contract::QueryItem>, gaps: Vec<&'static str>) -> QueryRe
     }
 }
 
-/// The reads of [`read_permissions`], guarded by the policy epoch of the repository: read before
-/// the first read and again after the second. A revocation commits its epoch together with
-/// everything it revoked, so if the two differ one was committed in between, and what was read
-/// may include what it withdrew. Then every item is dropped, and the one gap says why. A
-/// revocation that committed before the first read is seen by both reads, and one that commits
-/// after the second is after the answer: neither changes the epoch between them.
-async fn read_twice(
+/// Everything the answer is built from: [`read_permissions`], then the excerpts, guarded by the
+/// policy epoch of the repository, read before the first read and again as the very last statement
+/// of the transaction. A revocation commits its epoch together with everything it revoked, so if
+/// the two differ one was committed in between, and what was read, an excerpt included, may be
+/// what it withdrew. Then `None`: the caller drops every item and the one gap says why. A
+/// revocation that committed before the first read is seen by every read, and one that commits
+/// after the last is after the answer: neither changes the epoch between them.
+async fn read_guarded(
     scope: &TenantScope,
     conn: &mut PgConnection,
     budget: Budget,
     request: &QueryRequest,
     repository: i64,
-) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), Stop> {
+) -> Result<Option<(Vec<EvidenceRow>, Vec<&'static str>)>, Stop> {
     budget.arm(conn).await?;
     let before = policy_epoch(scope, conn, repository).await?;
-    let (rows, gaps) = read_permissions(scope, conn, budget, request).await?;
+    let (mut rows, gaps) = read_permissions(scope, conn, budget, request).await?;
+    fetch_excerpts(scope, conn, budget, request, &mut rows).await?;
     budget.arm(conn).await?;
     if policy_epoch(scope, conn, repository).await? != before {
-        return Ok((Vec::new(), vec![GAP_POLICY_CHANGED]));
+        return Ok(None);
     }
-    Ok((rows, gaps))
+    Ok(Some((rows, gaps)))
 }
 
 /// Both reads of permission: `find`, then `recheck` with a fresh clock. Returns the rows that

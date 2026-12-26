@@ -215,33 +215,39 @@ pub async fn attach_bodies<S: BodySource + Send>(
     Ok(())
 }
 
+/// A row that had a body and may be shared, whose body the excerpt step did not bring back.
+struct BodyLost;
+
 /// The excerpt of one item, or why there is none. `remaining` is what is left of the total budget.
+///
+/// # Errors
+/// [`BodyLost`] when the row has a body, passes every check and has budget, and still no body was
+/// fetched. The excerpt step fetches one for every such row, so the evidence is gone from under the
+/// query (revoked and purged, say). The row is not shared as if it had no content.
 fn excerpt_for(
     row: &EvidenceRow,
     sensitivity_ok: bool,
     allowed: bool,
     remaining: &mut usize,
-) -> (Option<String>, Option<&'static str>) {
+) -> Result<(Option<String>, Option<&'static str>), BodyLost> {
     if !row.has_body {
-        return (None, None);
+        return Ok((None, None));
     }
     if !sensitivity_ok {
-        return (None, Some(WITHHELD_SENSITIVITY));
+        return Ok((None, Some(WITHHELD_SENSITIVITY)));
     }
     if !allowed {
-        return (None, Some(WITHHELD_RECIPIENT));
+        return Ok((None, Some(WITHHELD_RECIPIENT)));
     }
     if *remaining == 0 {
-        return (None, Some(WITHHELD_BUDGET));
+        return Ok((None, Some(WITHHELD_BUDGET)));
     }
-    // A body is only here when the excerpt step fetched it, which it does for rows that pass the
-    // checks above and only while the budget lasts.
     let Some(body) = row.body.as_deref().filter(|body| !body.is_empty()) else {
-        return (None, None);
+        return Err(BodyLost);
     };
     let cut = truncate_chars(body, *remaining);
     *remaining -= cut.chars().count();
-    (Some(cut.to_owned()), None)
+    Ok((Some(cut.to_owned()), None))
 }
 
 /// Builds the response items from rows that passed the second permission check.
@@ -261,12 +267,15 @@ pub fn share(rows: Vec<EvidenceRow>, ctx: &ShareContext<'_>) -> Shared {
             continue;
         };
         let allowed = recipients_allowed(ctx.recipients, row.external_model, &row.model_regions);
-        let (excerpt, withheld) = excerpt_for(
+        let Ok((excerpt, withheld)) = excerpt_for(
             row,
             excerpt_allowed_at(&row.sensitivity),
             allowed,
             &mut remaining,
-        );
+        ) else {
+            note_gap(&mut shared, GAP_ITEM_UNAVAILABLE);
+            continue;
+        };
         if withheld.is_some() {
             note_gap(&mut shared, GAP_EXCERPT_WITHHELD);
         }
@@ -524,6 +533,29 @@ mod tests {
             assert_eq!(item.excerpt_withheld, None);
             assert!(shared.gaps.is_empty() && !shared.incomplete);
         }
+    }
+
+    #[test]
+    fn a_body_that_was_there_and_could_not_be_read_drops_the_item_instead_of_sharing_it_bare() {
+        // The row said it has a body and may be shared, and the excerpt read found none: the
+        // evidence may have been revoked and purged since. It is not sent, and the response says so.
+        let lost = EvidenceRow {
+            has_body: true,
+            body: None,
+            ..row("42", None)
+        };
+        let kept = row("43", Some("kept text"));
+        let shared = share(vec![lost, kept], &context(&repo(), &[person()], None));
+        assert_eq!(shared.items.len(), 1);
+        assert_eq!(
+            shared
+                .items
+                .first()
+                .map(|i| i.evidence.object.native_id.as_str()),
+            Some("43")
+        );
+        assert_eq!(shared.gaps, [GAP_ITEM_UNAVAILABLE]);
+        assert!(shared.incomplete);
     }
 
     #[test]
