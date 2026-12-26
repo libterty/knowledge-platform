@@ -7,6 +7,10 @@
 # Exactly the licenses `cargo deny list` reports. Add one only after reviewing it.
 allow = [
     "Apache-2.0",
+    # matchit, the router of axum (kb-service). Its license is MIT AND BSD-3-Clause: BSD-3-Clause is
+    # an OSI-approved permissive license, and the matchit code under it is the part of axum that
+    # matches URL paths.
+    "BSD-3-Clause",
     "MIT",
     # unicode-ident, pulled in by proc-macro2 (serde_derive, clap_derive and the other proc macros).
     # Its license is (MIT OR Apache-2.0) AND Unicode-3.0, an OSI-approved permissive license.
