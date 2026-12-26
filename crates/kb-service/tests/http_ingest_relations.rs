@@ -577,3 +577,19 @@ async fn a_reader_cannot_write_claims() {
     assert_eq!(footprint(&w).await, [0; 6]);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn two_requests_with_the_same_new_item_store_its_candidates_once() {
+    let w = world().await;
+    let item = code_item("src/a.rs", (1..=200).map(|n| claim("B.run", n)).collect());
+    let router = app(&w.db, 5000);
+    let request = ingest_request(std::slice::from_ref(&item));
+    let send = || post_json(&router, "/v1/ingest", Some(&w.token), &request);
+    let ((first, a), (second, b)) = tokio::join!(send(), send());
+    assert_eq!((first, second), (StatusCode::OK, StatusCode::OK), "{a} {b}");
+    let mut statuses = [status_of(&a), status_of(&b)].concat();
+    statuses.sort_by_key(|s| *s == IngestStatus::Unchanged);
+    assert_eq!(statuses, [IngestStatus::Created, IngestStatus::Unchanged]);
+    assert_eq!(count(&w, "relation_candidates").await, 200);
+    w.db.finish().await;
+}
