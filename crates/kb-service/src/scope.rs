@@ -19,8 +19,6 @@ pub struct TenantScope {
 }
 
 impl TenantScope {
-    // Unused until the authentication layer of the next phase calls it; the tests call it today.
-    #[allow(dead_code)]
     pub(crate) fn new(tenant_key: impl Into<String>) -> Self {
         Self {
             tenant_key: tenant_key.into(),
