@@ -107,7 +107,8 @@ fn score_findings(
         let failure = if let Some(&i) = free {
             hit.insert(i);
             let missing = labels.labels.get(i).is_some_and(|label| {
-                (label.required_citations.iter()).any(|need| !cites(history, finding, need))
+                (label.required_citations.iter().flatten())
+                    .any(|need| !cites(history, finding, need))
             });
             if missing {
                 score.fail(FailureKind::CitationMissingRequired, place);

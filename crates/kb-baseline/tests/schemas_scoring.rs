@@ -88,6 +88,12 @@ fn labels_mutations() -> Vec<Mutation> {
             v["labels"][1]["required_citations"] =
                 json!([{"kind": "evidence", "evidence_id": "ev-42-v3"}]);
         }),
+        ("empty required_citations", |v| {
+            v["labels"][0]["required_citations"] = json!([])
+        }),
+        ("empty required_citations on a suppress label", |v| {
+            v["labels"][1]["required_citations"] = json!([]);
+        }),
         ("sha in a label citation", |v| {
             v["labels"][0]["required_citations"][0]["rev"] =
                 json!("0123456789abcdef0123456789abcdef01234567");

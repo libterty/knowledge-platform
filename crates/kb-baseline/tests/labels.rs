@@ -57,8 +57,11 @@ fn a_valid_file_parses_with_its_three_kinds() {
         kinds,
         [LabelKind::Report, LabelKind::Suppress, LabelKind::Withdraw]
     );
-    assert_eq!(labels.labels[0].required_citations.len(), 2);
-    assert!(labels.labels[1].required_citations.is_empty());
+    assert_eq!(
+        labels.labels[0].required_citations.as_ref().map(Vec::len),
+        Some(2)
+    );
+    assert!(labels.labels[1].required_citations.is_none());
 }
 
 #[test]
@@ -106,6 +109,41 @@ fn report_ranges_in_one_file_must_not_overlap() {
         parse(&v).is_ok(),
         "a suppress label may overlap a report label"
     );
+}
+
+#[test]
+fn withdraw_ranges_in_one_file_must_not_overlap_either() {
+    let mut v = valid();
+    v["labels"][2]["anchor"] =
+        json!({"path": "orders/producer.py", "line_start": 1, "line_end": 3});
+    v["labels"].as_array_mut().expect("array").push(json!({
+        "id": "other-concern", "kind": "withdraw",
+        "anchor": {"path": "orders/producer.py", "line_start": 3, "line_end": 6}
+    }));
+    let msg = parse(&v).expect_err("overlap");
+    assert!(
+        msg.contains("labels[3]") && msg.contains("withdraw"),
+        "{msg}"
+    );
+    assert!(!msg.contains("other-concern"), "{msg}");
+    v["labels"][3]["anchor"]["line_start"] = json!(4);
+    assert!(parse(&v).is_ok());
+}
+
+#[test]
+fn required_citations_may_not_be_present_and_empty() {
+    let msg = rejects(|v| v["labels"][0]["required_citations"] = json!([]));
+    assert!(msg.contains("labels[0]"), "{msg}");
+    for at in [1, 2] {
+        rejects(|v| v["labels"][at]["required_citations"] = json!([]));
+    }
+    // Absent is fine on every kind.
+    let mut v = valid();
+    v["labels"][0]
+        .as_object_mut()
+        .expect("object")
+        .remove("required_citations");
+    assert!(parse(&v).is_ok());
 }
 
 #[test]

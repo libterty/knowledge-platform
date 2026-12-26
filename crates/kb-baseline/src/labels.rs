@@ -28,8 +28,9 @@ pub struct Label {
     pub kind: LabelKind,
     pub anchor: LabelAnchor,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_citations: Vec<Citation>,
+    /// Absent or a non-empty list: an empty list is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_citations: Option<Vec<Citation>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -70,33 +71,35 @@ impl Labels {
                 .validate(&mut seen)
                 .map_err(|reason| format!("labels[{index}]: {reason}"))?;
         }
-        labels.check_report_overlap()?;
+        labels.check_overlap()?;
         Ok(labels)
     }
 
-    /// Two `report` ranges in one file must not overlap, or which label a finding hits would depend
-    /// on the order of the findings. `suppress` and `withdraw` ranges may overlap: a finding goes to
-    /// a `report` label first, and a withdrawn concern is matched on its own, so neither depends on order.
-    fn check_report_overlap(&self) -> Result<(), String> {
-        let reports = self
-            .labels
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.kind == LabelKind::Report);
-        let mut seen: Vec<&Label> = Vec::new();
-        for (index, label) in reports {
-            let (a, path) = (&label.anchor, &label.anchor.path);
-            let clash = seen.iter().any(|b| {
-                b.anchor.path == *path
-                    && a.line_start <= b.anchor.line_end
-                    && b.anchor.line_start <= a.line_end
-            });
-            if clash {
-                return Err(format!(
-                    "labels[{index}]: the range overlaps an earlier `report` label in the same file"
-                ));
+    /// Two `report` ranges, or two `withdraw` ranges, in one file must not overlap. Otherwise which
+    /// label a finding hits (or which one a withdrawn concern satisfies) would depend on order, or
+    /// one withdrawal would satisfy several labels. `suppress` ranges may overlap anything: a finding
+    /// goes to a `report` label first, and `withdraw` labels are matched on withdrawn items only.
+    fn check_overlap(&self) -> Result<(), String> {
+        for (kind, name) in [
+            (LabelKind::Report, "report"),
+            (LabelKind::Withdraw, "withdraw"),
+        ] {
+            let mut seen: Vec<&LabelAnchor> = Vec::new();
+            for (index, label) in self.labels.iter().enumerate() {
+                if label.kind != kind {
+                    continue;
+                }
+                let a = &label.anchor;
+                let clash = seen.iter().any(|b| {
+                    b.path == a.path && a.line_start <= b.line_end && b.line_start <= a.line_end
+                });
+                if clash {
+                    return Err(format!(
+                        "labels[{index}]: the range overlaps an earlier `{name}` label in the same file"
+                    ));
+                }
+                seen.push(a);
             }
-            seen.push(label);
         }
         Ok(())
     }
@@ -117,7 +120,7 @@ impl Labels {
             return Err("`case` is not the id in case.json".to_owned());
         }
         for (index, label) in self.labels.iter().enumerate() {
-            for (at, citation) in label.required_citations.iter().enumerate() {
+            for (at, citation) in label.required_citations.iter().flatten().enumerate() {
                 let known = match citation {
                     Citation::Code {
                         rev: Rev::Step(name),
@@ -153,10 +156,13 @@ impl Label {
                 "`anchor` lines start at 1 and `line_end` is not before `line_start`".to_owned(),
             );
         }
-        if !self.required_citations.is_empty() && self.kind != LabelKind::Report {
+        if self.required_citations.is_some() && self.kind != LabelKind::Report {
             return Err("only `report` labels have `required_citations`".to_owned());
         }
-        for (at, citation) in self.required_citations.iter().enumerate() {
+        if self.required_citations.as_ref().is_some_and(Vec::is_empty) {
+            return Err("`required_citations` must not be empty; leave it out instead".to_owned());
+        }
+        for (at, citation) in self.required_citations.iter().flatten().enumerate() {
             citation_shape(citation)
                 .map_err(|reason| format!("required_citations[{at}]: {reason}"))?;
         }
