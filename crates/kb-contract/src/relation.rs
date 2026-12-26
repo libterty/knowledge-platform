@@ -9,6 +9,7 @@ use std::num::NonZeroU32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotKey {
     pub repository: Scope,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
 }
 

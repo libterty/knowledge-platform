@@ -14,6 +14,7 @@ pub struct ModelRestrictions {
 pub struct Policy {
     pub schema: Tag<Policy>,
     pub scope: Scope,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub epoch: u64,
     pub identity: NonEmpty,
     pub purposes: Vec<NonEmpty>,

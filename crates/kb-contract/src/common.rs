@@ -356,6 +356,7 @@ pub struct Generator {
 pub struct Derivation {
     pub basis: Vec<EvidenceId>,
     pub generator: Generator,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
 }
 

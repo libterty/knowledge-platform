@@ -2,7 +2,7 @@
 //!
 //! Every http(s) URL in a JSON file under `contracts/` must point at a host that cannot be real
 //! (`.invalid` or `.example`). The one other host allowed is `github.com`, and only under
-//! `example-org/`. The `$schema` URL of JSON Schema itself is the single fixed exception.
+//! `example-org/` without a `..` segment. The `$schema` URL of JSON Schema itself is the single fixed exception.
 
 // Test code. clippy.toml's allow-*-in-tests covers #[test] functions but not the helper functions
 // of an integration test, so the same lints are relaxed for this file only.
@@ -44,32 +44,73 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `(host, path)` of every `http://` or `https://` URL inside `text`.
+fn is_slash(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+fn is_url_end(c: char) -> bool {
+    c.is_whitespace() || c == '"' || c == '\''
+}
+
+/// `(host, path)` for the text that follows a scheme or a `//`: `rest` starts at the authority.
 ///
-/// The scheme is matched without regard to case. A backslash in the authority makes the URL
-/// ambiguous (browsers read `\` as `/`), so the whole authority is returned as the host and
-/// `allowed` refuses it.
+/// A backslash in the authority makes the URL ambiguous (browsers read `\` as `/`), so the whole
+/// authority is returned as the host and `allowed` refuses it.
+fn split_url(rest: &str) -> (String, String) {
+    let end = rest.find(is_url_end).unwrap_or(rest.len());
+    let url = &rest[..end];
+    let split = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let authority = &url[..split];
+    let host = if authority.contains('\\') {
+        authority
+    } else {
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        host.split(':').next().unwrap_or(host)
+    };
+    (host.to_ascii_lowercase(), url[split..].to_owned())
+}
+
+/// A string that can start a host name: letters, digits, `-`, `.`, and what can wrap it.
+fn looks_like_host(rest: &str) -> bool {
+    let end = rest.find(|c: char| is_url_end(c) || is_slash(c) || c == '?' || c == '#');
+    let name = &rest[..end.unwrap_or(rest.len())];
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'@' | b':'))
+}
+
+/// `(host, path)` of every URL inside `text`: `http:` or `https:` followed by any run of `/` and
+/// `\` (a browser accepts `https:/x`, `https:\\x` and `https:x` too), and a protocol-relative
+/// `//host`.
+///
+/// The scheme is matched without regard to case.
 fn urls(text: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     // ASCII lowercasing keeps every byte offset, so offsets found here index `text` too.
     let lowered = text.to_ascii_lowercase();
-    for scheme in ["https://", "http://"] {
-        for (at, _) in lowered.match_indices(scheme) {
-            // "https://" does not contain "http://", so each URL is counted once.
-            let rest = &text[at + scheme.len()..];
-            let end = rest
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .unwrap_or(rest.len());
-            let url = &rest[..end];
-            let split = url.find(['/', '?', '#']).unwrap_or(url.len());
-            let authority = &url[..split];
-            let host = if authority.contains('\\') {
-                authority
-            } else {
-                let host = authority.rsplit('@').next().unwrap_or(authority);
-                host.split(':').next().unwrap_or(host)
-            };
-            found.push((host.to_ascii_lowercase(), url[split..].to_owned()));
+    for (at, _) in lowered.match_indices("http") {
+        let after = &text[at + 4..];
+        let after = after.strip_prefix(['s', 'S']).unwrap_or(after);
+        let Some(after) = after.strip_prefix(':') else {
+            continue;
+        };
+        let rest = after.trim_start_matches(is_slash);
+        // "https:" at the end of a sentence names no host.
+        if rest.is_empty() || rest.starts_with(is_url_end) {
+            continue;
+        }
+        found.push(split_url(rest));
+    }
+    for (at, _) in text.match_indices("//") {
+        let before = text[..at].chars().next_back();
+        // `https://` is the case above, `a//b` and `///` are paths, not a new authority.
+        if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, ':' | '/' | '\\' | '.')) {
+            continue;
+        }
+        let rest = &text[at + 2..];
+        if looks_like_host(rest) {
+            found.push(split_url(rest));
         }
     }
     found
@@ -77,16 +118,16 @@ fn urls(text: &str) -> Vec<(String, String)> {
 
 /// A value in a field that names a host without a scheme, such as `provider_instance`.
 ///
-/// Every host in the examples ends in `.invalid`. The rule also allows `.example` and a bare name
-/// without a dot (`git-a`), which cannot resolve to a public host. Only letters, digits, `-` and
-/// `.` are allowed, so a path, port or credentials cannot hide a real name.
+/// It must end in `.invalid` or `.example`, which cannot resolve to a public host. A bare name
+/// such as `acme-prod` could be a customer's internal host. Only letters, digits, `-` and `.` are
+/// allowed, so a path, port or credentials cannot hide a real name.
 fn synthetic_hostname(value: &str) -> bool {
     let name = value.to_ascii_lowercase();
     let plain = !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
-    plain && (name.ends_with(".invalid") || name.ends_with(".example") || !name.contains('.'))
+    plain && (name.ends_with(".invalid") || name.ends_with(".example"))
 }
 
 /// Fields whose value is a host name with no scheme, so the URL scan never sees it.
@@ -110,19 +151,28 @@ fn hostname_values(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// A host is allowed when it cannot be real. A path that climbs out of its directory (`..`, also
-/// percent-encoded) could land anywhere, so it is refused whatever the host is.
+/// Whether `path` has a dot segment: a whole segment that is `..`, written with or without
+/// percent-encoding (`%2e%2e`, `.%2e`, `%2e.`, in any case). A backslash counts as `/`, as it does
+/// in a browser. Query and fragment are not part of the path.
+fn climbs_out(path: &str) -> bool {
+    let path = path.to_ascii_lowercase().replace('\\', "/");
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.split('/')
+        .any(|segment| matches!(segment, ".." | "%2e%2e" | ".%2e" | "%2e."))
+}
+
+/// A host is allowed when it cannot be real. Dot segments only change the path (RFC 3986 section
+/// 5.2.4), never the host, so they matter only where the path is what is checked: on `github.com`,
+/// whose `/example-org/` prefix a `..` segment would climb out of.
 fn allowed(host: &str, path: &str) -> bool {
     if host.contains('\\') {
         return false;
     }
-    let path = path.to_ascii_lowercase();
-    if path.contains("..") || path.contains("%2e") {
-        return false;
-    }
     host.ends_with(".invalid")
         || host.ends_with(".example")
-        || (host == "github.com" && path.starts_with("/example-org/"))
+        || (host == "github.com"
+            && path.to_ascii_lowercase().starts_with("/example-org/")
+            && !climbs_out(path))
 }
 
 #[test]
@@ -148,15 +198,41 @@ fn the_scanner_flags_what_it_should() {
         "https://github.com/example-org/../acme",
         "https://github.com/example-org/%2e%2e/acme",
         "https://github.com/example-org/%2E./acme",
-        "https://tracker.example.invalid/../../real",
+        // Backslashes and a single slash: a browser reads all of these as `https://host/`.
+        r"https:\\real-customer.com\x",
+        "https:/real-customer.com/x",
+        "https:///real-customer.com/x",
+        r"https:/\real-customer.com/x",
+        "https:real-customer.com/x",
+        // Protocol-relative: the page's scheme is used, the host is still the customer's.
+        "//real-customer.com/x",
+        "see //real-customer.com/x for details",
+        r#"{"url": "//real-customer.com/x"}"#,
+        "https://github.com/example-org/a\\..\\acme",
+        "https://github.com/example-org/demo/..",
+        "https://github.com/example-org/demo/%2E%2e",
+        "https://github.com/example-org/.%2E/acme",
+        "https://github.com/example-org/%2e./acme",
     ] {
         assert!(urls(bad).iter().any(|(h, p)| !allowed(h, p)), "{bad}");
     }
-    assert!(
-        urls("https://github.com/example-org/demo/pull/1")
-            .iter()
-            .all(|(h, p)| allowed(h, p))
-    );
+    for ok in [
+        "https://github.com/example-org/demo/pull/1",
+        // Dot segments only change the path, never the host (RFC 3986 section 5.2.4), so on a host
+        // that cannot be real they cannot reach a real one. Three dots, `%2E` in a file name and a
+        // `..` inside a longer segment are not dot segments at all.
+        "https://github.com/example-org/repo/compare/aaa...bbb",
+        "https://scm.example.invalid/o/r/compare/a...b",
+        "https://tracker.example.invalid/files/report%2Epdf",
+        "https://tracker.example.invalid/../../real",
+        "https://github.com/example-org/demo/blob/main/a..b.txt",
+        "https://github.com/example-org/demo?next=..",
+        // `//` inside a path or after a scheme is not a protocol-relative URL.
+        "https://tracker.example.invalid/a//b.example.invalid",
+        "src//main.rs and a//b",
+    ] {
+        assert!(urls(ok).iter().all(|(h, p)| allowed(h, p)), "{ok}");
+    }
 }
 
 #[test]
@@ -166,13 +242,15 @@ fn the_hostname_rule_flags_what_it_should() {
         "tracker-east.example.invalid",
         "SCM.EXAMPLE.INVALID",
         "git.corp.example",
-        "git-a",
-        "git",
     ] {
         assert!(synthetic_hostname(ok), "{ok}");
     }
     for bad in [
         "",
+        // A name without a dot can be a customer's internal host.
+        "acme-prod",
+        "git-a",
+        "git",
         "github.com",
         "real-customer.com",
         "scm.example.invalid.attacker.net",

@@ -14,6 +14,7 @@ pub mod evidence;
 pub mod policy;
 pub mod relation;
 pub mod repository;
+pub mod safe_int;
 pub mod schema_tag;
 pub mod snapshot;
 pub mod source_binding;

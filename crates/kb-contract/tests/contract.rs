@@ -421,6 +421,122 @@ fn the_examples_carry_the_ids_and_preimages_the_vectors_give_for_their_inputs() 
     assert_eq!(example("claim.json")["supporting_evidence"][0], east);
 }
 
+/// Every `ev-` ID written anywhere in `value`, with where it was found.
+fn evidence_ids_in(value: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    match value {
+        Value::String(s) if EvidenceId::parse(s).is_ok() => out.push((at.to_owned(), s.clone())),
+        Value::Array(items) => {
+            for (i, v) in items.iter().enumerate() {
+                evidence_ids_in(v, &format!("{at}/{i}"), out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                evidence_ids_in(v, &format!("{at}/{k}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every object in `value` that is a whole `evidence/v1` record. A v2 record has a different shape,
+/// so its ID is only looked up, not rebuilt.
+fn evidence_records_in<'a>(value: &'a Value, out: &mut Vec<&'a Value>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| evidence_records_in(v, out)),
+        Value::Object(map) => {
+            let is_evidence = map
+                .get("schema")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t == "evidence/v1");
+            if is_evidence {
+                out.push(value);
+            }
+            map.values().for_each(|v| evidence_records_in(v, out));
+        }
+        _ => {}
+    }
+}
+
+fn preimage_hex(record: &Value) -> String {
+    let scope: Scope = serde_json::from_value(record["scope"].clone()).unwrap();
+    let source: Source = serde_json::from_value(record["source"].clone()).unwrap();
+    let object: Object = serde_json::from_value(record["object"].clone()).unwrap();
+    let bytes = evidence_id_preimage(
+        &scope,
+        &source,
+        record["binding"].as_str().unwrap(),
+        &object,
+    );
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The preimage (hex) the vectors list for each evidence ID.
+fn vector_preimages() -> std::collections::HashMap<String, String> {
+    let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
+    let text = |c: &Value, key: &str| c[key].as_str().unwrap().to_owned();
+    vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (text(c, "evidence_id"), text(c, "preimage_hex")))
+        .collect()
+}
+
+/// The places that name evidence: the records, the two query responses, and the documents that
+/// point at one.
+const FILES_NAMING_EVIDENCE: [&str; 8] = [
+    "evidence.code.json",
+    "evidence.future-field.json",
+    "evidence.v2.json",
+    "query-response.onboarding.json",
+    "query-response.review.json",
+    "ingest-response.json",
+    "claim.json",
+    "relation.json",
+];
+
+/// `kb-contract` has no hash function, so an ID is checked by lookup: the vector file pairs each
+/// ID with its preimage, and the preimage is rebuilt here from the record's own fields.
+#[test]
+fn every_evidence_id_in_every_example_is_one_the_vectors_account_for() {
+    let preimages = vector_preimages();
+    let (mut references, mut records) = (0, 0);
+    let mut files_with_ids = std::collections::BTreeSet::new();
+    for path in files_in(&contracts_dir().join("examples"), ".json") {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let doc = read_json(&path);
+
+        let mut ids = Vec::new();
+        evidence_ids_in(&doc, "", &mut ids);
+        for (at, id) in &ids {
+            references += 1;
+            files_with_ids.insert(name.clone());
+            assert!(
+                preimages.contains_key(id.as_str()),
+                "{name} {at}: {id} is not in the vectors"
+            );
+        }
+
+        let mut found = Vec::new();
+        evidence_records_in(&doc, &mut found);
+        for record in found {
+            records += 1;
+            let id = record["evidence_id"].as_str().unwrap();
+            assert_eq!(
+                preimages.get(id),
+                Some(&preimage_hex(record)),
+                "{name}: the fields of {id} do not give the preimage the vectors list"
+            );
+        }
+    }
+    for file in FILES_NAMING_EVIDENCE {
+        assert!(files_with_ids.contains(file), "{file} names no evidence ID");
+    }
+    assert!(references >= 10, "only {references} IDs found");
+    assert!(records >= 6, "only {records} evidence records found");
+}
+
 #[test]
 fn the_same_binding_and_object_on_two_source_instances_are_two_ids() {
     let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
@@ -697,9 +813,56 @@ fn leaf_pointers(value: &Value, at: &str, out: &mut Vec<String>) {
 }
 
 /// Every `(example, pointer)` whose leaf passes `keep`, with the document and the leaf.
+/// Documents built from an example plus a vector, for what no example file carries.
+fn variants() -> Vec<(String, Value)> {
+    vec![(
+        "evidence with an object fragment".to_owned(),
+        fragment_variant(),
+    )]
+}
+
+/// The east evidence record, rewritten to the published "with fragment" vector (which gives the
+/// ID too), so a present `object.fragment` is reached by the walks that mutate every leaf.
+fn fragment_variant() -> Value {
+    let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "with fragment")
+        .unwrap();
+    let mut doc = example("evidence.tracker-east.json");
+    for key in ["evidence_id", "scope", "source", "binding", "object"] {
+        doc[key] = case[key].clone();
+    }
+    doc
+}
+
+#[test]
+fn the_fragment_variant_is_valid_on_both_sides() {
+    let doc = fragment_variant();
+    assert!(
+        doc.pointer("/object/fragment")
+            .is_some_and(Value::is_string)
+    );
+    assert!(validator("evidence", &registry()).is_valid(&doc));
+    read_as_its_type(&doc).unwrap();
+}
+
+#[test]
+fn the_empty_string_walk_reaches_the_object_fragment() {
+    let leaves = leaves_where(Value::is_string);
+    assert!(
+        leaves
+            .iter()
+            .any(|(_, pointer, _)| pointer == "/object/fragment"),
+        "no example or variant carries object.fragment"
+    );
+}
+
 fn leaves_where(keep: fn(&Value) -> bool) -> Vec<(String, String, Value)> {
     let mut found = Vec::new();
-    for (name, doc) in valid_examples() {
+    for (name, doc) in valid_examples().into_iter().chain(variants()) {
         let mut pointers = Vec::new();
         leaf_pointers(&doc, "", &mut pointers);
         for pointer in pointers {
@@ -764,6 +927,96 @@ fn an_integer_written_with_a_fraction_is_the_one_known_difference() {
             "Rust accepted {name} {pointer} = {n}.0"
         );
     }
+}
+
+/// Largest integer a JSON validator that reads numbers as doubles still holds exactly (2^53 - 1).
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const MAX_U32: u64 = 4_294_967_295;
+
+/// The largest value each integer field accepts. Written out here, not read from the schemas, so
+/// a schema that loses its `maximum` fails instead of agreeing with itself.
+fn integer_limit(field: &str) -> u64 {
+    match field {
+        "version" | "config_version" | "line_start" | "line_end" | "max_excerpt_chars"
+        | "limit" | "deadline_ms" => MAX_U32,
+        "generation" | "policy_epoch" | "epoch" | "max_permission_age_seconds" => MAX_SAFE_INTEGER,
+        other => panic!("integer field {other} has no limit in integer_limit"),
+    }
+}
+
+fn with_integer(doc: &Value, pointer: &str, n: u64) -> Value {
+    let (parent, field) = pointer.rsplit_once('/').unwrap();
+    let mut changed = with_leaf(doc, pointer, json!(n));
+    // `line_end` may not precede `line_start`, so a line number moves as a pair.
+    if field.starts_with("line_") {
+        for sibling in ["line_start", "line_end"] {
+            *changed.pointer_mut(&format!("{parent}/{sibling}")).unwrap() = json!(n);
+        }
+    }
+    changed
+}
+
+#[test]
+fn every_integer_field_stops_at_the_same_limit_in_the_schema_and_in_rust() {
+    let registry = registry();
+    let leaves = leaves_where(Value::is_u64);
+    assert!(leaves.len() >= 20, "only {} integer leaves", leaves.len());
+    let mut problems = Vec::new();
+    for (name, pointer, doc) in &leaves {
+        let field = pointer.rsplit('/').next().unwrap();
+        let limit = integer_limit(field);
+        let kind = kind_of(doc);
+        let schema = validator(&kind, &registry);
+        for (n, ok) in [(limit, true), (limit + 1, false)] {
+            let changed = with_integer(doc, pointer, n);
+            let (schema_says, rust_says) =
+                (schema.is_valid(&changed), rust_accepts(&kind, &changed));
+            if schema_says != ok || rust_says != ok {
+                problems.push(format!(
+                    "{name} {pointer} = {n}: want {ok}, schema={schema_says}, rust={rust_says}"
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Integer fields the examples do not carry are still bounded: every `integer` in every schema
+/// names a `maximum`, so a new field cannot slip in without one.
+#[test]
+fn every_integer_in_every_schema_has_a_maximum() {
+    fn walk(value: &Value, at: &str, missing: &mut Vec<String>, seen: &mut usize) {
+        match value {
+            Value::Object(map) => {
+                if map.get("type") == Some(&json!("integer")) {
+                    *seen += 1;
+                    if !map.contains_key("maximum") {
+                        missing.push(at.to_owned());
+                    }
+                }
+                for (k, v) in map {
+                    walk(v, &format!("{at}/{k}"), missing, seen);
+                }
+            }
+            Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    walk(v, &format!("{at}/{i}"), missing, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut missing, mut seen) = (Vec::new(), 0);
+    for path in files_in(&contracts_dir(), ".schema.json") {
+        walk(
+            &read_json(&path),
+            &path.display().to_string(),
+            &mut missing,
+            &mut seen,
+        );
+    }
+    assert!(seen >= 15, "only {seen} integer schemas found");
+    assert!(missing.is_empty(), "no maximum: {missing:?}");
 }
 
 /// `(name, text, accepted)` for `retrieved_at`: edges where the schema pattern, its `date-time`

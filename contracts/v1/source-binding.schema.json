@@ -17,7 +17,8 @@
     },
     "config_version": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 4294967295
     },
     "source": {
       "$ref": "common.schema.json#/$defs/source"
@@ -43,7 +44,8 @@
     },
     "max_permission_age_seconds": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9007199254740991
     }
   },
   "required": [

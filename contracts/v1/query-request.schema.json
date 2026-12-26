@@ -63,16 +63,19 @@
     },
     "max_excerpt_chars": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 4294967295
     },
     "limit": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 4294967295
     },
     "deadline_ms": {
       "description": "How long the caller will wait, in milliseconds.",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 4294967295
     }
   },
   "required": [

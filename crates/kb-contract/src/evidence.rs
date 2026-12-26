@@ -93,6 +93,7 @@ pub struct Evidence {
     pub sensitivity: Sensitivity,
     pub acl_version: NonEmpty,
     pub acl_checked_at: Timestamp,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub policy_epoch: u64,
     pub retention: Retention,
     #[serde(default, skip_serializing_if = "Option::is_none")]

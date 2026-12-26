@@ -150,6 +150,7 @@ impl Record for QueryRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRef {
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
 }
 
@@ -226,6 +227,7 @@ impl Record for RevokeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokeResponse {
     pub schema: Tag<RevokeResponse>,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub policy_epoch: u64,
 }
 
@@ -251,6 +253,7 @@ impl Record for RebuildRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebuildResponse {
     pub schema: Tag<RebuildResponse>,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
     pub state: SnapshotState,
 }

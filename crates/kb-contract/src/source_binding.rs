@@ -19,6 +19,7 @@ pub struct SourceBinding {
     pub region: NonEmpty,
     pub retention: Retention,
     /// Required and non-zero: a binding without a limit would let old permission checks live forever.
+    #[serde(deserialize_with = "crate::safe_int::safe_nonzero_u64")]
     pub max_permission_age_seconds: NonZeroU64,
 }
 

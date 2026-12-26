@@ -2,7 +2,7 @@
 
 The wire format between the knowledge platform service and its clients. The JSON Schemas in `v1/` are the source of truth. The Rust types in `crates/kb-contract` mirror them, and tests check that the examples and the main rules agree between the two.
 
-All data in this directory is synthetic. Hosts end in `.invalid` or `.example`, and `tests/synthetic_only.rs` checks that.
+All data in this directory is synthetic. Hosts end in `.invalid` or `.example` (a name without a dot, such as `acme-prod`, is not allowed either), and `tests/synthetic_only.rs` checks that. The one other host is `github.com`, only under `/example-org/` and without a `..` path segment.
 
 ## Layout
 
@@ -42,7 +42,7 @@ Both fields are open strings with `minLength: 1`. An empty string is not a value
 - **Scope** is `{tenant, org, provider_instance, repository}`. It is how records are isolated. Records of different scopes never mix.
 - **Object** is `{type, native_id, revision, fragment?}`. For `commit`, `file` and `symbol` the revision is 40 or 64 lowercase hex characters. Other objects keep the provider's own revision. A fragment, when present, is not empty.
 - **Strings** are at least one character (`minLength: 1`), except ingest `content` and query `excerpt`, which may be empty. In Rust, every such field is a `NonEmpty` or a type built on it.
-- **Integers** are written without a fraction or exponent: `5`, never `5.0`. See [Known differences](#known-differences-between-the-schemas-and-the-rust-types).
+- **Integers** are written without a fraction or exponent: `5`, never `5.0`, and stay within the range below. See [Known differences](#known-differences-between-the-schemas-and-the-rust-types).
 - **Timestamps** are UTC to the second: `YYYY-MM-DDTHH:MM:SSZ`. Offsets, fractions and leap seconds (`:60`) are not accepted.
 - **Locator** is an `http` or `https` URL of at most 2048 characters, with no credentials, whitespace or control characters. U+FEFF counts as whitespace. The scheme is lowercase.
 - **`content_digest`** is `sha256:` and 64 lowercase hex characters.
@@ -61,13 +61,17 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 
 ### Known differences between the schemas and the Rust types
 
-`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. One difference is kept on purpose:
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. One difference is kept on purpose, and it is the only one:
 
 | Input | Schema | Rust | Why it stays |
 |---|---|---|---|
 | An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
 
 `an_integer_written_with_a_fraction_is_the_one_known_difference` runs that check on every integer in the examples, so a change on either side shows up.
+
+### Integer ranges
+
+Every integer in a schema has a `maximum`, and Rust refuses the same value. Counts and sizes that Rust reads as `u32` (`version`, `config_version`, `line_start`, `line_end`, `limit`, `max_excerpt_chars`, `deadline_ms`) stop at 4294967295. Fields that Rust reads as `u64` (`generation`, `epoch`, `policy_epoch`, `max_permission_age_seconds`) stop at 9007199254740991 (2^53 - 1), not at 2^64 - 1: many JSON validators and parsers read numbers as doubles, which cannot hold a larger integer exactly, so the same document could pass in one and fail in another. `kb_contract::safe_int` makes Rust refuse what the schemas refuse. `every_integer_field_stops_at_the_same_limit_in_the_schema_and_in_rust` checks the limit and the limit plus one on every integer in the examples, and `every_integer_in_every_schema_has_a_maximum` catches a field the examples do not carry.
 
 ## Evidence ID
 

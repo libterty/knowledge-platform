@@ -14,7 +14,8 @@
     },
     "version": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 4294967295
     },
     "scope": {
       "$ref": "common.schema.json#/$defs/scope"

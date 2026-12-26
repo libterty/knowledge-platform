@@ -24,6 +24,7 @@ pub struct SourceCheckpoint {
 pub struct Snapshot {
     pub schema: Tag<Snapshot>,
     pub repository: Scope,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
     pub git_sha: CodeRevision,
     pub state: SnapshotState,
