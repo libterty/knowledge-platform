@@ -12,7 +12,9 @@ mod common;
 use common::TestDb;
 use kb_contract::{NonEmpty, Object, RepoRef, Timestamp};
 use kb_service::TenantScope;
-use kb_service::db::query::{Filter, GAP_PERMISSION_UNVERIFIED, Window, find, recheck};
+use kb_service::db::query::{
+    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, find, recheck,
+};
 use kb_service::db::search::index_evidence;
 
 const NOW: &str = "2026-01-10T00:00:00Z";
@@ -1028,4 +1030,72 @@ async fn ids_of(w: &World) -> String {
         .fetch_one(&w.db.owner)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn recipient_settings_tightened_after_the_first_read_apply_at_sharing() {
+    use kb_contract::Recipient;
+    use kb_service::share::{ShareContext, share};
+    let w = world().await;
+    sqlx::query("UPDATE source_bindings SET external_model = true, model_regions = '{region-a}'")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "secret text",
+            ..ev("a-1")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert!(found.items.first().unwrap().external_model);
+    // The owner closes the binding to external models between the two reads.
+    sqlx::query("UPDATE source_bindings SET external_model = false")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let ids: Vec<String> = found
+        .items
+        .iter()
+        .map(|row| row.evidence_id.clone())
+        .collect();
+    let checked = recheck(&scope, &mut conn, &r, &window, "review", &ids)
+        .await
+        .unwrap();
+    drop(conn);
+    let rows = apply_recheck(found.items, checked);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows.first().unwrap().external_model);
+    let model = Recipient {
+        recipient_type: ne("model"),
+        provider: None,
+        region: Some(ne("region-a")),
+    };
+    let shared = share(
+        rows,
+        &ShareContext {
+            tenant: "tenant-a",
+            repo: &r,
+            recipients: &[model],
+            max_excerpt_chars: None,
+            reason: "recent",
+        },
+    );
+    let item = shared.items.first().unwrap();
+    assert_eq!(item.excerpt, None);
+    assert_eq!(
+        item.excerpt_withheld.as_ref().map(|w| w.as_str()),
+        Some("recipient")
+    );
+    w.db.finish().await;
 }

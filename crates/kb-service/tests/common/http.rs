@@ -19,6 +19,10 @@ pub fn app(db: &TestDb, query_max_ms: u64) -> Router {
     })
 }
 
+pub fn app_with_pool(pool: sqlx::PgPool, query_max_ms: u64) -> Router {
+    router(AppState { pool, query_max_ms })
+}
+
 /// POSTs `body` to `path`, with a bearer token when there is one. Returns the status and the raw body.
 pub async fn post(
     app: &Router,

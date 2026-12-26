@@ -161,6 +161,16 @@ pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
 }
 
 impl TestDb {
+    /// A second `kb_api` pool on this schema with at most `max` connections.
+    pub fn api_pool(&self, max: u32) -> PgPool {
+        let options = PgConnectOptions::from_str(&url("KB_API_DATABASE_URL"))
+            .unwrap()
+            .options([("search_path", self.schema.as_str())]);
+        PgPoolOptions::new()
+            .max_connections(max)
+            .connect_lazy_with(options)
+    }
+
     /// A reader client of `repository`. Returns its token.
     pub async fn reader(
         &self,

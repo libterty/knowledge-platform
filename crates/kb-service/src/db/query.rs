@@ -268,7 +268,7 @@ pub async fn find(
 }
 
 const RECHECK_SQL: &str = concat!(
-    "SELECT e.evidence_id FROM evidence e \
+    "SELECT e.evidence_id, b.external_model, b.model_regions FROM evidence e \
      JOIN repositories r ON r.repository_id = e.repository_id \
      JOIN source_bindings b ON b.binding_id = e.binding_id ",
     acl_join!(),
@@ -281,8 +281,36 @@ const RECHECK_SQL: &str = concat!(
     " AND $7 = ANY(b.purposes) AND e.evidence_id = ANY($8::text[])"
 );
 
+/// What the second check read for a piece of evidence that is still allowed: the binding's
+/// recipient settings as they are now, not as the first read saw them.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Rechecked {
+    pub evidence_id: String,
+    pub external_model: bool,
+    pub model_regions: Vec<String>,
+}
+
+/// Keeps the rows that passed [`recheck`], in their order, and gives each the recipient settings the
+/// recheck read. A share must decide with these, so a binding closed to models since the first
+/// read is honoured.
+#[must_use]
+pub fn apply_recheck(rows: Vec<EvidenceRow>, checked: Vec<Rechecked>) -> Vec<EvidenceRow> {
+    let by_id: std::collections::HashMap<String, Rechecked> = checked
+        .into_iter()
+        .map(|c| (c.evidence_id.clone(), c))
+        .collect();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            let current = by_id.get(&row.evidence_id)?;
+            row.external_model = current.external_model;
+            row.model_regions.clone_from(&current.model_regions);
+            Some(row)
+        })
+        .collect()
+}
+
 /// The second permission check, run just before a result is shared: which of `evidence_ids` the
-/// caller may still see at `window.now`. It reads the permission state again, so a check that
+/// caller may still see at `window.now`, with the binding's current recipient settings. It reads the permission state again, so a check that
 /// aged out, a retention that ended or a validity that closed since [`find`] returns false here.
 /// The rules and the tenant, repository and purpose conditions are those of [`find`]; a row it
 /// does not return must not be shared.
@@ -296,9 +324,9 @@ pub async fn recheck(
     window: &Window,
     purpose: &str,
     evidence_ids: &[String],
-) -> Result<Vec<String>, sqlx::Error> {
+) -> Result<Vec<Rechecked>, sqlx::Error> {
     let params = ScopeParams::new(scope, repo, window)?;
-    bind_scope!(sqlx::query_scalar(RECHECK_SQL), params)
+    bind_scope!(sqlx::query_as(RECHECK_SQL), params)
         .bind(purpose)
         .bind(evidence_ids)
         .fetch_all(conn)

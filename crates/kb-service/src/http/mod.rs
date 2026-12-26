@@ -31,7 +31,8 @@ const INGEST_BODY_LIMIT: usize = 8 * 1024 * 1024;
 pub struct AppState {
     /// A pool connected as `kb_api`.
     pub pool: PgPool,
-    /// The longest a query may run, in milliseconds, whatever `deadline_ms` asks for.
+    /// The longest a query may run, in milliseconds: the cap on `deadline_ms` and the deadline of a
+    /// query that names none.
     pub query_max_ms: u64,
 }
 

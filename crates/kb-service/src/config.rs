@@ -137,7 +137,8 @@ const DEFAULT_QUERY_MAX_MS: u64 = 5000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiSettings {
     pub listen: SocketAddr,
-    /// The longest a query may run, whatever `deadline_ms` asks for.
+    /// The longest a query may run, in milliseconds: the cap on `deadline_ms` and the deadline of a
+    /// query that names none. Enforced by the database as `statement_timeout`.
     pub query_max_ms: u64,
 }
 

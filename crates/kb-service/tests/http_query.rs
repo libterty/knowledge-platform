@@ -459,3 +459,48 @@ async fn text_that_looks_like_an_instruction_changes_no_decision() {
     assert_eq!(response.items.first().unwrap().excerpt, None);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_timed_out_query_is_stopped_in_the_database_and_frees_its_connection() {
+    let w = world().await;
+    ingest(&w, "42", "text").await;
+    // One connection only: if a timed-out query kept its connection, the next request would wait for it.
+    let pool = w.db.api_pool(1);
+    let router = common::http::app_with_pool(pool.clone(), 5000);
+    let mut lock = w.db.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE evidence IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let request = query_request("repo-17", &json!({"deadline_ms": 200}));
+    for round in 1..=3 {
+        // The lock is never released between the rounds.
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            post_json(&router, "/v1/query", Some(&w.token), &request),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("round {round} waited for a connection that was never freed"));
+        assert_eq!(answered.0, StatusCode::OK, "round {round}: {}", answered.1);
+        let response: QueryResponse = decode(&answered.1).unwrap();
+        assert!(response.items.is_empty());
+        assert_eq!(
+            response.gaps.iter().map(|g| g.as_str()).collect::<Vec<_>>(),
+            ["deadline_exceeded"],
+            "round {round}"
+        );
+    }
+    // The database is not still running them, although the lock is still held.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity WHERE usename = 'kb_api' AND state = 'active' \
+         AND pid <> pg_backend_pid()",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(running, 0);
+    lock.rollback().await.unwrap();
+    pool.close().await;
+    w.db.finish().await;
+}
