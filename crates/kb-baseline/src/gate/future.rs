@@ -7,6 +7,9 @@
 //! share a locator), so a future record cannot hide behind the id or the locator of an older one. A reference that cannot be resolved does not
 //! fail the gate; it is listed in `unresolved` so scoring can count it as a citation that does not
 //! hold.
+//!
+//! A code citation that names an allowed commit must also name a regular file that exists at that
+//! commit and a line within it; otherwise it is unresolved too.
 
 use std::fmt;
 
@@ -108,7 +111,7 @@ impl Checker<'_> {
         record(report, verdict, position(place, None));
         for (at, citation) in citations.iter().enumerate() {
             let verdict = match citation {
-                Citation::Code { rev, .. } => self.rev(rev)?,
+                Citation::Code { rev, path, line } => self.code(rev, path.as_str(), *line)?,
                 Citation::Evidence {
                     evidence_id,
                     locator,
@@ -117,6 +120,51 @@ impl Checker<'_> {
             record(report, verdict, position(place, Some(at)));
         }
         Ok(())
+    }
+
+    /// A code citation holds only when its commit is allowed and the file and the line exist there.
+    fn code(&self, rev: &Rev, path: &str, line: u32) -> Result<Verdict, Error> {
+        let verdict = self.rev(rev)?;
+        if !matches!(verdict, Verdict::Allowed) {
+            return Ok(verdict);
+        }
+        let Some(sha) = self.sha_of(rev) else {
+            return Ok(Verdict::Unresolved);
+        };
+        Ok(if self.line_exists(&sha, path, line)? {
+            Verdict::Allowed
+        } else {
+            Verdict::Unresolved
+        })
+    }
+
+    fn sha_of(&self, rev: &Rev) -> Option<String> {
+        match rev {
+            Rev::Step(name) => self.built.sha(name).map(str::to_owned),
+            Rev::Sha(sha) => match self
+                .case
+                .history
+                .steps
+                .iter()
+                .find(|s| s.expected_sha == *sha)
+            {
+                Some(step) => self.built.sha(&step.name).map(str::to_owned),
+                None => Some(sha.clone()),
+            },
+        }
+    }
+
+    /// Whether `path` is a regular file at `sha` and has at least `line` lines. Argv only, no shell.
+    fn line_exists(&self, sha: &str, path: &str, line: u32) -> Result<bool, Error> {
+        let listing = self.git.run(&["ls-tree", sha, "--", path], &[])?;
+        if !(listing.starts_with("100644 blob ") || listing.starts_with("100755 blob ")) {
+            return Ok(false);
+        }
+        let content = self
+            .git
+            .run(&["cat-file", "blob", &format!("{sha}:{path}")], &[])?;
+        let lines = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
+        Ok(line >= 1 && line <= lines)
     }
 
     fn evidence(&self, id: &str, locator: Option<&str>) -> Verdict {

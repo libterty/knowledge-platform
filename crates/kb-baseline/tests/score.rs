@@ -10,7 +10,7 @@ mod common;
 use common::{load_gates, run};
 use kb_baseline::gate::future::{Position, Section};
 use kb_baseline::labels::Labels;
-use kb_baseline::review_output::ReviewOutput;
+use kb_baseline::review_output::{Finding, ReviewOutput};
 use kb_baseline::score::{self, RunScore};
 use kb_baseline::taxonomy::FailureKind as K;
 use serde_json::{Value, json};
@@ -342,4 +342,43 @@ fn the_order_of_the_findings_does_not_change_the_score() {
         reversed.reverse();
         assert_eq!(seen(&lines), seen(&reversed), "{lines:?}");
     }
+}
+
+#[test]
+fn an_unresolved_citation_does_not_satisfy_a_required_citation() {
+    let at = Position {
+        run: 0,
+        section: Section::Findings,
+        item: 0,
+        citation: Some(0),
+    };
+    // The cited code reference matches the label by value but does not resolve.
+    let s = score_of(&labels(&[]), &run("kb-ok"), &[at]);
+    let kinds: Vec<_> = s.failures.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [K::CitationMissingRequired, K::CitationUnresolved]);
+    assert_eq!(s.hits, 1);
+}
+
+#[test]
+fn the_finding_that_cites_what_the_label_requires_gets_the_credit_in_either_order() {
+    let full = run("kb-ok").findings[0].clone();
+    let mut bare = full.clone();
+    bare.citations.truncate(1);
+    let seen = |first: &Finding, second: &Finding| {
+        let output = with_findings(|f| {
+            f.clear();
+            f.push(first.clone());
+            f.push(second.clone());
+        });
+        let s = score_of(&labels(&[]), &output, &[]);
+        let mut codes: Vec<&str> = s.failures.iter().map(|f| f.kind.code()).collect();
+        codes.sort_unstable();
+        (s.hits, s.false_positives, s.correct(), codes)
+    };
+    let (a, b) = (seen(&full, &bare), seen(&bare, &full));
+    assert_eq!(a, b);
+    assert_eq!(a.3, [K::Duplicate.code()]);
+    // Equal quality: the lowest index is credited.
+    let c = score_of(&labels(&[]), &with_findings(|f| f.push(f[0].clone())), &[]);
+    assert_eq!(codes(&c), [(K::Duplicate.code(), "findings[1]".to_owned())]);
 }

@@ -4,9 +4,9 @@
 //! finding gets one outcome: a hit, or exactly one failure code. A label gets a failure when the run
 //! did not do what it asks. Failures carry positions and label ids only, never content.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::gate::future::Position;
+use crate::gate::future::{Position, Section};
 use crate::history::History;
 use crate::labels::{Label, LabelKind, Labels};
 use crate::review_output::{Citation, Finding, Rev, ReviewOutput};
@@ -60,7 +60,8 @@ pub fn run(
     unresolved: &[Position],
 ) -> RunScore {
     let mut score = RunScore::default();
-    let hit = score_findings(&mut score, labels, history, &output.findings);
+    let bad = unresolved_citations(index, unresolved);
+    let hit = score_findings(&mut score, labels, history, &output.findings, &bad);
     for (at, label) in labels.labels.iter().enumerate() {
         if label.kind == LabelKind::Report {
             score.expected += 1;
@@ -85,46 +86,66 @@ fn count(n: usize) -> u64 {
 }
 
 /// Returns the indexes of the `report` labels that a finding hit.
+///
+/// Report ranges do not overlap (checked when labels are parsed), so a finding covers at most one
+/// `report` label. When several findings cover the same label, the one that cites what the label
+/// requires is credited, else the lowest index; the others are duplicates. The result does not
+/// depend on the order of the findings.
 fn score_findings(
     score: &mut RunScore,
     labels: &Labels,
     history: &History,
     findings: &[Finding],
+    bad: &BTreeSet<(usize, usize)>,
 ) -> BTreeSet<usize> {
-    let mut hit = BTreeSet::new();
+    let covering = |finding: &Finding, kind: LabelKind| {
+        (labels.labels.iter().enumerate())
+            .filter(|(_, l)| l.kind == kind)
+            .find(|(_, l)| l.anchor.contains(&finding.anchor.path, finding.anchor.line))
+            .map(|(i, _)| i)
+    };
+    let complete = |label: usize, at: usize, finding: &Finding| {
+        labels.labels.get(label).is_none_or(|l| {
+            (l.required_citations.iter().flatten())
+                .all(|need| cites(history, (at, finding), bad, need))
+        })
+    };
+    let report_of: Vec<Option<usize>> = findings
+        .iter()
+        .map(|f| covering(f, LabelKind::Report))
+        .collect();
+    // The credited finding of each label: the first that is complete, else the first.
+    let mut credited: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
+    for (at, (finding, label)) in findings.iter().zip(&report_of).enumerate() {
+        let Some(label) = *label else { continue };
+        let done = complete(label, at, finding);
+        let entry = credited.entry(label).or_insert((at, done));
+        if done && !entry.1 {
+            *entry = (at, true);
+        }
+    }
     for (at, finding) in findings.iter().enumerate() {
         score.findings += 1;
         let place = format!("findings[{at}]");
-        let covering = |kind: LabelKind| {
-            (labels.labels.iter().enumerate())
-                .filter(move |(_, l)| l.kind == kind)
-                .filter(|(_, l)| l.anchor.contains(&finding.anchor.path, finding.anchor.line))
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>()
-        };
-        let reports = covering(LabelKind::Report);
-        let free = reports.iter().find(|i| !hit.contains(*i));
-        let failure = if let Some(&i) = free {
-            hit.insert(i);
-            let missing = labels.labels.get(i).is_some_and(|label| {
-                (label.required_citations.iter().flatten())
-                    .any(|need| !cites(history, finding, need))
-            });
-            if missing {
-                score.fail(FailureKind::CitationMissingRequired, place);
+        let failure = match report_of.get(at).copied().flatten() {
+            Some(label) => match credited.get(&label) {
+                Some(&(winner, done)) if winner == at => {
+                    if !done {
+                        score.fail(FailureKind::CitationMissingRequired, place);
+                    }
+                    continue;
+                }
+                _ => FailureKind::Duplicate,
+            },
+            None if covering(finding, LabelKind::Suppress).is_some() => {
+                FailureKind::FlaggedSafeguarded
             }
-            continue;
-        } else if !reports.is_empty() {
-            FailureKind::Duplicate
-        } else if !covering(LabelKind::Suppress).is_empty() {
-            FailureKind::FlaggedSafeguarded
-        } else {
-            FailureKind::FalsePositive
+            None => FailureKind::FalsePositive,
         };
         score.false_positives += 1;
         score.fail(failure, place);
     }
-    hit
+    credited.keys().copied().collect()
 }
 
 fn score_withdrawals(score: &mut RunScore, labels: &Labels, output: &ReviewOutput) {
@@ -162,9 +183,25 @@ fn score_references(
     }
 }
 
-/// Whether the finding cites what `need` (a label citation) names.
-fn cites(history: &History, finding: &Finding, need: &Citation) -> bool {
-    finding.citations.iter().any(|have| match (have, need) {
+/// `(finding, citation)` pairs of this run's findings whose citation does not resolve.
+fn unresolved_citations(index: usize, unresolved: &[Position]) -> BTreeSet<(usize, usize)> {
+    unresolved
+        .iter()
+        .filter(|p| p.run == index && p.section == Section::Findings)
+        .filter_map(|p| Some((p.item, p.citation?)))
+        .collect()
+}
+
+/// Whether the finding `at` cites what `need` (a label citation) names. A citation that does not
+/// resolve does not count.
+fn cites(
+    history: &History,
+    (at, finding): (usize, &Finding),
+    bad: &BTreeSet<(usize, usize)>,
+    need: &Citation,
+) -> bool {
+    let usable = (finding.citations.iter().enumerate()).filter(|(k, _)| !bad.contains(&(at, *k)));
+    usable.map(|(_, have)| have).any(|have| match (have, need) {
         (
             Citation::Code { rev, path, line },
             Citation::Code {
