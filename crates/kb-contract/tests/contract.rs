@@ -1134,6 +1134,33 @@ fn optional_properties(schema: &Value, at: &str, out: &mut Vec<(String, String)>
     }
 }
 
+/// Sets `parent/field` to null in `doc`; the schema and the Rust types must both refuse it.
+fn assert_null_refused_by_both(
+    kind: &str,
+    registry: &Registry,
+    doc: &Value,
+    parent: &str,
+    field: &str,
+) {
+    let mut with_null = doc.clone();
+    with_null
+        .pointer_mut(parent)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert(field.to_owned(), Value::Null);
+    let schema_says = validator(kind, registry).is_valid(&with_null);
+    let rust_says = rust_accepts(kind, &with_null);
+    assert_eq!(
+        schema_says, rust_says,
+        "{kind} {parent}/{field} = null: schema={schema_says}, rust={rust_says}"
+    );
+    assert!(
+        !schema_says,
+        "{kind} {parent}/{field}: the schema accepts null"
+    );
+}
+
 #[test]
 fn an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types() {
     let registry = registry();
@@ -1160,23 +1187,7 @@ fn an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_ty
                 unreachable.push(format!("{kind} {parent}/{field}"));
                 continue;
             };
-            let mut with_null = doc.clone();
-            with_null
-                .pointer_mut(&parent)
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .insert(field.clone(), Value::Null);
-            let schema_says = validator(&kind, &registry).is_valid(&with_null);
-            let rust_says = rust_accepts(&kind, &with_null);
-            assert_eq!(
-                schema_says, rust_says,
-                "{kind} {parent}/{field} = null: schema={schema_says}, rust={rust_says}"
-            );
-            assert!(
-                !schema_says,
-                "{kind} {parent}/{field}: the schema accepts null"
-            );
+            assert_null_refused_by_both(kind, &registry, doc, &parent, &field);
             checked.push(format!("{kind} {parent}/{field}"));
         }
     }
