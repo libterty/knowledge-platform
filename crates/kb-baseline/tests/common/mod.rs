@@ -87,3 +87,13 @@ pub fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
     edit(&mut value);
     std::fs::write(path, value.to_string()).expect("write json");
 }
+
+/// A case under `tests/data/cases` (test-only cases, kept out of the baseline corpus).
+pub fn data_case_dir(name: &str) -> PathBuf {
+    crate_dir().join("tests/data/cases").join(name)
+}
+
+/// A run file under `tests/data/runs`.
+pub fn run_path(name: &str) -> PathBuf {
+    crate_dir().join(format!("tests/data/runs/{name}.json"))
+}

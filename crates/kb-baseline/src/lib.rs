@@ -13,3 +13,4 @@ pub mod history;
 pub mod relpath;
 pub mod review_output;
 pub mod time;
+pub mod visibility;
