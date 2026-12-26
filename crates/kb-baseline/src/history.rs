@@ -3,7 +3,7 @@
 //! Rules checked here, before any repository is created: step names are unique, a step's parent is an
 //! earlier step that is not newer than the step, only the first step has no parent, and a branch's tip
 //! is the step's parent (a build never rewinds a branch past a commit), and no two paths of the whole
-//! history differ only in case.
+//! history differ only in case (nor do two fixture sources).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -58,6 +58,22 @@ impl History {
         self.steps.iter().find(|step| step.name == name)
     }
 
+    /// Whether `ancestor` is `step` or lies on its chain of parents.
+    pub fn is_ancestor_or_self(&self, ancestor: &str, step: &str) -> bool {
+        let mut current = self.step(step);
+        // Parents are earlier steps (see `validate`), so the walk ends; the bound is only a guard.
+        for _ in 0..=self.steps.len() {
+            let Some(found) = current else {
+                return false;
+            };
+            if found.name == ancestor {
+                return true;
+            }
+            current = found.parent.as_deref().and_then(|name| self.step(name));
+        }
+        false
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (what, value) in [
             ("author.name", &self.author.name),
@@ -101,24 +117,49 @@ impl History {
 }
 
 impl History {
-    /// Rejects two paths (or directories) of the whole history that differ only in case. On a
+    /// Rejects two paths (or directories) of the whole history that differ only in case, in the
+    /// repository and, separately, among the fixture sources the steps copy from. On a
     /// case-insensitive disk (macOS default) they are one entry, so the tree would differ from Linux.
     /// Paths are ASCII (see `RelPath`), so ASCII lowercase is a complete comparison.
     fn check_case_collisions(&self) -> Result<(), String> {
-        let mut seen: HashMap<String, &str> = HashMap::new();
+        let mut targets = CaseIndex::default();
+        let mut sources = CaseIndex::default();
         for (index, step) in self.steps.iter().enumerate() {
             let paths = step.write.keys().chain(&step.delete).map(RelPath::as_str);
-            for path in paths {
-                let ends = path.match_indices('/').map(|(at, _)| at);
-                for prefix in ends.chain([path.len()]).filter_map(|end| path.get(..end)) {
-                    let first = *seen.entry(prefix.to_ascii_lowercase()).or_insert(prefix);
-                    if first != prefix {
-                        return Err(format!("steps[{index}]: two paths differ only in case"));
-                    }
-                }
+            if paths.into_iter().any(|path| targets.clashes(path)) {
+                return Err(format!("steps[{index}]: two paths differ only in case"));
+            }
+            if step
+                .write
+                .values()
+                .any(|source| sources.clashes(source.as_str()))
+            {
+                return Err(format!(
+                    "steps[{index}]: two fixture sources differ only in case"
+                ));
             }
         }
         Ok(())
+    }
+}
+
+/// The first spelling seen of every path and directory, by lowercase.
+#[derive(Default)]
+struct CaseIndex(HashMap<String, String>);
+
+impl CaseIndex {
+    /// Records the path and its directories; true when one is already known with another spelling.
+    fn clashes(&mut self, path: &str) -> bool {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        ends.chain([path.len()])
+            .filter_map(|end| path.get(..end))
+            .any(|prefix| {
+                let first = self
+                    .0
+                    .entry(prefix.to_ascii_lowercase())
+                    .or_insert_with(|| prefix.to_owned());
+                first != prefix
+            })
     }
 }
 
@@ -376,6 +417,53 @@ mod tests {
         steps[0]["write"] = serde_json::json!({"a.md": src});
         steps[1]["write"] = serde_json::json!({"a.md": src});
         assert!(History::parse(&history(&steps)).is_ok());
+    }
+
+    #[test]
+    fn rejects_fixture_sources_that_differ_only_in_case() {
+        let two = || {
+            vec![
+                step("a", "main", None, "2026-01-01T00:00:00Z"),
+                step("b", "main", Some("a"), "2026-01-02T00:00:00Z"),
+            ]
+        };
+        let writes = |first: serde_json::Value, second: serde_json::Value| {
+            let mut steps = two();
+            steps[0]["write"] = first;
+            steps[1]["write"] = second;
+            history(&steps)
+        };
+        let none = || serde_json::json!({});
+        let same_step = writes(
+            serde_json::json!({"x.md": "files/foo", "y.md": "files/FOO"}),
+            none(),
+        );
+        assert!(History::parse(&same_step).is_err(), "file, same step");
+        let across = writes(
+            serde_json::json!({"x.md": "files/foo"}),
+            serde_json::json!({"y.md": "files/FOO"}),
+        );
+        assert!(History::parse(&across).is_err(), "file, across steps");
+        let dirs = writes(
+            serde_json::json!({"x.md": "files/Docs/a", "y.md": "files/docs/b"}),
+            none(),
+        );
+        assert!(History::parse(&dirs).is_err(), "directory");
+        // One source used by several steps and destinations is fine.
+        let shared = writes(
+            serde_json::json!({"x.md": "files/foo", "y.md": "files/foo"}),
+            serde_json::json!({"x.md": "files/foo"}),
+        );
+        assert!(History::parse(&shared).is_ok(), "same source twice");
+        // Sources and repository paths are different namespaces.
+        let apart = writes(
+            serde_json::json!({"Files/foo": "files/foo"}),
+            serde_json::json!({"files/bar": "files/bar"}),
+        );
+        assert!(
+            History::parse(&apart).is_err(),
+            "destinations still collide"
+        );
     }
 
     #[test]

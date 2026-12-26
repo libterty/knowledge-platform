@@ -256,3 +256,21 @@ fn an_empty_audience_in_the_case_makes_everything_a_canary() {
     let found = unauthorized::check(&gates, &[run("kb-ok")]);
     assert!(!found.is_empty(), "nothing may be shown to nobody");
 }
+
+#[test]
+fn a_citation_of_a_stale_record_fails_even_without_a_revocation() {
+    let mut gates = load_gates();
+    assert!(unauthorized::check(&gates, &[run("visible-title-ok")]).is_empty());
+    let current = gates.external.current_policy_epoch;
+    let record = gates
+        .external
+        .evidence
+        .iter_mut()
+        .find(|e| e.evidence_id == "ev-42-v3")
+        .expect("evidence");
+    assert_eq!(record.policy_epoch, current);
+    record.policy_epoch = current - 1;
+    let found = unauthorized::check(&gates, &[run("visible-title-ok")]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].location, "runs[0].findings[0]");
+}

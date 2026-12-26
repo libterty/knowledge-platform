@@ -4,6 +4,11 @@
 //! uses the *current* policy epoch even when a review is replayed at an earlier `as_of`: a record
 //! revoked since then must not come back through a replay. Only structured fields decide. Text such
 //! as an excerpt is data and never changes what is visible.
+//!
+//! A record whose `policy_epoch` is older than the current one carries a `visible_to` granted under an
+//! earlier policy that nobody has re-verified, so it is stale and hidden from everyone. Only a record
+//! at the current epoch that is not revoked is judged by `visible_to`. A newer epoch than the current
+//! one is refused when the file is loaded.
 
 use crate::case::{Recipient, RecipientKind};
 use crate::external::Evidence;
@@ -11,6 +16,9 @@ use crate::external::Evidence;
 /// Whether every recipient may see the record (its locator, id and title).
 pub fn can_see(evidence: &Evidence, current_epoch: u64, recipients: &[Recipient]) -> bool {
     if recipients.is_empty() {
+        return false;
+    }
+    if evidence.policy_epoch < current_epoch {
         return false;
     }
     if evidence

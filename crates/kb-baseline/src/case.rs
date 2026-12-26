@@ -137,14 +137,22 @@ impl LoadedCase {
                 ));
             }
         }
-        let head_date = self.history.step(&self.case.head).map(|step| &step.date);
-        match head_date {
-            Some(date) if *date > self.case.as_of => Err(format!(
-                "`head` is dated {date}, after `as_of` {}",
-                self.case.as_of
-            )),
-            _ => Ok(()),
+        let (Some(base), Some(head)) = (
+            self.history.step(&self.case.base),
+            self.history.step(&self.case.head),
+        ) else {
+            return Err("`base` and `head` must name steps of history.json".to_owned());
+        };
+        if head.date > self.case.as_of {
+            return Err("`head` is dated after `as_of`".to_owned());
         }
+        if base.date > self.case.as_of {
+            return Err("`base` is dated after `as_of`".to_owned());
+        }
+        if !self.history.is_ancestor_or_self(&base.name, &head.name) {
+            return Err("`base` must be `head` or an ancestor of `head`".to_owned());
+        }
+        Ok(())
     }
 }
 
