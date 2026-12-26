@@ -348,7 +348,7 @@ fn tree_paths_are_the_fixture_keys_byte_for_byte() {
 #[test]
 fn git_options_pin_unicode_and_case_handling() {
     // Only macOS defaults differ, so Linux cannot observe the effect; this guards the pin itself.
-    let src = std::fs::read_to_string(common::crate_dir().join("src/gitbuild.rs")).expect("read");
+    let src = std::fs::read_to_string(common::crate_dir().join("src/git.rs")).expect("read");
     assert!(src.contains("core.precomposeUnicode=false"));
     assert!(src.contains("core.ignoreCase=false"));
 }

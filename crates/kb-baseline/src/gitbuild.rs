@@ -1,41 +1,21 @@
 //! Builds a case's history into a real git repository, the same bytes on every machine.
 //!
-//! Git is only ever started with an argument array, never through a shell, so nothing in a fixture
-//! (messages, paths, file content) is interpreted as a command. The environment is rebuilt for each
-//! call: inherited `GIT_*` variables are dropped, system and global config are off, `HOME` is a
-//! sandbox inside the output directory, and signing, line-ending conversion and network protocols
-//! are switched off on the command line.
+//! Git is only ever started through [`Git`], with an argument array and a rebuilt environment, so
+//! nothing in a fixture (messages, paths, file content) is interpreted as a command. `HOME` is a
+//! sandbox inside the output directory.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::case::LoadedCase;
 use crate::error::Error;
+use crate::git::Git;
 use crate::history::{History, Step};
 use crate::time::Timestamp;
 
 /// Name of the repository directory inside the output directory.
 pub const REPO_DIR: &str = "repo";
 const SANDBOX_DIR: &str = ".sandbox";
-
-/// Options on every git call. They override whatever a config file says.
-const GIT_OPTIONS: [&str; 12] = [
-    "-c",
-    "commit.gpgsign=false",
-    "-c",
-    "core.autocrlf=false",
-    "-c",
-    "protocol.allow=never",
-    "-c",
-    "core.fileMode=false",
-    // Platform defaults differ (macOS: true and an unnormalized, case-insensitive disk). Pinned so
-    // the same paths give the same tree and SHA everywhere.
-    "-c",
-    "core.precomposeUnicode=false",
-    "-c",
-    "core.ignoreCase=false",
-];
 
 /// The SHA of every step that was built, in history order.
 #[derive(Debug)]
@@ -143,9 +123,7 @@ fn prepare_out(out: &Path) -> Result<(), Error> {
 struct Builder<'a> {
     case: &'a LoadedCase,
     repo: PathBuf,
-    home: PathBuf,
-    config: PathBuf,
-    ceiling: PathBuf,
+    git: Git,
 }
 
 impl<'a> Builder<'a> {
@@ -162,13 +140,8 @@ impl<'a> Builder<'a> {
         std::fs::write(&config, "").map_err(io(&config))?;
         let repo = ceiling.join(REPO_DIR);
         std::fs::create_dir(&repo).map_err(io(&repo))?;
-        Ok(Self {
-            case,
-            repo,
-            home,
-            config,
-            ceiling,
-        })
+        let git = Git::new(repo.clone(), home, config, ceiling);
+        Ok(Self { case, repo, git })
     }
 
     fn run(&self, steps: &[&Step], sources: &Sources) -> Result<Built, Error> {
@@ -269,41 +242,7 @@ impl<'a> Builder<'a> {
         self.git(&args, &env).map(drop)
     }
 
-    /// Runs one git command and returns its stdout. The error carries the subcommand and git's first
-    /// line of complaint, not the arguments.
     fn git(&self, args: &[&str], env: &[(&str, &str)]) -> Result<String, Error> {
-        let mut cmd = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(key);
-            }
-        }
-        cmd.args(GIT_OPTIONS)
-            .args(args)
-            .current_dir(&self.repo)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("XDG_CONFIG_HOME", &self.home)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &self.config)
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.ceiling)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("TZ", "UTC")
-            .env("LC_ALL", "C")
-            .envs(env.iter().copied());
-        let subcommand = args.first().copied().unwrap_or("git");
-        let out = cmd.output().map_err(|err| {
-            Error::new(
-                format!("git {subcommand}"),
-                format!("cannot start git: {err}"),
-            )
-        })?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let reason = stderr.lines().next().unwrap_or("failed");
-            return Err(Error::new(format!("git {subcommand}"), reason));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        self.git.run(args, env)
     }
 }

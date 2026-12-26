@@ -9,6 +9,7 @@ pub mod error;
 pub mod external;
 pub mod format;
 pub mod gate;
+pub mod git;
 pub mod gitbuild;
 pub mod history;
 pub mod relpath;
