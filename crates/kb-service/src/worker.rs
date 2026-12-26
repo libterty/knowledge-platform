@@ -9,7 +9,7 @@
 //! is written in the same transaction. A failure is counted and retried with a growing delay
 //! until `MAX_ATTEMPTS` (see `db::outbox`).
 //!
-//! The error codes are fixed words. They never carry text from a source or from the database, and
+//! The error codes are fixed words, or `db_` and the five-character SQLSTATE the database gave. They never carry text from a source or from the database, and
 //! the log lines hold only ids and those codes.
 
 use crate::db::evidence::KIND_INDEX;
@@ -48,9 +48,9 @@ pub enum Outcome {
 enum JobResult {
     Done,
     /// Failed, and a retry may help: counted, and due again after a delay.
-    Failed(&'static str),
+    Failed(String),
     /// Failed, and a retry can not help: the job is closed at once.
-    Permanent(&'static str),
+    Permanent(String),
 }
 
 /// SQLSTATE `program_limit_exceeded`: PostgreSQL's answer to a text too long for a tsvector.
@@ -59,16 +59,33 @@ const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 /// The work of one job. Runs inside a savepoint, which the caller releases or rolls back.
 async fn work(conn: &mut PgConnection, job: &OutboxJob) -> Result<JobResult, sqlx::Error> {
     let Some(scope) = tenant_of(conn, job.repository_id).await? else {
-        return Ok(JobResult::Failed(CODE_REPOSITORY_MISSING));
+        return Ok(JobResult::Failed(CODE_REPOSITORY_MISSING.to_owned()));
     };
     if job.kind != KIND_INDEX {
-        return Ok(JobResult::Failed(CODE_UNKNOWN_KIND));
+        return Ok(JobResult::Failed(CODE_UNKNOWN_KIND.to_owned()));
     }
     if index_evidence(&scope, conn, &job.evidence_id).await? {
         Ok(JobResult::Done)
     } else {
-        Ok(JobResult::Failed(CODE_EVIDENCE_NOT_IN_TENANT))
+        Ok(JobResult::Failed(CODE_EVIDENCE_NOT_IN_TENANT.to_owned()))
     }
+}
+
+/// `db_<sqlstate>` (for example `db_23514`) for an error the database reported, `db_error` for
+/// anything else. A SQLSTATE is five characters from a fixed alphabet, so the code is short and
+/// safe to store and log. The message, the SQL and the values are never used.
+fn db_error_code(error: &sqlx::Error) -> String {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .map(|code| code.to_ascii_lowercase())
+        .filter(|code| {
+            code.len() == 5
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        .map_or_else(|| CODE_DB_ERROR.to_owned(), |code| format!("db_{code}"))
 }
 
 fn classify(result: Result<JobResult, sqlx::Error>) -> JobResult {
@@ -80,9 +97,9 @@ fn classify(result: Result<JobResult, sqlx::Error>) -> JobResult {
                 .and_then(|e| e.code())
                 .is_some_and(|code| code == PROGRAM_LIMIT_EXCEEDED);
             if too_long {
-                JobResult::Permanent(CODE_BODY_TOO_LARGE)
+                JobResult::Permanent(CODE_BODY_TOO_LARGE.to_owned())
             } else {
-                JobResult::Failed(CODE_DB_ERROR)
+                JobResult::Failed(db_error_code(&error))
             }
         }
     }
@@ -103,7 +120,7 @@ async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sq
         JobResult::Permanent(code) => (code, true),
         JobResult::Done => return Ok(Outcome::Done),
     };
-    let error_code = ErrorCode::parse(failure)
+    let error_code = ErrorCode::parse(&failure)
         .map_err(|_| sqlx::Error::Protocol("invalid error code".into()))?;
     sqlx::query("ROLLBACK TO SAVEPOINT job")
         .execute(&mut *conn)
@@ -111,7 +128,7 @@ async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sq
     tracing::warn!(
         outbox_id = job.outbox_id,
         evidence_id = %job.evidence_id,
-        code = failure,
+        code = %failure,
         "job failed"
     );
     if permanent {
@@ -167,5 +184,19 @@ pub async fn run(pool: &PgPool, shutdown: impl Future<Output = ()>) {
             () = &mut shutdown => return,
             () = tokio::time::sleep(wait) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_is_not_from_the_database_has_the_plain_code() {
+        assert_eq!(db_error_code(&sqlx::Error::PoolTimedOut), "db_error");
+        assert_eq!(
+            db_error_code(&sqlx::Error::Protocol("x=secret".into())),
+            "db_error"
+        );
     }
 }

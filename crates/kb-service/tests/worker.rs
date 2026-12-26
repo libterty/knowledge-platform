@@ -132,7 +132,7 @@ async fn a_forced_index_failure_counts_an_attempt_and_the_job_stays_pending() {
     assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Retry);
     assert_eq!(
         job(&w).await,
-        ("pending".to_owned(), 1, Some("db_error".to_owned()))
+        ("pending".to_owned(), 1, Some("db_23514".to_owned()))
     );
     assert_eq!(count(&w, "evidence_search").await, 0);
     // The delay has not passed yet, so the job is not claimed again.
