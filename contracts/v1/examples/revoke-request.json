@@ -1,0 +1,12 @@
+{
+  "schema": "revoke-request/v1",
+  "target": "object",
+  "binding": "tracker-east",
+  "object": {
+    "type": "issue",
+    "native_id": "42",
+    "revision": "3"
+  },
+  "reason": "owner request (synthetic)",
+  "effective_at": "2026-01-06T00:00:00Z"
+}

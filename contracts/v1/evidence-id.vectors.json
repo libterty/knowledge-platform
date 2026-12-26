@@ -1,0 +1,195 @@
+{
+  "description": "Test vectors for evidence IDs. preimage_hex is what kb-contract's evidence_id_preimage returns; evidence_id is ev- plus the lowercase hex SHA-256 of those bytes. Synthetic data only.",
+  "cases": [
+    {
+      "name": "tracker-east issue 42",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d656173742e6578616d706c652e696e76616c6964000000000000000c747261636b65722d6561737400000000000000056973737565000000000000000234320000000000000001330000000000000000",
+      "evidence_id": "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398"
+    },
+    {
+      "name": "tracker-west issue 42",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-west.example.invalid"
+      },
+      "binding": "tracker-west",
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d776573742e6578616d706c652e696e76616c6964000000000000000c747261636b65722d7765737400000000000000056973737565000000000000000234320000000000000001330000000000000000",
+      "evidence_id": "ev-188e09b5353e4a4ae9655135ecb746075918073d3585089c2b8ffee122c71a6b"
+    },
+    {
+      "name": "delimiter in binding",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "binding": "a|b",
+      "object": {
+        "type": "issue",
+        "native_id": "c",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d656173742e6578616d706c652e696e76616c69640000000000000003617c62000000000000000569737375650000000000000001630000000000000001330000000000000000",
+      "evidence_id": "ev-81524fbb4bce3893f21df91c3819542a637fc91a0aa8b625cb8e661cfa34d15d"
+    },
+    {
+      "name": "delimiter in native_id",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "binding": "a",
+      "object": {
+        "type": "issue",
+        "native_id": "b|c",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d656173742e6578616d706c652e696e76616c6964000000000000000161000000000000000569737375650000000000000003627c630000000000000001330000000000000000",
+      "evidence_id": "ev-c387237523f4a15cfc8dee230eb4a9084008719e840e5dc985ab714f99f4849a"
+    },
+    {
+      "name": "with fragment",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3",
+        "fragment": "comment-1"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d656173742e6578616d706c652e696e76616c6964000000000000000c747261636b65722d6561737400000000000000056973737565000000000000000234320000000000000001330000000000000009636f6d6d656e742d31",
+      "evidence_id": "ev-c4be0f006e00fdad908f19b811b57deee6b1a3c3d6803ab9837514c0d1cc7fd9"
+    },
+    {
+      "name": "code file at a commit",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "scm",
+        "instance": "scm.example.invalid"
+      },
+      "binding": "scm-main",
+      "object": {
+        "type": "file",
+        "native_id": "src/orders.rs",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d3137000000000000000373636d000000000000001373636d2e6578616d706c652e696e76616c6964000000000000000873636d2d6d61696e000000000000000466696c65000000000000000d7372632f6f72646572732e72730000000000000028616161616161616161616161616161616161616161616161616161616161616161616161616161610000000000000000",
+      "evidence_id": "ev-c9262ff319af4325fc45f19fbfbbd7c62fac73471b1de3d15538fecfb9a1e04f"
+    },
+    {
+      "name": "non-ASCII native_id",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "訂單-42",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d656173742e6578616d706c652e696e76616c6964000000000000000c747261636b65722d65617374000000000000000569737375650000000000000009e8a882e596ae2d34320000000000000001330000000000000000",
+      "evidence_id": "ev-574e0a29dfd47ab632053147f7f54f6af74fac7776a0bc2848f5189b65928851"
+    },
+    {
+      "name": "same binding and object on another source instance",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-west.example.invalid"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000007747261636b6572000000000000001c747261636b65722d776573742e6578616d706c652e696e76616c6964000000000000000c747261636b65722d6561737400000000000000056973737565000000000000000234320000000000000001330000000000000000",
+      "evidence_id": "ev-c8f7876ba585f72da0eff2d71e2666cf75aa4355aff9611e73ea95a0cbe7fd95"
+    },
+    {
+      "name": "provider and instance boundary",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "example-org",
+        "provider_instance": "scm.example.invalid",
+        "repository": "repo-17"
+      },
+      "source": {
+        "provider": "trackertracker-east",
+        "instance": ".example.invalid"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "42",
+        "revision": "3"
+      },
+      "preimage_hex": "00000000000000116b622d65766964656e63652d69642f7631000000000000000874656e616e742d61000000000000000b6578616d706c652d6f7267000000000000001373636d2e6578616d706c652e696e76616c696400000000000000077265706f2d31370000000000000013747261636b6572747261636b65722d6561737400000000000000102e6578616d706c652e696e76616c6964000000000000000c747261636b65722d6561737400000000000000056973737565000000000000000234320000000000000001330000000000000000",
+      "evidence_id": "ev-ca7719988dab1eff0fd7d6faa8e119736dfdd73d7a38c517f3e79820537d6618"
+    }
+  ]
+}

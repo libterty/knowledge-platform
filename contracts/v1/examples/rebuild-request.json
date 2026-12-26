@@ -1,0 +1,10 @@
+{
+  "schema": "rebuild-request/v1",
+  "repo": {
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "binding": "tracker-east",
+  "reason": "connector config changed (synthetic)"
+}

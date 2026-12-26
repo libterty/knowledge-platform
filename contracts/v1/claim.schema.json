@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/claim.schema.json",
+  "title": "Claim",
+  "description": "A statement about the system with the evidence that supports it. A state a reader does not know is not applied.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "claim/v1"
+    },
+    "claim_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "scope": {
+      "$ref": "common.schema.json#/$defs/scope"
+    },
+    "kind": {
+      "enum": [
+        "observed_behavior",
+        "approved_intent",
+        "hypothesis"
+      ]
+    },
+    "state": {
+      "description": "Known values: proposed, verified, approved, deprecated.",
+      "type": "string",
+      "minLength": 1,
+      "examples": [
+        "proposed",
+        "verified",
+        "approved",
+        "deprecated"
+      ]
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 1
+    },
+    "supporting_evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/evidence_id"
+      }
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1
+    },
+    "supersedes": {
+      "type": "string",
+      "minLength": 1
+    },
+    "valid_from": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "recorded_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "derivation": {
+      "$ref": "common.schema.json#/$defs/derivation"
+    }
+  },
+  "required": [
+    "schema",
+    "claim_id",
+    "version",
+    "scope",
+    "kind",
+    "state",
+    "statement",
+    "supporting_evidence",
+    "valid_from",
+    "recorded_at",
+    "derivation"
+  ]
+}

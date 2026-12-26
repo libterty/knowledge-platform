@@ -1,0 +1,12 @@
+{
+  "schema": "query-request/v1",
+  "repo": {
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "text": "How are orders created?",
+  "purpose": "onboarding",
+  "audience": "self",
+  "max_excerpt_chars": 800
+}

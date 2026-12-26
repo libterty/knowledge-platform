@@ -65,12 +65,45 @@ jobs:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
+  # PostgreSQL tests. The service container is the image of compose.yaml (same tag and digest) with
+  # trust authentication, so the repository holds no password. It listens on the runner only.
+  db-test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      KB_OWNER_DATABASE_URL: postgres://kb_owner@127.0.0.1:5432/kb
+      KB_API_DATABASE_URL: postgres://kb_api@127.0.0.1:5432/kb
+      KB_WORKER_DATABASE_URL: postgres://kb_worker@127.0.0.1:5432/kb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Create the database roles
+        run: psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -f scripts/db/init-roles.sql
+      - run: make db-test
+
   # The only required status check. Add every new job to needs; its name stays stable.
   # always(): a skipped required check counts as passing, so ci-ok must run even when a job fails.
   # The draft guard is the only exception: a draft cannot be merged.
   ci-ok:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [hygiene, rust-test, rust-lint, rust-deny]
+    needs: [hygiene, rust-test, rust-lint, rust-deny, db-test]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

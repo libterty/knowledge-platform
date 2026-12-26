@@ -1,0 +1,100 @@
+# Contracts
+
+The wire format between the knowledge platform service and its clients. The JSON Schemas in `v1/` are the source of truth. The Rust types in `crates/kb-contract` mirror them, and tests check that the examples and the main rules agree between the two.
+
+All data in this directory is synthetic. Hosts end in `.invalid` or `.example` (a name without a dot, such as `acme-prod`, is not allowed either), and `tests/synthetic_only.rs` checks that. The one other host is `github.com`, only under `/example-org/` and without a `..` path segment.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `v1/common.schema.json` | Definitions the other schemas share: scope, object, timestamp, locator and so on |
+| `v1/<kind>.schema.json` | One schema per record or message, JSON Schema draft 2020-12 |
+| `v1/examples/*.json` | Synthetic documents. Every one validates against its schema, except `*.v2.json`, which is a deliberate failure |
+| `v1/evidence-id.vectors.json` | Fixed inputs with the expected preimage and evidence ID |
+
+Records: `repository`, `source-binding`, `evidence`, `claim`, `relation`, `snapshot`, `policy`. Operations: `ingest`, `query`, `revoke` and `rebuild`, each with a `-request` and a `-response`. Failures use `error`.
+
+## Versioning
+
+Every document has `"schema": "<kind>/v<major>"`, for example `"evidence/v1"`. Only the major version is in the tag.
+
+- **Major.** Remove or rename a field. Change a type. Make an optional field required. Narrow what a value may be. Change what a field means. A new major is a new tag and a new directory (`v2/`).
+- **Minor.** Add an optional field. Add a value to an open set (see below). Loosen a limit. The tag does not change.
+- Schemas do not set `additionalProperties: false` and the Rust types do not deny unknown fields. A reader ignores fields it does not know, so an old client keeps working after a minor change.
+- A reader rejects a major version it does not support. It says which kind and which major (`UnsupportedMajor`); it does not guess.
+- A missing `schema` is an error. It is never read as v1.
+- Key order, whitespace and the order of an unordered list are not part of the contract.
+
+## Unknown values
+
+Two fields have open sets of values, so a new value is a minor change. A reader that meets a value it does not know must fail closed.
+
+| Field | Known values | Unknown value |
+|---|---|---|
+| `sensitivity` | `public`, `internal`, `confidential`, `restricted` | Treat as `restricted`. In Rust, `Sensitivity::Unknown` and `effective()` |
+| `claim.state` | `proposed`, `verified`, `approved`, `deprecated` | Do not apply the claim. In Rust, `ClaimState::Unknown`, and `applies()` is false |
+
+Both fields are open strings with `minLength: 1`. An empty string is not a value: the schema and the Rust types both refuse it, so it is never read as `Unknown`. Writing an `Unknown` value back out writes the text `unknown`, not the original value. Other enums (`kind`, `resolution`, `status`, `target`, snapshot `state`, error `code`) are closed: a new value is a new major version.
+
+## Field rules
+
+- **Scope** is `{tenant, org, provider_instance, repository}`. It is how records are isolated. Records of different scopes never mix.
+- **Object** is `{type, native_id, revision, fragment?}`. For `commit`, `file` and `symbol` the revision is 40 or 64 lowercase hex characters. Other objects keep the provider's own revision. A fragment, when present, is not empty.
+- **Strings** are at least one character (`minLength: 1`), except ingest `content` and query `excerpt`, which may be empty. In Rust, every such field is a `NonEmpty` or a type built on it.
+- **Integers** are written without a fraction or exponent: `5`, never `5.0`, and stay within the range below. See [Known differences](#known-differences-between-the-schemas-and-the-rust-types).
+- **Timestamps** are UTC to the second: `YYYY-MM-DDTHH:MM:SSZ`. Offsets, fractions and leap seconds (`:60`) are not accepted.
+- **Locator** is an `http` or `https` URL of at most 2048 characters, with no credentials, whitespace or control characters. U+FEFF counts as whitespace. The scheme is lowercase.
+- **`content_digest`** is `sha256:` and 64 lowercase hex characters.
+- **Evidence** has `event_time` unless it is code, and `valid_to` is never earlier than `valid_from`. It has no pull request fields: a review query and an onboarding query return the same evidence for the same object, and only the query differs.
+- **Binding** `max_permission_age_seconds` is required and at least 1. A permission check older than that is stale (`is_permission_stale`). A check exactly that old is fresh. A check dated in the future counts as stale.
+- **Relation** lines start at 1, `line_end` is not before `line_start`, and `confidence` is from 0 to 1.
+- **Query request** may pin a published generation with `snapshot` (`{"generation": N}`, the same shape the response returns) and may set `deadline_ms`, a positive number of milliseconds. `revision`, when present, is a commit-style revision in the request and in the response.
+- **Ingest** takes 1 to 100 items. The server sets `scope`, `evidence_id`, `recorded_at` and `policy_epoch`; the binding decides the repository.
+- **Query response** embeds a complete evidence record in each item. `snapshot` is `null` when no snapshot answers. When a recipient may not see content, the item has no `excerpt` and `excerpt_withheld` says why.
+
+JSON Schema cannot express two rules, because draft 2020-12 has no keyword that compares one field with another: `valid_to >= valid_from` on evidence and `line_end >= line_start` on a relation location. Rust checks both, in `kb_contract::schema_tag::decode`. A validator that only runs the schema accepts a relation whose `line_end` is before `line_start`, so a reader must also check it (see the table below). The revoke rule (`object` is present exactly when `target` is `object`) is in `revoke-request.schema.json` as `if`/`then`/`else`, and Rust checks it too.
+
+### Validating with the schemas
+
+Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treats `format` as an annotation by default, and `timestamp` uses `format: date-time`. With assertions off, a validator accepts a date that does not exist. The patterns catch the cases a format check would also catch (such as the leap second), but do not rely on them alone.
+
+### Known differences between the schemas and the Rust types
+
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Two kinds of difference are kept on purpose, and they are the only ones:
+
+| Input | Schema | Rust | Why it stays |
+|---|---|---|---|
+| An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
+| A range that ends before it starts: `relation.location.line_end` before `line_start`, evidence `valid_to` before `valid_from` | accepts (each field is checked alone) | refuses | Draft 2020-12 cannot compare two fields. The Rust side is the stricter one, and the service reads documents through it. |
+
+`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_range_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.
+
+Every optional field is the same on both sides when it is present: it must hold a value, and `null` is refused. `an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types` reads the optional properties from the schemas and sets each one to `null`.
+
+### Integer ranges
+
+Every integer in a schema has a `maximum`, and Rust refuses the same value. Counts and sizes that Rust reads as `u32` (`version`, `config_version`, `line_start`, `line_end`, `limit`, `max_excerpt_chars`, `deadline_ms`) stop at 4294967295. Fields that Rust reads as `u64` (`generation`, `epoch`, `policy_epoch`, `max_permission_age_seconds`) stop at 9007199254740991 (2^53 - 1), not at 2^64 - 1: many JSON validators and parsers read numbers as doubles, which cannot hold a larger integer exactly, so the same document could pass in one and fail in another. `kb_contract::safe_int` makes Rust refuse what the schemas refuse. `every_integer_field_stops_at_the_same_limit_in_the_schema_and_in_rust` checks the limit and the limit plus one on every integer in the examples, and `every_integer_in_every_schema_has_a_maximum` catches a field the examples do not carry.
+
+## Evidence ID
+
+`ev-` plus the lowercase hex SHA-256 of a preimage. The preimage is a list of fields, each written as an 8-byte big-endian length and then its UTF-8 bytes. The fields, in order: the domain tag `kb-evidence-id/v1`, the four scope parts, `source.provider`, `source.instance`, the binding, the object type, native ID, revision, and the fragment (empty when absent).
+
+Lengths keep the fields apart: `("a|b", "c")` and `("a", "b|c")` give different IDs, and so do the same issue number in two bindings.
+
+The source is in the ID. The same binding name and object on two source instances (for example after a binding is pointed at another tracker) are two pieces of evidence, and a move of one character between `source.provider` and `source.instance` also changes the ID. `kb-contract` has no hash function. It builds the preimage (`evidence_id_preimage`) and validates the ID format. The service hashes the preimage, and `v1/evidence-id.vectors.json` lets both sides check themselves.
+
+## Content is data
+
+Evidence and ingest `content` can hold text that looks like an instruction. A reader treats it as a string. The ingest example contains such text on purpose.
+
+## Reading these contracts from repo-context-review
+
+The review tool keeps its own types and works offline. To use the knowledge platform it should:
+
+1. Copy `v1/*.schema.json` and `v1/examples/` into its repository, and record the version it copied.
+2. Read documents with its own serde types. `serde` and `serde_json`, which it already uses, are all it needs. Read by key name, ignore unknown fields, refuse empty strings where the schema has `minLength: 1`, and reject a missing `schema` or a major version it does not support.
+3. Optional, recommended: run a test that validates every vendored example against the vendored schema and deserializes it with its own types. If it does, use the `jsonschema` crate with default features off (`default-features = false`), which keeps its HTTP client out of the build, and turn format assertions on.
+4. Treat an unknown `sensitivity` as `restricted` and an unknown claim `state` as not applicable.
+
+It does not need a network or a dependency on `kb-contract`.

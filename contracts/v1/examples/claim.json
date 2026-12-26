@@ -1,0 +1,31 @@
+{
+  "schema": "claim/v1",
+  "claim_id": "claim-1",
+  "version": 2,
+  "scope": {
+    "tenant": "tenant-a",
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "kind": "approved_intent",
+  "state": "approved",
+  "statement": "Order events carry orderId as a string.",
+  "supporting_evidence": [
+    "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398"
+  ],
+  "reviewer": "reviewer-1",
+  "supersedes": "claim-0",
+  "valid_from": "2026-01-03T08:00:00Z",
+  "recorded_at": "2026-01-04T10:00:00Z",
+  "derivation": {
+    "basis": [
+      "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398"
+    ],
+    "generator": {
+      "name": "claim-extractor",
+      "version": "0.1.0"
+    },
+    "generation": 8
+  }
+}
