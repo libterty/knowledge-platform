@@ -60,6 +60,25 @@ impl From<sqlx::Error> for RevokeError {
     }
 }
 
+/// Takes the shared lock of a repository for the rest of the transaction: for a writer of evidence,
+/// index entries or relations. Any number of writers hold it together; a revocation waits for them.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub(crate) async fn lock_repository(
+    conn: &mut PgConnection,
+    repository_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(concat!(
+        "SELECT pg_advisory_xact_lock_shared(",
+        "hashtextextended('kb.revocation:' || $1::text, 0))"
+    ))
+    .bind(repository_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 fn to_time(timestamp: Timestamp) -> Result<OffsetDateTime, sqlx::Error> {
     OffsetDateTime::from_unix_timestamp(timestamp.unix())
         .map_err(|e| sqlx::Error::Encode(Box::new(e)))
@@ -132,6 +151,26 @@ const REVOKE_SQL: &str = "WITH RECURSIVE hit AS ( \
     ) \
     INSERT INTO outbox (repository_id, kind, evidence_id) \
     SELECT $1, $7, evidence_id FROM newly ON CONFLICT DO NOTHING";
+
+/// Whether the evidence is revoked. `false` also when it is not in the caller's tenant.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn is_revoked(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    evidence_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM revoked_evidence rv \
+         JOIN repositories r ON r.repository_id = rv.repository_id \
+         WHERE r.tenant_key = $1 AND rv.evidence_id = $2)",
+    )
+    .bind(scope.tenant_key())
+    .bind(evidence_id)
+    .fetch_one(conn)
+    .await
+}
 
 /// Revokes a binding, or every revision of one object in it, in the repository `repository_id`,
 /// together with all evidence derived from it, and returns the epoch the revocation took.
