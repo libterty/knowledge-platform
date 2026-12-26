@@ -18,14 +18,18 @@ CREATE TABLE relation_candidates (
     to_kind       text NOT NULL,
     to_id         text NOT NULL,
     rel_type      text NOT NULL,
-    path          text NOT NULL,
-    line_start    integer NOT NULL CHECK (line_start >= 1),
-    line_end      integer NOT NULL,
-    revision      text NOT NULL,
+    -- Where the edge was found. A claim about a code object always has it; a claim about any
+    -- other object may not, and then all four are NULL.
+    path          text,
+    line_start    integer CHECK (line_start >= 1),
+    line_end      integer,
+    revision      text,
     resolution    text NOT NULL CHECK (resolution IN ('resolved', 'inferred', 'unknown')),
     confidence    double precision NOT NULL CHECK (confidence BETWEEN 0 AND 1),
     evidence_id   text NOT NULL,
     CHECK (line_end >= line_start),
+    CHECK ((path IS NULL) = (line_start IS NULL) AND (path IS NULL) = (line_end IS NULL)
+        AND (path IS NULL) = (revision IS NULL)),
     FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
 -- Ingest reads the candidates of one piece of evidence, and the purge deletes them. No unique key

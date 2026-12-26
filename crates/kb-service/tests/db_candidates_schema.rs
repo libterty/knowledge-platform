@@ -146,10 +146,18 @@ async fn a_candidate_has_the_columns_of_a_relation_but_no_generation() {
         .into_iter()
         .filter(|c| c.0 != "generation" && c.0 != "relation_pk")
         .collect();
+    // The location of a claim about a non-code object is optional: its four columns may be NULL,
+    // all four or none (see the next test).
     let candidates: Vec<_> = columns("relation_candidates")
         .await
         .into_iter()
         .filter(|c| c.0 != "candidate_pk")
+        .map(|mut c| {
+            if ["path", "line_start", "line_end", "revision"].contains(&c.0.as_str()) {
+                c.2 = "NO".into();
+            }
+            c
+        })
         .collect();
     assert!(!relations.is_empty());
     assert_eq!(candidates, relations);
@@ -276,6 +284,70 @@ async fn a_candidate_must_be_a_well_formed_edge_of_evidence_in_its_own_repositor
     .await
     .unwrap_err();
     assert_eq!(sqlstate(&bad_resolution).as_deref(), Some(CHECK_VIOLATION));
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_location_of_a_candidate_is_all_there_or_all_absent() {
+    let f = fixture().await;
+    let id = f.db.put_evidence(f.binding, "a", "a").await;
+    let nullable: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'relation_candidates' \
+           AND is_nullable = 'YES' ORDER BY 1",
+    )
+    .fetch_all(&f.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(nullable, ["line_end", "line_start", "path", "revision"]);
+    let write = |path: Option<&'static str>,
+                 start: Option<i32>,
+                 end: Option<i32>,
+                 rev: Option<&'static str>| {
+        let (pool, repository, id) = (f.db.api.clone(), f.repository, id.clone());
+        async move {
+            sqlx::query(
+                "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, \
+                 rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+                 VALUES ($1, 'a', 'a', 'a', 'a', 'a', $2, $3, $4, $5, 'inferred', 0.5, $6)",
+            )
+            .bind(repository)
+            .bind(path)
+            .bind(start)
+            .bind(end)
+            .bind(rev)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .map_err(|e| sqlstate(&e).unwrap_or_default())
+        }
+    };
+    write(None, None, None, None).await.unwrap();
+    write(Some("x.rs"), Some(1), Some(2), Some("r"))
+        .await
+        .unwrap();
+    for (what, result) in [
+        ("only a path", write(Some("x.rs"), None, None, None).await),
+        ("no path", write(None, Some(1), Some(2), Some("r")).await),
+        (
+            "no end",
+            write(Some("x.rs"), Some(1), None, Some("r")).await,
+        ),
+        (
+            "no revision",
+            write(Some("x.rs"), Some(1), Some(2), None).await,
+        ),
+        (
+            "backwards",
+            write(Some("x.rs"), Some(3), Some(2), Some("r")).await,
+        ),
+        (
+            "line 0",
+            write(Some("x.rs"), Some(0), Some(2), Some("r")).await,
+        ),
+    ] {
+        assert_eq!(result.unwrap_err(), CHECK_VIOLATION, "{what}");
+    }
     f.db.finish().await;
 }
 

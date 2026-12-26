@@ -270,7 +270,7 @@
       ]
     },
     "relation_claim": {
-      "description": "An edge a connector found in the item it sends. The server adds relation_id, snapshot and evidence_id. For a code object location.revision equals object.revision; the Rust types check that, the schema cannot.",
+      "description": "An edge a connector found in the item it sends. The server adds relation_id, snapshot and evidence_id. location is required when the item's object is code (commit, file, symbol; the item schema says so) and optional otherwise. For a code object location.revision equals object.revision; the Rust types check that, the schema cannot.",
       "type": "object",
       "properties": {
         "from": {
@@ -303,7 +303,6 @@
         "from",
         "to",
         "type",
-        "location",
         "resolution",
         "confidence"
       ]

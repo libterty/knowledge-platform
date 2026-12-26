@@ -891,6 +891,93 @@ fn rules_that_compare_fields_of_a_relation_claim_are_enforced_by_the_rust_types(
     both_judge(&issue, true, "claims of an issue at a code revision");
 }
 
+fn issue_doc() -> Value {
+    example("ingest-request.relations-issue.json")
+}
+
+#[test]
+fn a_claim_about_a_non_code_object_may_leave_out_its_location() {
+    let base = issue_doc();
+    assert!(base["items"][0]["object"]["type"] == "issue");
+    assert!(base["items"][0]["relations"][0].get("location").is_none());
+    both_judge(&base, true, "an issue claim without location");
+    // With a location it is held to the rules of a relation, except the revision match.
+    let location = relations_doc()["items"][0]["relations"][0]["location"].clone();
+    let mut with = base.clone();
+    with["items"][0]["relations"][0]["location"] = location;
+    both_judge(&with, true, "an issue claim with a location");
+    for (pointer, value) in [
+        ("/items/0/relations/0/location/line_start", json!(0)),
+        ("/items/0/relations/0/location/revision", json!("main")),
+        ("/items/0/relations/0/location", json!(null)),
+        ("/items/0/relations/0/location", json!({})),
+    ] {
+        let mut doc = with.clone();
+        *doc.pointer_mut(pointer).unwrap() = value.clone();
+        both_judge(&doc, false, &format!("{pointer} = {value}"));
+    }
+    let mut backwards = with.clone();
+    backwards["items"][0]["relations"][0]["location"]["line_start"] = json!(30);
+    backwards["items"][0]["relations"][0]["location"]["line_end"] = json!(29);
+    assert!(decode::<IngestRequest>(&backwards).is_err());
+}
+
+#[test]
+fn a_claim_about_a_code_object_needs_its_location() {
+    // `commit`, `file` and `symbol` are the code objects (Object::is_code).
+    for object_type in ["commit", "file", "symbol"] {
+        let mut doc = relations_doc();
+        doc["items"][0]["object"]["type"] = json!(object_type);
+        both_judge(&doc, true, object_type);
+        doc["items"][0]["relations"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("location");
+        both_judge(
+            &doc,
+            false,
+            &format!("{object_type} claim without location"),
+        );
+    }
+    // Any other type may leave it out, even next to a claim that has one.
+    let mut mixed = issue_doc();
+    mixed["items"][0]["relations"] = json!([
+        relations_doc()["items"][0]["relations"][0].clone(),
+        issue_doc()["items"][0]["relations"][0].clone()
+    ]);
+    both_judge(
+        &mixed,
+        true,
+        "an issue with one located and one unlocated claim",
+    );
+}
+
+#[test]
+fn a_conflict_error_may_name_the_item_that_conflicts() {
+    let base = example("error.conflict-item.json");
+    for (value, ok) in [
+        (json!(0), true),
+        (json!(99), true),
+        (json!(4_294_967_295_u64), true),
+        (json!(4_294_967_296_u64), false),
+        (json!(-1), false),
+        (json!("2"), false),
+        (json!(null), false),
+        (json!(1.5), false),
+    ] {
+        let mut doc = base.clone();
+        doc["error"]["item"] = value.clone();
+        let schema = validator("error", &registry()).is_valid(&doc);
+        assert_eq!(schema, ok, "schema {value}");
+        assert_eq!(decode::<ErrorResponse>(&doc).is_ok(), ok, "Rust {value}");
+    }
+    // Without it the error is as it was.
+    let mut plain = base;
+    plain["error"].as_object_mut().unwrap().remove("item");
+    assert!(validator("error", &registry()).is_valid(&plain));
+    assert!(decode::<ErrorResponse>(&plain).is_ok());
+}
+
 #[test]
 fn error_codes_are_the_eight_documented_ones() {
     for code in [
@@ -1111,7 +1198,7 @@ const MAX_U32: u64 = 4_294_967_295;
 fn integer_limit(field: &str) -> u64 {
     match field {
         "version" | "config_version" | "line_start" | "line_end" | "max_excerpt_chars"
-        | "limit" | "deadline_ms" => MAX_U32,
+        | "limit" | "deadline_ms" | "item" => MAX_U32,
         "generation" | "policy_epoch" | "epoch" | "max_permission_age_seconds" => MAX_SAFE_INTEGER,
         other => panic!("integer field {other} has no limit in integer_limit"),
     }

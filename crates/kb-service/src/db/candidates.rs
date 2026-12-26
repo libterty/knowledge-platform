@@ -21,10 +21,11 @@ struct Edge<'a> {
     to_kind: &'a str,
     to_id: &'a str,
     rel_type: &'a str,
-    path: &'a str,
-    line_start: i32,
-    line_end: i32,
-    revision: &'a str,
+    // The location of the edge, or none for a claim about a non-code object.
+    path: Option<&'a str>,
+    line_start: Option<i32>,
+    line_end: Option<i32>,
+    revision: Option<&'a str>,
     resolution: &'a str,
     confidence: u64,
 }
@@ -43,16 +44,17 @@ fn line(number: u32) -> Result<i32, WriteError> {
 
 impl<'a> Edge<'a> {
     fn of_claim(claim: &'a RelationClaim) -> Result<Self, WriteError> {
+        let location = claim.location.as_ref();
         Ok(Self {
             from_kind: claim.from.kind.as_str(),
             from_id: claim.from.id.as_str(),
             to_kind: claim.to.kind.as_str(),
             to_id: claim.to.id.as_str(),
             rel_type: claim.relation_type.as_str(),
-            path: claim.location.path.as_str(),
-            line_start: line(claim.location.line_start.get())?,
-            line_end: line(claim.location.line_end.get())?,
-            revision: claim.location.revision.as_str(),
+            path: location.map(|l| l.path.as_str()),
+            line_start: location.map(|l| line(l.line_start.get())).transpose()?,
+            line_end: location.map(|l| line(l.line_end.get())).transpose()?,
+            revision: location.map(|l| l.revision.as_str()),
             resolution: resolution_text(claim.resolution),
             confidence: (claim.confidence + 0.0).to_bits(),
         })
@@ -65,10 +67,10 @@ impl<'a> Edge<'a> {
             to_kind: &row.to_kind,
             to_id: &row.to_id,
             rel_type: &row.rel_type,
-            path: &row.path,
+            path: row.path.as_deref(),
             line_start: row.line_start,
             line_end: row.line_end,
-            revision: &row.revision,
+            revision: row.revision.as_deref(),
             resolution: &row.resolution,
             confidence: (row.confidence + 0.0).to_bits(),
         }
@@ -88,10 +90,10 @@ struct Columns<'a> {
     to_kind: Vec<&'a str>,
     to_id: Vec<&'a str>,
     rel_type: Vec<&'a str>,
-    path: Vec<&'a str>,
-    line_start: Vec<i32>,
-    line_end: Vec<i32>,
-    revision: Vec<&'a str>,
+    path: Vec<Option<&'a str>>,
+    line_start: Vec<Option<i32>>,
+    line_end: Vec<Option<i32>>,
+    revision: Vec<Option<&'a str>>,
     resolution: Vec<&'a str>,
     confidence: Vec<f64>,
 }
@@ -162,10 +164,10 @@ struct StoredEdge {
     to_kind: String,
     to_id: String,
     rel_type: String,
-    path: String,
-    line_start: i32,
-    line_end: i32,
-    revision: String,
+    path: Option<String>,
+    line_start: Option<i32>,
+    line_end: Option<i32>,
+    revision: Option<String>,
     resolution: String,
     confidence: f64,
 }

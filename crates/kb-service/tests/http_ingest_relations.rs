@@ -176,6 +176,83 @@ async fn the_claims_of_a_new_item_are_stored_with_its_evidence_in_one_row_each()
     w.db.finish().await;
 }
 
+/// An item of an issue: not a code object, so its claims may have no location.
+fn issue_item(native_id: &str, relations: Vec<Value>) -> Value {
+    let mut item = ingest_item(native_id, &format!("content of {native_id}"));
+    item["relations"] = Value::Array(relations);
+    item
+}
+
+fn unlocated(to: &str) -> Value {
+    let mut c = claim(to, 1);
+    c.as_object_mut().unwrap().remove("location");
+    c
+}
+
+#[tokio::test]
+async fn a_claim_about_a_non_code_object_is_stored_without_a_location() {
+    let w = world().await;
+    let located = claim("C.run", 7);
+    let (status, body) = ingest(
+        &w,
+        &[issue_item(
+            "42",
+            vec![unlocated("B.run"), located, unlocated("B.run")],
+        )],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<(
+        String,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT to_id, path, line_start, line_end, revision FROM relation_candidates \
+             ORDER BY to_id",
+    )
+    .fetch_all(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("B.run".into(), None, None, None, None),
+            (
+                "C.run".into(),
+                Some("src/orders.rs".into()),
+                Some(7),
+                Some(8),
+                Some(REV.into())
+            ),
+        ]
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_item_that_conflicts_is_named_by_its_position_in_the_409() {
+    let w = world().await;
+    ingest(&w, &[issue_item("2", vec![])]).await;
+    let mut changed = issue_item("2", vec![]);
+    changed["content_digest"] = json!(format!("sha256:{}", "b".repeat(64)));
+    let before = footprint(&w).await;
+    let batch = [issue_item("1", vec![]), issue_item("3", vec![]), changed];
+    let (status, body) = ingest(&w, &batch).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let error = decode::<ErrorResponse>(&body).unwrap().error;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.item, Some(2));
+    // A fixed message: nothing of the item is repeated.
+    assert_eq!(
+        error.message.as_str(),
+        "an item conflicts with stored evidence; nothing was written"
+    );
+    assert_eq!(footprint(&w).await, before);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn an_item_without_claims_or_with_an_empty_list_stores_no_candidates() {
     let w = world().await;
@@ -539,6 +616,11 @@ async fn claims_that_break_a_contract_rule_are_a_400_and_write_nothing() {
     empty["relations"][0]["to"]["id"] = json!("");
     let mut null = base.clone();
     null["relations"] = Value::Null;
+    let mut no_location = base.clone();
+    no_location["relations"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("location");
     // A line number the database column (a 32 bit integer) can not hold.
     let mut huge = base.clone();
     huge["relations"][0]["location"]["line_start"] = json!(2_147_483_648_u64);
@@ -551,6 +633,7 @@ async fn claims_that_break_a_contract_rule_are_a_400_and_write_nothing() {
         ("unknown resolution", unknown),
         ("empty target", empty),
         ("null", null),
+        ("a code claim without a location", no_location),
         ("line over i32", huge),
     ] {
         let (status, body) = ingest(&w, &[item]).await;

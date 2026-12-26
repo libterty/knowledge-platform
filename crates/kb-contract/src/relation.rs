@@ -58,12 +58,17 @@ fn check_edge(location: &Location, confidence: f64) -> Result<(), ContractError>
             "location.line_end is before line_start".into(),
         ));
     }
-    if !(0.0..=1.0).contains(&confidence) {
-        return Err(ContractError::Invalid(
+    check_confidence(confidence)
+}
+
+fn check_confidence(confidence: f64) -> Result<(), ContractError> {
+    if (0.0..=1.0).contains(&confidence) {
+        Ok(())
+    } else {
+        Err(ContractError::Invalid(
             "confidence must be between 0 and 1".into(),
-        ));
+        ))
     }
-    Ok(())
 }
 
 impl Record for Relation {
@@ -82,23 +87,39 @@ pub struct RelationClaim {
     pub to: NodeRef,
     #[serde(rename = "type")]
     pub relation_type: NonEmpty,
-    pub location: Location,
+    /// Where the edge was found. Required when the claim is sent with a code object
+    /// ([`Object::is_code`]: `commit`, `file`, `symbol`), optional for any other object.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub location: Option<Location>,
     pub resolution: Resolution,
     pub confidence: f64,
 }
 
 impl RelationClaim {
-    /// The rules of a [`Relation`], and: for a code object, `location.revision` is the revision
-    /// of the object the claim is sent with.
+    /// The rules of a [`Relation`], and: a code object's claim has a location, and its
+    /// `location.revision` is the revision of the object the claim is sent with.
     ///
     /// # Errors
     /// Returns [`ContractError::Invalid`] when a rule is broken.
     pub fn validate(&self, object: &Object) -> Result<(), ContractError> {
-        check_edge(&self.location, self.confidence)?;
-        if object.is_code() && self.location.revision.as_str() != object.revision.as_str() {
-            return Err(ContractError::Invalid(
-                "location.revision of a claim must be the revision of its code object".into(),
-            ));
+        let invalid = |why: &str| Err(ContractError::Invalid(why.into()));
+        match &self.location {
+            Some(location) => {
+                check_edge(location, self.confidence)?;
+                if object.is_code() && location.revision.as_str() != object.revision.as_str() {
+                    return invalid(
+                        "location.revision of a claim must be the revision of its code object",
+                    );
+                }
+            }
+            None if object.is_code() => {
+                return invalid("a claim of a code object needs a location");
+            }
+            None => check_confidence(self.confidence)?,
         }
         Ok(())
     }

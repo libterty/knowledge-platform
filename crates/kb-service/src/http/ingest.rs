@@ -59,12 +59,17 @@ fn has_nul(item: &IngestItem) -> bool {
             c.to.kind.as_str(),
             c.to.id.as_str(),
             c.relation_type.as_str(),
-            c.location.path.as_str(),
         ]
     });
+    let paths = item
+        .relations
+        .iter()
+        .flatten()
+        .filter_map(|c| c.location.as_ref().map(|l| l.path.as_str()));
     own.into_iter()
         .chain(derivation)
         .chain(claims)
+        .chain(paths)
         .any(|text| text.contains('\0'))
 }
 
@@ -83,7 +88,9 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
         .map_err(write_error)?;
     let results = match outcome {
         BatchOutcome::Written(results) => results,
-        BatchOutcome::Conflict { .. } => return Err(ApiError::Conflict),
+        BatchOutcome::Conflict { index, .. } => {
+            return Err(ApiError::Conflict(u32::try_from(index).ok()));
+        }
     };
     let items = results
         .into_iter()
@@ -94,7 +101,7 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
                 status: match result.outcome {
                     WriteOutcome::Created => IngestStatus::Created,
                     WriteOutcome::Unchanged => IngestStatus::Unchanged,
-                    WriteOutcome::Conflict => return Err(ApiError::Conflict),
+                    WriteOutcome::Conflict => return Err(ApiError::Conflict(None)),
                 },
             })
         })

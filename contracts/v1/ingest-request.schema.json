@@ -85,7 +85,7 @@
           "retention",
           "content"
         ],
-        "description": "event_time is required unless the object is code. valid_to may not be earlier than valid_from; JSON Schema cannot say that, the Rust types check it.",
+        "description": "event_time is required unless the object is code. valid_to may not be earlier than valid_from; JSON Schema cannot say that, the Rust types check it. A relation claim of a code object must have a location.",
         "if": {
           "properties": {
             "object": {
@@ -111,6 +111,17 @@
           "required": [
             "event_time"
           ]
+        },
+        "then": {
+          "properties": {
+            "relations": {
+              "items": {
+                "required": [
+                  "location"
+                ]
+              }
+            }
+          }
         }
       },
       "minItems": 1,
