@@ -1,0 +1,20 @@
+//! Reproducible baseline for comparing a review with and without the knowledge base.
+//!
+//! Fixtures are synthetic data. Nothing in a fixture is executed, and nothing here uses the network.
+#![forbid(unsafe_code)]
+
+pub mod case;
+pub mod check;
+pub mod cli;
+pub mod error;
+pub mod external;
+pub mod format;
+pub mod gate;
+pub mod git;
+pub mod gitbuild;
+pub mod history;
+pub mod normalize;
+pub mod relpath;
+pub mod review_output;
+pub mod time;
+pub mod visibility;

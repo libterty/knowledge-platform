@@ -8,7 +8,10 @@
 
 ## 現況
 
-- repo 是 private。還沒有程式、沒有測試、沒有技術選型，只有文件與治理設定。
+- repo 準備公開，見下方「Owner 的決定」。
+- 技術選型：Rust（toolchain 與 clippy 嚴格度跟 repo-context-review 一致，見 `rust-toolchain.toml`、`Cargo.toml`）。Cargo workspace 的 crate 放在 `crates/`。
+- 服務用 axum + sqlx + PostgreSQL；契約的正本是 JSON Schema 檔，Rust 型別要用 contract test 對齊 schema。
+- repo-context-review 是 Rust binary，不能依賴這裡的 crate。它要讀的契約只能是 JSON Schema 加範例。
 - Issue 分兩批：
   - **#2–#21 是產品設計**（服務邊界、資料模型、同步、權限、各資料來源的接入）。
   - **#23–#29 是開源前置**（LICENSE、SECURITY、CONTRIBUTING、範本、CI、Makefile、repo 設定）。
@@ -57,14 +60,16 @@
 |---|---|
 | GH-Self-Runner 的 `SECURITY.md` | 整篇在講 runner pod 隔離、PAT、NetworkPolicy。這裡的威脅模型是上面那六條，要重寫。 |
 | CI 的 `paths-filter` 分流 | 那是因為它有 Ansible、Go、docs、rulesync 多條昂貴 pipeline。檢查跑得快的階段分流只是多一層會錯的設定。 |
-| dependabot 的語言 ecosystem | 這裡還沒有任何 manifest。先只開 `github-actions`，等 manifest 真的存在再加。 |
+| dependabot 的語言 ecosystem | 只開實際有 manifest 的：目前是 `github-actions` 和 `cargo`。 |
 
 GitHub Actions 一律用 commit SHA 釘住並註記版本號。已確認可用：
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-- uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+- uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 ```
+
 
 ## Owner 的決定
 

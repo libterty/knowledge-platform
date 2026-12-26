@@ -28,12 +28,49 @@ jobs:
           persist-credentials: false
       - run: make hygiene-check
 
+  rust-test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The runner's rustup reads rust-toolchain.toml and installs the pinned version.
+      - run: make rust-test
+
+  rust-lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: make rust-lint
+
+  rust-deny:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
   # The only required status check. Add every new job to needs; its name stays stable.
   # always(): a skipped required check counts as passing, so ci-ok must run even when a job fails.
   # The draft guard is the only exception: a draft cannot be merged.
   ci-ok:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [hygiene]
+    needs: [hygiene, rust-test, rust-lint, rust-deny]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
