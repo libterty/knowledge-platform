@@ -7,6 +7,12 @@
 //!
 //! One deadline covers the whole request: waiting for a connection, authentication, authorization
 //! and both reads. It starts when the handler starts. See [`Budget`].
+//!
+//! What a deadline means depends on how far the request got. Once the caller is authenticated and
+//! authorized, running out of time (or of connections) gives an empty answer with the gap
+//! `deadline_exceeded`. Before that point the service does not yet know who is asking or whether
+//! they may, so it never answers 200 and never 401 (a valid token must not look invalid): it is
+//! `503` with `Retry-After: 1`.
 
 use super::error::internal;
 use super::{ApiError, AppState, QUERY_BODY_LIMIT, authorization, decode_request, read_body};
@@ -26,6 +32,7 @@ use kb_contract::schema_tag::Tag;
 use kb_contract::{NonEmpty, QueryRequest, QueryResponse};
 use sqlx::postgres::PgConnection;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const DEFAULT_LIMIT: u32 = 50;
@@ -130,11 +137,18 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
         started,
         deadline: deadline_of(&bytes, state.query_max_ms),
     };
-    let work = answer(state, headers, &bytes, budget);
-    let response = match tokio::time::timeout(budget.remaining() + OUTER_GRACE, work).await {
+    // Set once authentication and authorization have succeeded. The outer timer drops the work
+    // from outside, so the work reports its progress through this cell.
+    let authorized = AtomicBool::new(false);
+    let work = answer(state, headers, &bytes, budget, &authorized);
+    let outcome = tokio::time::timeout(budget.remaining() + OUTER_GRACE, work).await;
+    let response = match outcome {
         Ok(Ok(response)) => response,
         Ok(Err(Stop::Api(error))) => return Err(error),
-        Ok(Err(Stop::Deadline)) | Err(_) => reply(Vec::new(), vec![GAP_DEADLINE_EXCEEDED]),
+        Ok(Err(Stop::Deadline)) | Err(_) if authorized.load(Ordering::Relaxed) => {
+            reply(Vec::new(), vec![GAP_DEADLINE_EXCEEDED])
+        }
+        Ok(Err(Stop::Deadline)) | Err(_) => return Err(ApiError::Unavailable),
     };
     serde_json::to_vec(&response).map_err(|_| internal("encode_error"))
 }
@@ -147,6 +161,7 @@ async fn answer(
     headers: &HeaderMap,
     bytes: &[u8],
     budget: Budget,
+    authorized: &AtomicBool,
 ) -> Result<QueryResponse, Stop> {
     let mut tx = tokio::time::timeout(budget.remaining(), state.pool.begin())
         .await
@@ -157,6 +172,7 @@ async fn answer(
         .ok_or(ApiError::Unauthorized)?;
     let request: QueryRequest = decode_request(bytes)?;
     authorize(&mut tx, budget, &principal, &request).await?;
+    authorized.store(true, Ordering::Relaxed);
     if request.snapshot.is_some() || request.revision.is_some() {
         // No snapshot exists yet, and a revision is never answered from the default branch.
         return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));

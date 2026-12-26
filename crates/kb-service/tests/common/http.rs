@@ -43,6 +43,37 @@ pub async fn post(
     (status, bytes.to_vec())
 }
 
+/// Like [`post`], with the `Retry-After` header too.
+pub async fn post_retry_after(
+    app: &Router,
+    path: &str,
+    token: Option<&str>,
+    body: &Value,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let mut request = Request::post(path);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            request
+                .body(Body::from(serde_json::to_vec(body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let retry = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, retry, bytes.to_vec())
+}
+
 pub async fn post_json(
     app: &Router,
     path: &str,

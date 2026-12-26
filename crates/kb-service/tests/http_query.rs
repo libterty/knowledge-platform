@@ -401,11 +401,11 @@ async fn a_slow_query_ends_at_the_deadline_with_an_empty_answer_and_a_gap() {
         .await
         .unwrap();
     let started = std::time::Instant::now();
-    let (status, body) = query(&w, &query_request("repo-17", &json!({"deadline_ms": 1}))).await;
+    let (status, body) = query(&w, &query_request("repo-17", &json!({"deadline_ms": 300}))).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
     // The cap applies even when the caller asks for more.
     let capped = post_json(
-        &app(&w.db, 50),
+        &app(&w.db, 300),
         "/v1/query",
         Some(&w.token),
         &query_request("repo-17", &json!({"deadline_ms": 60000})),
@@ -570,41 +570,33 @@ async fn max_excerpt_chars_is_the_total_for_the_whole_response() {
 }
 
 #[tokio::test]
-async fn a_full_pool_ends_at_the_deadline_with_an_empty_answer_not_a_500() {
+async fn a_full_pool_before_authorization_is_a_503_for_every_caller_never_a_200_or_a_401() {
     let w = world().await;
     ingest(&w, "42", "text").await;
     let pool = w.db.api_pool(1);
     let router = common::http::app_with_pool(pool.clone(), 5000);
     let held = pool.acquire().await.unwrap();
-    let started = std::time::Instant::now();
-    let (status, body) = post_json(
-        &router,
-        "/v1/query",
-        Some(&w.token),
-        &query_request("repo-17", &json!({"deadline_ms": 200})),
-    )
-    .await;
-    let elapsed = started.elapsed();
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let response: QueryResponse = decode(&body).unwrap();
-    assert!(response.items.is_empty() && !response.complete);
-    assert_eq!(
-        response.gaps.iter().map(|g| g.as_str()).collect::<Vec<_>>(),
-        ["deadline_exceeded"]
-    );
-    assert!(
-        elapsed < std::time::Duration::from_millis(1500),
-        "{elapsed:?}"
-    );
+    let request = query_request("repo-17", &json!({"deadline_ms": 200}));
+    // A valid token must not look invalid; an invalid one must not get an answer.
+    for token in [w.token.as_str(), "an-invalid-token"] {
+        let started = std::time::Instant::now();
+        let (status, retry_after, body) =
+            common::http::post_retry_after(&router, "/v1/query", Some(token), &request).await;
+        let elapsed = started.elapsed();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{token}");
+        assert_eq!(retry_after.as_deref(), Some("1"));
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"error":"unavailable"}"#
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "{elapsed:?}"
+        );
+    }
     drop(held);
-    // With a free connection, a real authentication failure is still a 401.
-    let (status, _) = post_json(
-        &router,
-        "/v1/query",
-        Some("wrong"),
-        &query_request("repo-17", &json!({})),
-    )
-    .await;
+    // With a free connection, a real authentication failure is a 401 as before.
+    let (status, _) = post_json(&router, "/v1/query", Some("an-invalid-token"), &request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     pool.close().await;
     w.db.finish().await;
