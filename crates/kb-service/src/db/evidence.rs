@@ -20,6 +20,7 @@
 //! use kb_service::db::evidence::write_evidence;
 //! ```
 
+use super::candidates;
 use super::revoke::{KIND_PURGE, lock_repository};
 use crate::TenantScope;
 use crate::evidence_id::evidence_id;
@@ -384,13 +385,14 @@ async fn insert_basis(
 
 /// Revokes the new evidence at once when an earlier revocation covers it: its object was revoked
 /// (every revision, also later ones) or something in its basis is revoked. Queues the purge.
+/// Returns whether it did.
 async fn revoke_if_covered(
     conn: &mut PgConnection,
     id: &str,
     binding_id: i64,
     binding: &BindingRow,
     item: &IngestItem,
-) -> Result<(), WriteError> {
+) -> Result<bool, WriteError> {
     let revoked = sqlx::query(
         "INSERT INTO revoked_evidence (evidence_id, repository_id, revocation_id) \
          SELECT $1, $2, x.revocation_id FROM ( \
@@ -419,7 +421,7 @@ async fn revoke_if_covered(
             .execute(conn)
             .await?;
     }
-    Ok(())
+    Ok(revoked.rows_affected() == 1)
 }
 
 /// Appends one piece of evidence to the binding of the authenticated client, and queues it for indexing.
@@ -433,6 +435,10 @@ async fn revoke_if_covered(
 /// stays as it is and nothing is queued. A check can keep evidence fresh and can tighten access;
 /// it cannot loosen it (see `acl_checks` in the migration). A check dated up to 60 seconds ahead of
 /// the database clock is stored as dated at the clock.
+///
+/// The relation claims of a new item are stored as candidates of its evidence, in the same
+/// transaction (see `candidates`); evidence that is revoked as it is written gets none. A known
+/// identity with the same digest but another set of claims is `Conflict`, like another digest.
 ///
 /// New evidence records the policy epoch its repository is at. When a revocation already covers it
 /// (its object was revoked, or something in its basis was) it is written and revoked at once.
@@ -510,6 +516,10 @@ pub async fn write_batch(
     Ok(BatchOutcome::Written(results))
 }
 
+fn claims_of(item: &IngestItem) -> &[kb_contract::RelationClaim] {
+    item.relations.as_deref().unwrap_or_default()
+}
+
 async fn write_item(
     scope: &TenantScope,
     tx: &mut PgConnection,
@@ -533,37 +543,50 @@ async fn write_item(
         insert_acl_check(tx, &id, binding.repository_id, item, checked_at).await?;
         enqueue(tx, binding.repository_id, &id).await?;
         insert_basis(tx, &id, binding_id, binding.repository_id, item).await?;
-        revoke_if_covered(tx, &id, binding_id, binding, item).await?;
+        // Evidence that is revoked as it is written gets no candidates: nobody could see them,
+        // and the purge would only delete them again.
+        if !revoke_if_covered(tx, &id, binding_id, binding, item).await? {
+            candidates::insert(tx, binding.repository_id, &id, claims_of(item)).await?;
+        }
         WriteOutcome::Created
     } else {
-        let stored = find_by_identity(scope, tx, binding_id, &item.source, &item.object)
-            .await?
-            .ok_or(WriteError::Invalid("evidence vanished during the write"))?;
-        // The stored row is the truth. An ID derived now that differs from it means a key in the
-        // ID (the repository's or the binding's) changed after the write: stop, write nothing.
-        if stored.evidence_id != id {
-            return Err(WriteError::Invalid(
-                "the repository or binding key changed since this evidence was written",
-            ));
-        }
-        if stored.content_digest == item.content_digest.as_str() {
-            insert_acl_check(
-                tx,
-                &stored.evidence_id,
-                binding.repository_id,
-                item,
-                checked_at,
-            )
-            .await?;
-            WriteOutcome::Unchanged
-        } else {
-            WriteOutcome::Conflict
-        }
+        resolve_existing(scope, tx, binding_id, binding, item, (&id, checked_at)).await?
     };
     Ok(WriteResult {
         evidence_id: id,
         outcome,
     })
+}
+
+/// The item's identity is already stored. The same digest and the same claims is `Unchanged` (and
+/// records the permission check); another digest, or another claim list (a changed item), is
+/// `Conflict`.
+async fn resolve_existing(
+    scope: &TenantScope,
+    tx: &mut PgConnection,
+    binding_id: i64,
+    binding: &BindingRow,
+    item: &IngestItem,
+    (id, checked_at): (&str, OffsetDateTime),
+) -> Result<WriteOutcome, WriteError> {
+    let stored = find_by_identity(scope, tx, binding_id, &item.source, &item.object)
+        .await?
+        .ok_or(WriteError::Invalid("evidence vanished during the write"))?;
+    // The stored row is the truth. An ID derived now that differs from it means a key in the
+    // ID (the repository's or the binding's) changed after the write: stop, write nothing.
+    if stored.evidence_id != id {
+        return Err(WriteError::Invalid(
+            "the repository or binding key changed since this evidence was written",
+        ));
+    }
+    let repository_id = binding.repository_id;
+    if stored.content_digest != item.content_digest.as_str()
+        || !candidates::same_as_stored(tx, repository_id, id, claims_of(item)).await?
+    {
+        return Ok(WriteOutcome::Conflict);
+    }
+    insert_acl_check(tx, id, repository_id, item, checked_at).await?;
+    Ok(WriteOutcome::Unchanged)
 }
 
 /// What the ingest path compares: which row an identity maps to and its digest. Not the body.

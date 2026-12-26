@@ -12,7 +12,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
-use kb_contract::{EvidenceId, IngestRequest, IngestResponse, IngestResult, IngestStatus};
+use kb_contract::{
+    EvidenceId, IngestItem, IngestRequest, IngestResponse, IngestResult, IngestStatus,
+};
 
 pub(super) async fn handle(
     State(state): State<AppState>,
@@ -30,6 +32,42 @@ pub(super) async fn handle(
     }
 }
 
+/// Every string of the item that reaches the database. PostgreSQL text can not hold a NUL
+/// character, and the database would answer with an error that is the caller's to fix, not ours.
+fn has_nul(item: &IngestItem) -> bool {
+    let object = &item.object;
+    let own = [
+        item.binding.as_str(),
+        item.source.provider.as_str(),
+        item.source.instance.as_str(),
+        object.object_type.as_str(),
+        object.native_id.as_str(),
+        object.revision.as_str(),
+        object.fragment.as_ref().map_or("", |f| f.as_str()),
+        item.acl_version.as_str(),
+        item.retention.policy.as_str(),
+        item.content.as_str(),
+    ];
+    let derivation = item
+        .derivation
+        .iter()
+        .flat_map(|d| [d.generator.name.as_str(), d.generator.version.as_str()]);
+    let claims = item.relations.iter().flatten().flat_map(|c| {
+        [
+            c.from.kind.as_str(),
+            c.from.id.as_str(),
+            c.to.kind.as_str(),
+            c.to.id.as_str(),
+            c.relation_type.as_str(),
+            c.location.path.as_str(),
+        ]
+    });
+    own.into_iter()
+        .chain(derivation)
+        .chain(claims)
+        .any(|text| text.contains('\0'))
+}
+
 async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let principal = principal(state, headers).await?;
     let Role::Connector { binding_id } = principal.role else {
@@ -37,6 +75,9 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     };
     let bytes = read_body(headers, body, INGEST_BODY_LIMIT, state.body_read_timeout).await?;
     let request: IngestRequest = decode_request(&bytes)?;
+    if request.items.iter().any(has_nul) {
+        return Err(ApiError::InvalidRequest);
+    }
     let outcome = write_batch(&principal.scope, &state.pool, binding_id, &request.items)
         .await
         .map_err(write_error)?;

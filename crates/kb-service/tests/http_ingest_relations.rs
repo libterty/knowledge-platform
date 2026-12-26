@@ -1,0 +1,579 @@
+#![cfg(feature = "db-tests")]
+// Test code: a failed unwrap is the failure report. clippy.toml only relaxes this inside #[test] functions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
+//! Relation claims in `POST /v1/ingest`: written as candidates with the evidence, when the item is
+//! new. Through the real router and a real database. The data is synthetic.
+
+mod common;
+use axum::http::StatusCode;
+use common::TestDb;
+use common::http::{ago, app, ingest_item, ingest_request, post, post_json};
+use kb_contract::schema_tag::decode;
+use kb_contract::{ErrorCode, ErrorResponse, IngestResponse, IngestStatus};
+use kb_service::worker::{Outcome, run_once};
+use serde_json::{Value, json};
+
+const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+struct World {
+    db: TestDb,
+    repository: i64,
+    token: String,
+}
+
+async fn world() -> World {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    let binding = db
+        .binding(
+            repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
+    let token = db.connector("tenant-a", binding).await;
+    World {
+        db,
+        repository,
+        token,
+    }
+}
+
+/// An item of a code object, so its claims name the object's revision.
+fn code_item(native_id: &str, relations: Vec<Value>) -> Value {
+    let mut item = ingest_item(native_id, &format!("content of {native_id}"));
+    item["object"] = json!({"type": "file", "native_id": native_id, "revision": REV});
+    item["relations"] = Value::Array(relations);
+    item
+}
+
+fn claim(to: &str, line: u32) -> Value {
+    json!({
+        "from": {"kind": "symbol", "id": "OrderService.create"},
+        "to": {"kind": "symbol", "id": to},
+        "type": "calls",
+        "location": {"path": "src/orders.rs", "line_start": line, "line_end": line + 1, "revision": REV},
+        "resolution": "resolved",
+        "confidence": 0.75
+    })
+}
+
+async fn ingest(w: &World, items: &[Value]) -> (StatusCode, Value) {
+    post_json(
+        &app(&w.db, 5000),
+        "/v1/ingest",
+        Some(&w.token),
+        &ingest_request(items),
+    )
+    .await
+}
+
+async fn count(w: &World, table: &'static str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+/// Every table a write touches, so "nothing was written" is one comparison.
+async fn footprint(w: &World) -> Vec<i64> {
+    let mut sizes = Vec::new();
+    for table in [
+        "evidence",
+        "acl_checks",
+        "outbox",
+        "evidence_basis",
+        "revoked_evidence",
+        "relation_candidates",
+    ] {
+        sizes.push(count(w, table).await);
+    }
+    sizes
+}
+
+async fn candidates_of(w: &World, native_id: &str) -> Vec<(String, String, String, i32, i32, f64)> {
+    sqlx::query_as(
+        "SELECT c.to_id, c.rel_type, c.resolution, c.line_start, c.line_end, c.confidence \
+         FROM relation_candidates c JOIN evidence e USING (evidence_id) \
+         WHERE e.native_id = $1 ORDER BY c.line_start, c.to_id",
+    )
+    .bind(native_id)
+    .fetch_all(&w.db.owner)
+    .await
+    .unwrap()
+}
+
+fn status_of(body: &Value) -> Vec<IngestStatus> {
+    decode::<IngestResponse>(body)
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.status)
+        .collect()
+}
+
+fn error_code(body: &Value) -> ErrorCode {
+    decode::<ErrorResponse>(body).unwrap().error.code
+}
+
+#[tokio::test]
+async fn the_claims_of_a_new_item_are_stored_with_its_evidence_in_one_row_each() {
+    let w = world().await;
+    let item = code_item("src/a.rs", vec![claim("B.run", 10), claim("C.run", 20)]);
+    let (status, body) = ingest(&w, &[item]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&body), [IngestStatus::Created]);
+    assert_eq!(
+        candidates_of(&w, "src/a.rs").await,
+        [
+            (
+                "B.run".into(),
+                "calls".into(),
+                "resolved".into(),
+                10,
+                11,
+                0.75
+            ),
+            (
+                "C.run".into(),
+                "calls".into(),
+                "resolved".into(),
+                20,
+                21,
+                0.75
+            ),
+        ]
+    );
+    let row: (String, String, String, String, String, i64) = sqlx::query_as(
+        "SELECT from_kind, from_id, to_kind, path, revision, repository_id FROM relation_candidates \
+         ORDER BY line_start LIMIT 1",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "symbol".into(),
+            "OrderService.create".into(),
+            "symbol".into(),
+            "src/orders.rs".into(),
+            REV.into(),
+            w.repository
+        )
+    );
+    // Nothing reaches `relations`: a candidate is not a relation.
+    assert_eq!(count(&w, "relations").await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_item_without_claims_or_with_an_empty_list_stores_no_candidates() {
+    let w = world().await;
+    let (status, _) = ingest(
+        &w,
+        &[ingest_item("1", "plain"), code_item("src/empty.rs", vec![])],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count(&w, "relation_candidates").await, 0);
+    assert_eq!(count(&w, "evidence").await, 2);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_same_claim_twice_in_an_item_is_one_candidate() {
+    let w = world().await;
+    let item = code_item(
+        "src/a.rs",
+        vec![claim("B.run", 10), claim("B.run", 10), claim("B.run", 11)],
+    );
+    let (status, _) = ingest(&w, &[item]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(candidates_of(&w, "src/a.rs").await.len(), 2);
+    // Claims that differ only in confidence are two claims, not one.
+    let mut other = claim("B.run", 30);
+    other["confidence"] = json!(0.25);
+    let (status, _) = ingest(
+        &w,
+        &[code_item("src/b.rs", vec![claim("B.run", 30), other])],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(candidates_of(&w, "src/b.rs").await.len(), 2);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn sending_an_unchanged_item_again_with_the_same_claims_writes_nothing_new() {
+    let w = world().await;
+    let item = code_item("src/a.rs", vec![claim("B.run", 10), claim("C.run", 20)]);
+    ingest(&w, std::slice::from_ref(&item)).await;
+    let before = footprint(&w).await;
+    // Same set in another order, with a duplicate.
+    let again = code_item(
+        "src/a.rs",
+        vec![claim("C.run", 20), claim("B.run", 10), claim("C.run", 20)],
+    );
+    let (status, body) = ingest(&w, &[again]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
+    let after = footprint(&w).await;
+    // Only the permission check is new, as for any unchanged item.
+    assert_eq!(
+        after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<_>>(),
+        [0, 1, 0, 0, 0, 0]
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_unchanged_item_with_different_claims_is_a_conflict_for_the_whole_batch() {
+    let w = world().await;
+    let original = code_item("src/a.rs", vec![claim("B.run", 10), claim("C.run", 20)]);
+    ingest(&w, std::slice::from_ref(&original)).await;
+    let before = footprint(&w).await;
+
+    let mut changed_confidence = claim("B.run", 10);
+    changed_confidence["confidence"] = json!(0.76);
+    let mut changed_resolution = claim("B.run", 10);
+    changed_resolution["resolution"] = json!("inferred");
+    let cases: [(&str, Vec<Value>); 6] = [
+        (
+            "an extra claim",
+            vec![claim("B.run", 10), claim("C.run", 20), claim("D.run", 30)],
+        ),
+        ("a claim less", vec![claim("B.run", 10)]),
+        ("none", vec![]),
+        (
+            "another confidence",
+            vec![changed_confidence, claim("C.run", 20)],
+        ),
+        (
+            "another resolution",
+            vec![changed_resolution, claim("C.run", 20)],
+        ),
+        (
+            "another target",
+            vec![claim("B.run", 10), claim("X.run", 20)],
+        ),
+    ];
+    for (what, relations) in cases {
+        // A new item first in the batch: it must not be written either.
+        let batch = [
+            code_item("src/new.rs", vec![claim("N.run", 1)]),
+            code_item("src/a.rs", relations),
+        ];
+        let (status, body) = ingest(&w, &batch).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
+        assert_eq!(error_code(&body), ErrorCode::Conflict, "{what}");
+        assert_eq!(footprint(&w).await, before, "{what} wrote something");
+    }
+    // An item sent without the field counts as no claims.
+    let mut omitted = original.clone();
+    omitted.as_object_mut().unwrap().remove("relations");
+    let (status, _) = ingest(&w, &[omitted]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(footprint(&w).await, before);
+    // And the other way round: an item stored without claims does not take them later.
+    ingest(&w, &[code_item("src/plain.rs", vec![])]).await;
+    let before = footprint(&w).await;
+    let (status, _) = ingest(&w, &[code_item("src/plain.rs", vec![claim("B.run", 1)])]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(footprint(&w).await, before);
+    w.db.finish().await;
+}
+
+async fn revoke_object(w: &World, native_id: &str) {
+    let policy = w.db.policy("tenant-a", w.repository).await;
+    let (status, body) = post_json(
+        &app(&w.db, 5000),
+        "/v1/revoke",
+        Some(&policy),
+        &json!({
+            "schema": "revoke-request/v1", "target": "object", "binding": "tracker-east",
+            "object": {"type": "file", "native_id": native_id, "revision": REV},
+            "reason": "owner request (synthetic)", "effective_at": ago(5)
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn evidence_revoked_when_it_is_written_keeps_no_candidates() {
+    let w = world().await;
+    // Revoke first (the object is known to the revocation ledger, not yet to the evidence table).
+    ingest(&w, &[code_item("src/gone.rs", vec![])]).await;
+    revoke_object(&w, "src/gone.rs").await;
+    // A later revision of the same object is written revoked at once (see revoke_if_covered).
+    let mut later = code_item("src/gone.rs", vec![claim("B.run", 10)]);
+    later["object"]["revision"] = json!("b".repeat(40));
+    later["relations"][0]["location"]["revision"] = json!("b".repeat(40));
+    let (status, body) = ingest(&w, &[later.clone()]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&body), [IngestStatus::Created]);
+    assert_eq!(count(&w, "revoked_evidence").await, 2);
+    assert_eq!(count(&w, "relation_candidates").await, 0);
+    // Sending it again, even with other claims, is not a conflict: nothing visible is there to differ.
+    let mut again = later;
+    again["relations"] = json!([]);
+    let (status, body) = ingest(&w, &[again]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
+    assert_eq!(count(&w, "relation_candidates").await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn revoking_evidence_hides_its_candidates_from_a_resend_and_the_purge_deletes_them() {
+    let w = world().await;
+    ingest(
+        &w,
+        &[
+            code_item("src/gone.rs", vec![claim("B.run", 10), claim("C.run", 20)]),
+            code_item("src/kept.rs", vec![claim("B.run", 10)]),
+        ],
+    )
+    .await;
+    assert_eq!(count(&w, "relation_candidates").await, 3);
+    revoke_object(&w, "src/gone.rs").await;
+    // Rows are still there until the worker purges, but a resend does not compare against them.
+    assert_eq!(count(&w, "relation_candidates").await, 3);
+    let (status, body) = ingest(&w, &[code_item("src/gone.rs", vec![claim("Z.run", 1)])]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
+    assert_eq!(count(&w, "relation_candidates").await, 3);
+
+    // The queue holds two index jobs and the purge; run all of them.
+    let mut done = 0;
+    while run_once(&w.db.worker).await.unwrap() == Outcome::Done {
+        done += 1;
+    }
+    assert_eq!(done, 3);
+    assert!(candidates_of(&w, "src/gone.rs").await.is_empty());
+    assert_eq!(candidates_of(&w, "src/kept.rs").await.len(), 1);
+    assert_eq!(count(&w, "evidence").await, 2);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_target_in_another_repository_is_stored_as_text_and_matched_to_nothing() {
+    let w = world().await;
+    let other_repository =
+        w.db.repository("tenant-b", "example-org", "scm.example.invalid", "repo-99")
+            .await;
+    let other_binding =
+        w.db.binding(
+            other_repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
+    let other_token = w.db.connector("tenant-b", other_binding).await;
+    let (status, _) = post_json(
+        &app(&w.db, 5000),
+        "/v1/ingest",
+        Some(&other_token),
+        &ingest_request(&[code_item("src/b.rs", vec![claim("Secret.node", 1)])]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let foreign_id: String =
+        sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE repository_id = $1")
+            .bind(other_repository)
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap();
+
+    // Repository A points at B's node name and at B's evidence ID.
+    let item = code_item(
+        "src/a.rs",
+        vec![
+            claim("Secret.node", 5),
+            claim(&foreign_id, 6),
+            claim("repo-99/Secret.node", 7),
+        ],
+    );
+    let (status, body) = ingest(&w, &[item]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let per_repository: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT repository_id, count(*) FROM relation_candidates GROUP BY 1 ORDER BY 1",
+    )
+    .fetch_all(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        per_repository,
+        [(w.repository, 3), (other_repository, 1)]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    // Every candidate cites evidence of its own repository.
+    let crossed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM relation_candidates c JOIN evidence e USING (evidence_id) \
+         WHERE e.repository_id <> c.repository_id",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(crossed, 0);
+    // B's own candidates did not change.
+    let b: Vec<String> =
+        sqlx::query_scalar("SELECT to_id FROM relation_candidates WHERE repository_id = $1")
+            .bind(other_repository)
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(b, ["Secret.node"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_request_over_eight_mebibytes_of_claims_is_refused_with_413_and_writes_nothing() {
+    let w = world().await;
+    // 100 items of 1000 claims is far over the 8 MiB body limit.
+    let claims: Vec<Value> = (1..=1000).map(|n| claim("Some.target", n)).collect();
+    let items: Vec<Value> = (0..100)
+        .map(|n| code_item(&format!("src/{n}.rs"), claims.clone()))
+        .collect();
+    let body = serde_json::to_vec(&ingest_request(&items)).unwrap();
+    assert!(body.len() > 8 * 1024 * 1024, "{} bytes", body.len());
+    let (status, bytes) = post(&app(&w.db, 5000), "/v1/ingest", Some(&w.token), body).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error_code(&error), ErrorCode::PayloadTooLarge);
+    assert_eq!(footprint(&w).await, [0; 6]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn many_candidates_in_one_request_are_all_stored() {
+    let w = world().await;
+    // 20 items of 1000 claims is about 7 MiB: under the limit, and 20 000 rows.
+    let claims: Vec<Value> = (1..=1000).map(|n| claim("Some.target", n)).collect();
+    let items: Vec<Value> = (0..20)
+        .map(|n| code_item(&format!("src/{n}.rs"), claims.clone()))
+        .collect();
+    let body = serde_json::to_vec(&ingest_request(&items)).unwrap();
+    assert!(body.len() < 8 * 1024 * 1024, "{} bytes", body.len());
+    let (status, bytes) = post(&app(&w.db, 5000), "/v1/ingest", Some(&w.token), body).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(count(&w, "relation_candidates").await, 20_000);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_string_with_a_nul_character_is_a_400_and_writes_nothing() {
+    let w = world().await;
+    let base = code_item("src/a.rs", vec![claim("B.run", 10)]);
+    let pointers = [
+        "/relations/0/from/kind",
+        "/relations/0/from/id",
+        "/relations/0/to/kind",
+        "/relations/0/to/id",
+        "/relations/0/type",
+        "/relations/0/location/path",
+        "/content",
+        "/binding",
+        "/acl_version",
+        "/object/native_id",
+        "/object/type",
+        "/retention/policy",
+        "/source/provider",
+    ];
+    for pointer in pointers {
+        let mut item = base.clone();
+        *item.pointer_mut(pointer).unwrap() = json!("before\u{0}after");
+        let (status, body) = ingest(&w, &[item]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{pointer}: {body}");
+        assert_eq!(error_code(&body), ErrorCode::InvalidRequest, "{pointer}");
+        assert_eq!(footprint(&w).await, [0; 6], "{pointer} wrote something");
+    }
+    // The NUL in the second item stops the batch.
+    let mut second = base.clone();
+    second["relations"][0]["to"]["id"] = json!("x\u{0}");
+    second["object"]["native_id"] = json!("src/b.rs");
+    let (status, _) = ingest(&w, &[code_item("src/ok.rs", vec![]), second]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(footprint(&w).await, [0; 6]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn claims_that_break_a_contract_rule_are_a_400_and_write_nothing() {
+    let w = world().await;
+    let base = code_item("src/a.rs", vec![claim("B.run", 10)]);
+    let mut too_many = base.clone();
+    too_many["relations"] = Value::Array(vec![claim("B.run", 10); 1001]);
+    let mut wrong_revision = base.clone();
+    wrong_revision["relations"][0]["location"]["revision"] = json!("b".repeat(40));
+    let mut backwards = base.clone();
+    backwards["relations"][0]["location"]["line_end"] = json!(5);
+    let mut confidence = base.clone();
+    confidence["relations"][0]["confidence"] = json!(1.5);
+    let mut unknown = base.clone();
+    unknown["relations"][0]["resolution"] = json!("guess");
+    let mut empty = base.clone();
+    empty["relations"][0]["to"]["id"] = json!("");
+    let mut null = base.clone();
+    null["relations"] = Value::Null;
+    // A line number the database column (a 32 bit integer) can not hold.
+    let mut huge = base.clone();
+    huge["relations"][0]["location"]["line_start"] = json!(2_147_483_648_u64);
+    huge["relations"][0]["location"]["line_end"] = json!(2_147_483_649_u64);
+    for (what, item) in [
+        ("1001 claims", too_many),
+        ("another revision", wrong_revision),
+        ("line_end before line_start", backwards),
+        ("confidence 1.5", confidence),
+        ("unknown resolution", unknown),
+        ("empty target", empty),
+        ("null", null),
+        ("line over i32", huge),
+    ] {
+        let (status, body) = ingest(&w, &[item]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+        assert_eq!(footprint(&w).await, [0; 6], "{what} wrote something");
+    }
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_reader_cannot_write_claims() {
+    let w = world().await;
+    let reader =
+        w.db.reader("tenant-a", w.repository, &["review"], &["self"])
+            .await;
+    let (status, _) = post_json(
+        &app(&w.db, 5000),
+        "/v1/ingest",
+        Some(&reader),
+        &ingest_request(&[code_item("src/a.rs", vec![claim("B.run", 1)])]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(footprint(&w).await, [0; 6]);
+    w.db.finish().await;
+}
