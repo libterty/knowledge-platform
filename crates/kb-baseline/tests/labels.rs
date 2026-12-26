@@ -80,6 +80,35 @@ fn ids_must_be_names_and_unique() {
 }
 
 #[test]
+fn report_ranges_in_one_file_must_not_overlap() {
+    let overlap = |a: (u32, u32), b: (u32, u32), path_b: &str| {
+        let mut v = valid();
+        v["labels"][0]["anchor"]["line_start"] = json!(a.0);
+        v["labels"][0]["anchor"]["line_end"] = json!(a.1);
+        v["labels"][1] = json!({
+            "id": "second", "kind": "report",
+            "anchor": {"path": path_b, "line_start": b.0, "line_end": b.1}
+        });
+        parse(&v)
+    };
+    let msg = overlap((1, 3), (2, 5), "orders/consumer.py").expect_err("overlap");
+    assert!(msg.contains("labels[1]"), "{msg}");
+    assert!(!msg.contains("second"), "{msg}");
+    assert!(overlap((1, 3), (3, 5), "orders/consumer.py").is_err());
+    assert!(overlap((2, 3), (1, 5), "orders/consumer.py").is_err());
+    // Touching ranges, other files, and other kinds may sit side by side.
+    assert!(overlap((1, 3), (4, 5), "orders/consumer.py").is_ok());
+    assert!(overlap((1, 3), (2, 5), "orders/producer.py").is_ok());
+    let mut v = valid();
+    v["labels"][1]["anchor"] =
+        json!({"path": "orders/consumer.py", "line_start": 3, "line_end": 4});
+    assert!(
+        parse(&v).is_ok(),
+        "a suppress label may overlap a report label"
+    );
+}
+
+#[test]
 fn line_ranges_start_at_one_and_do_not_run_backwards() {
     rejects(|v| v["labels"][0]["anchor"]["line_start"] = json!(0));
     rejects(|v| {

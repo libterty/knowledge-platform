@@ -316,3 +316,30 @@ impl ParsePath for str {
         kb_baseline::relpath::RelPath::parse(self).expect("path")
     }
 }
+
+#[test]
+fn the_order_of_the_findings_does_not_change_the_score() {
+    let two = json!({"id": "second", "kind": "report",
+        "anchor": {"path": "orders/consumer.py", "line_start": 5, "line_end": 7}});
+    let labels = labels(&[two]);
+    let lines_in = |lines: &[u32]| {
+        with_findings(|f| {
+            let first = f[0].clone();
+            f.clear();
+            for line in lines {
+                let mut one = first.clone();
+                one.anchor.line = *line;
+                f.push(one);
+            }
+        })
+    };
+    let seen = |lines: &[u32]| {
+        let s = score_of(&labels, &lines_in(lines), &[]);
+        (s.hits, s.false_positives, s.correct())
+    };
+    for lines in [[3, 3, 6], [3, 6, 3], [6, 3, 3], [3, 9, 6], [9, 6, 3]] {
+        let mut reversed = lines;
+        reversed.reverse();
+        assert_eq!(seen(&lines), seen(&reversed), "{lines:?}");
+    }
+}

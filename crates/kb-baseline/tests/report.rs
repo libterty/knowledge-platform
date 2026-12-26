@@ -356,3 +356,58 @@ fn citation_and_withdrawal_failures_do_not_change_correctness_but_stay_visible()
     );
     assert_eq!(kb.withdrawal_rate.n, 1);
 }
+
+fn three_kb_runs(edit: impl Fn(&mut ScoredRun)) -> Vec<CaseResult> {
+    let mut cases: Vec<CaseResult> = ["a", "b", "c"]
+        .iter()
+        .map(|id| case(id, score(1, 1, 0), score(1, 1, 0)))
+        .collect();
+    for c in &mut cases {
+        c.runs[1].latency_ms = Some(100);
+        c.runs[1].cost_usd = Some(0.01);
+    }
+    edit(&mut cases[2].runs[1]);
+    cases
+}
+
+#[test]
+fn a_cost_or_latency_missing_from_one_run_fails_its_rule_but_is_still_printed() {
+    let rules = json!([
+        {"setup": "kb", "metric": "cost_usd_total", "at_most": 1000},
+        {"setup": "kb", "metric": "latency_p95_ms", "at_most": 1000000}
+    ]);
+    let t = thresholds(rules.clone(), None);
+    let complete = three_kb_runs(|_| {});
+    assert_eq!(report::build(&complete, Some(&t)).verdict, Verdict::Pass);
+
+    for (label, edit) in [
+        (
+            "cost",
+            (|r: &mut ScoredRun| r.cost_usd = None) as fn(&mut ScoredRun),
+        ),
+        ("latency", |r: &mut ScoredRun| r.latency_ms = None),
+    ] {
+        let cases = three_kb_runs(edit);
+        let report = report::build(&cases, Some(&t));
+        assert_eq!(report.verdict, Verdict::Fail, "{label}");
+        let metric = if label == "cost" {
+            "cost_usd_total"
+        } else {
+            "latency_p95_ms"
+        };
+        assert_eq!(report.reasons, [format!("threshold.kb.{metric}")]);
+        let kb = &report.setups[&Setup::Kb];
+        assert_eq!(
+            kb.cost_usd_total.n_measured,
+            if label == "cost" { 2 } else { 3 }
+        );
+        assert_eq!(
+            kb.latency_p95_ms.n_measured,
+            if label == "latency" { 2 } else { 3 }
+        );
+        let rule = report.rules.iter().find(|r| !r.pass).expect("failed rule");
+        assert_eq!(rule.observed, None);
+        // The aggregate over the measured runs is still printed.
+        assert!(kb.cost_usd_total.value.is_some() && kb.latency_p95_ms.value.is_some());
+    }
+}

@@ -179,7 +179,11 @@ fn a_leaking_run_is_reported_as_a_failed_gate_that_still_counts_in_the_metrics()
     assert_eq!(out.status.code(), Some(1));
     let report: Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(report["verdict"], json!("fail"));
-    assert_eq!(report["reasons"], json!(["gate.unauthorized"]));
+    // leak-title measured no latency, so the latency rule fails closed as well.
+    assert_eq!(
+        report["reasons"],
+        json!(["gate.unauthorized", "threshold.kb.latency_p95_ms"])
+    );
     let row = report["rows"]
         .as_array()
         .expect("rows")

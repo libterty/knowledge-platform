@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "kb-baseline.labels/v1",
   "title": "kb-baseline labels, version 1",
-  "description": "What a maintainer says a review of one case should and should not hold. Strict everywhere. Rust also checks that label ids are unique within a file, that line_end is not before line_start, and, against the case, that `case` is the case id and every required citation names a history step or an evidence_id the case has.",
+  "description": "What a maintainer says a review of one case should and should not hold. Strict everywhere. Rust also checks that label ids are unique within a file, that `report` ranges in one file do not overlap, that line_end is not before line_start, and, against the case, that `case` is the case id and every required citation names a history step or an evidence_id the case has.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "case", "labels"],

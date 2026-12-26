@@ -70,7 +70,35 @@ impl Labels {
                 .validate(&mut seen)
                 .map_err(|reason| format!("labels[{index}]: {reason}"))?;
         }
+        labels.check_report_overlap()?;
         Ok(labels)
+    }
+
+    /// Two `report` ranges in one file must not overlap, or which label a finding hits would depend
+    /// on the order of the findings. `suppress` and `withdraw` ranges may overlap: a finding goes to
+    /// a `report` label first, and a withdrawn concern is matched on its own, so neither depends on order.
+    fn check_report_overlap(&self) -> Result<(), String> {
+        let reports = self
+            .labels
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.kind == LabelKind::Report);
+        let mut seen: Vec<&Label> = Vec::new();
+        for (index, label) in reports {
+            let (a, path) = (&label.anchor, &label.anchor.path);
+            let clash = seen.iter().any(|b| {
+                b.anchor.path == *path
+                    && a.line_start <= b.anchor.line_end
+                    && b.anchor.line_start <= a.line_end
+            });
+            if clash {
+                return Err(format!(
+                    "labels[{index}]: the range overlaps an earlier `report` label in the same file"
+                ));
+            }
+            seen.push(label);
+        }
+        Ok(())
     }
 
     /// Reads `labels.json` of the case directory and cross-checks it against the case.

@@ -57,10 +57,16 @@ impl SetupSummary {
             Metric::CitationResolvedRate => self.citation_resolved_rate.rate,
             Metric::CaseAccuracy => self.case_accuracy.rate,
             Metric::FalsePositivesPerRun => self.false_positives_per_run.value,
-            Metric::LatencyP95Ms => self.latency_p95_ms.value.map(|ms| ms as f64),
-            Metric::CostUsdTotal => self.cost_usd_total.value,
+            // A p95 or a total over some of the runs says nothing about all of them, so a rule on it
+            // fails closed unless every run measured it. The report still prints the partial value.
+            Metric::LatencyP95Ms => complete(&self.latency_p95_ms, self.runs).map(|ms| ms as f64),
+            Metric::CostUsdTotal => complete(&self.cost_usd_total, self.runs),
         }
     }
+}
+
+fn complete<T: Copy>(m: &Measured<T>, runs: u64) -> Option<T> {
+    m.value.filter(|_| m.n_measured == runs)
 }
 
 #[derive(Debug, Serialize)]
