@@ -97,3 +97,12 @@ pub fn data_case_dir(name: &str) -> PathBuf {
 pub fn run_path(name: &str) -> PathBuf {
     crate_dir().join(format!("tests/data/runs/{name}.json"))
 }
+
+pub fn load_gates() -> kb_baseline::case::LoadedCase {
+    kb_baseline::case::LoadedCase::load(&data_case_dir("gates")).expect("gates case loads")
+}
+
+pub fn run(name: &str) -> kb_baseline::review_output::ReviewOutput {
+    let text = std::fs::read_to_string(run_path(name)).expect("read run");
+    kb_baseline::review_output::ReviewOutput::parse(&text).expect("run parses")
+}
