@@ -20,7 +20,7 @@ impl RelPath {
     pub fn parse(text: &str) -> Result<Self, String> {
         match reject_reason(text) {
             None => Ok(Self(text.to_owned())),
-            Some(reason) => Err(format!("invalid path {text:?}: {reason}")),
+            Some(reason) => Err(format!("invalid path: {reason}")),
         }
     }
 

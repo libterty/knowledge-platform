@@ -82,9 +82,9 @@ impl History {
         self.check_branch_collisions()?;
         let mut earlier: HashMap<&str, &Step> = HashMap::new();
         let mut tips: HashMap<&str, &str> = HashMap::new();
-        for step in &self.steps {
+        for (index, step) in self.steps.iter().enumerate() {
             step.validate(&earlier, &tips)
-                .map_err(|reason| format!("step {:?}: {reason}", step.name))?;
+                .map_err(|reason| format!("steps[{index}]: {reason}"))?;
             earlier.insert(&step.name, step);
             tips.insert(&step.branch, &step.name);
         }
@@ -92,9 +92,9 @@ impl History {
         match self
             .steps
             .iter()
-            .find(|step| !seen.insert(step.name.as_str()))
+            .position(|step| !seen.insert(step.name.as_str()))
         {
-            Some(dup) => Err(format!("step name {:?} is used twice", dup.name)),
+            Some(index) => Err(format!("steps[{index}]: `name` is used twice")),
             None => Ok(()),
         }
     }
@@ -106,17 +106,14 @@ impl History {
     /// Paths are ASCII (see `RelPath`), so ASCII lowercase is a complete comparison.
     fn check_case_collisions(&self) -> Result<(), String> {
         let mut seen: HashMap<String, &str> = HashMap::new();
-        for step in &self.steps {
+        for (index, step) in self.steps.iter().enumerate() {
             let paths = step.write.keys().chain(&step.delete).map(RelPath::as_str);
             for path in paths {
                 let ends = path.match_indices('/').map(|(at, _)| at);
                 for prefix in ends.chain([path.len()]).filter_map(|end| path.get(..end)) {
                     let first = *seen.entry(prefix.to_ascii_lowercase()).or_insert(prefix);
                     if first != prefix {
-                        return Err(format!(
-                            "step {:?}: paths {first:?} and {prefix:?} differ only in case",
-                            step.name
-                        ));
+                        return Err(format!("steps[{index}]: two paths differ only in case"));
                     }
                 }
             }
@@ -133,7 +130,7 @@ impl History {
         let mut spelling: HashMap<String, &str> = HashMap::new();
         let mut leaves: HashSet<String> = HashSet::new();
         let mut dirs: HashSet<String> = HashSet::new();
-        for step in &self.steps {
+        for (index, step) in self.steps.iter().enumerate() {
             let branch = step.branch.as_str();
             let ends = branch.match_indices('/').map(|(at, _)| at);
             for end in ends.chain([branch.len()]) {
@@ -143,10 +140,7 @@ impl History {
                 let key = prefix.to_ascii_lowercase();
                 let first = *spelling.entry(key.clone()).or_insert(prefix);
                 if first != prefix {
-                    return Err(format!(
-                        "step {:?}: branches {first:?} and {prefix:?} differ only in case",
-                        step.name
-                    ));
+                    return Err(format!("steps[{index}]: two branches differ only in case"));
                 }
                 let is_leaf = end == branch.len();
                 let clash = if is_leaf {
@@ -156,8 +150,7 @@ impl History {
                 };
                 if clash {
                     return Err(format!(
-                        "step {:?}: branch {prefix:?} is also the directory of another branch",
-                        step.name
+                        "steps[{index}]: a branch is also the directory of another branch"
                     ));
                 }
                 if is_leaf {
@@ -181,7 +174,7 @@ impl Step {
             return Err("name must be lowercase letters, digits and `-`".to_owned());
         }
         if !valid_branch(&self.branch) {
-            return Err(format!("invalid branch name {:?}", self.branch));
+            return Err("invalid branch name".to_owned());
         }
         if self.message.is_empty() || self.message.contains('\0') {
             return Err("message must be non-empty text without NUL".to_owned());
@@ -189,12 +182,12 @@ impl Step {
         if !valid_sha(&self.expected_sha) {
             return Err("expected_sha must be 40 lowercase hex digits".to_owned());
         }
-        if let Some(source) = self
+        if self
             .write
             .values()
-            .find(|src| !src.as_str().starts_with(FILES_DIR))
+            .any(|src| !src.as_str().starts_with(FILES_DIR))
         {
-            return Err(format!("write source {source} must be under `{FILES_DIR}`"));
+            return Err(format!("a write source must be under `{FILES_DIR}`"));
         }
         self.validate_parent(earlier, tips)
     }
@@ -213,15 +206,14 @@ impl Step {
         };
         let parent = earlier
             .get(parent_name)
-            .ok_or_else(|| format!("parent {parent_name:?} is not an earlier step"))?;
+            .ok_or_else(|| "`parent` is not an earlier step".to_owned())?;
         if self.date < parent.date {
-            return Err(format!("date is older than its parent {parent_name:?}"));
+            return Err("`date` is older than its parent's".to_owned());
         }
         match tips.get(self.branch.as_str()) {
-            Some(tip) if *tip != parent_name => Err(format!(
-                "branch {:?} is at step {tip:?}, not at its parent {parent_name:?}",
-                self.branch
-            )),
+            Some(tip) if *tip != parent_name => {
+                Err("the branch is at another step than the parent".to_owned())
+            }
             _ => Ok(()),
         }
     }

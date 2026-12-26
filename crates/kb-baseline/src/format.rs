@@ -2,17 +2,35 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use serde_json::error::Category;
+
+/// Where and what kind of JSON error this is, without its message. serde's own message repeats the
+/// value it refused (an unknown variant, a field name, the text of a bad date), and a file may hold
+/// restricted text, so only the position and the category are reported.
+pub fn describe(err: &serde_json::Error) -> String {
+    let what = match err.classify() {
+        Category::Io => "could not be read",
+        Category::Syntax => "is not valid JSON",
+        Category::Data => "does not match the format",
+        Category::Eof => "ends too early",
+    };
+    format!(
+        "line {}, column {}: the file {what}",
+        err.line(),
+        err.column()
+    )
+}
 
 /// Checks the `schema` marker first, so an unknown major version gets its own message
 /// instead of a confusing complaint about fields, then reads the strict type.
 pub fn parse<T: DeserializeOwned>(kind: &str, text: &str) -> Result<T, String> {
-    let value: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    let value: Value = serde_json::from_str(text).map_err(|err| describe(&err))?;
     let found = value
         .get("schema")
         .and_then(Value::as_str)
         .ok_or_else(|| "missing string field `schema`".to_owned())?;
     check_version(kind, found)?;
-    serde_json::from_str(text).map_err(|err| err.to_string())
+    serde_json::from_str(text).map_err(|err| describe(&err))
 }
 
 fn check_version(kind: &str, found: &str) -> Result<(), String> {
@@ -23,10 +41,10 @@ fn check_version(kind: &str, found: &str) -> Result<(), String> {
     match found.strip_prefix(&format!("kb-baseline.{kind}/v")) {
         Some(major) if !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()) => {
             Err(format!(
-                "unsupported major version {major} in schema {found:?}; this build reads major version 1 only"
+                "unsupported major version {major} in `schema`; this build reads major version 1 only"
             ))
         }
-        _ => Err(format!("schema must be {expected:?}, found {found:?}")),
+        _ => Err(format!("schema must be {expected:?}")),
     }
 }
 

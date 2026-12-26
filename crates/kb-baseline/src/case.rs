@@ -133,7 +133,7 @@ impl LoadedCase {
         for (field, name) in [("base", &self.case.base), ("head", &self.case.head)] {
             if self.history.step(name).is_none() {
                 return Err(format!(
-                    "`{field}` names step {name:?}, which history.json does not have"
+                    "`{field}` names a step that history.json does not have"
                 ));
             }
         }

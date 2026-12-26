@@ -100,10 +100,7 @@ impl External {
 impl Evidence {
     fn validate(&self, current_epoch: u64) -> Result<(), String> {
         if self.schema != "evidence/v1" {
-            return Err(format!(
-                "schema must be \"evidence/v1\", found {:?}",
-                self.schema
-            ));
+            return Err("`schema` must be \"evidence/v1\"".to_owned());
         }
         let required = [
             ("scope.tenant", &self.scope.tenant),

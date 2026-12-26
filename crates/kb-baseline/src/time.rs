@@ -21,9 +21,7 @@ impl Timestamp {
         if valid(text.as_bytes()) {
             Ok(Self(text.to_owned()))
         } else {
-            Err(format!(
-                "invalid timestamp {text:?}: expected UTC YYYY-MM-DDTHH:MM:SSZ with a real date"
-            ))
+            Err("invalid timestamp: expected UTC YYYY-MM-DDTHH:MM:SSZ with a real date".to_owned())
         }
     }
 
