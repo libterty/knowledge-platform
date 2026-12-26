@@ -12,7 +12,9 @@ mod common;
 use common::TestDb;
 use kb_contract::{NonEmpty, Object, RepoRef, Timestamp};
 use kb_service::TenantScope;
-use kb_service::db::query::{Filter, GAP_PERMISSION_UNVERIFIED, Window, find};
+use kb_service::db::query::{
+    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, excerpt, find, recheck,
+};
 use kb_service::db::search::index_evidence;
 
 const NOW: &str = "2026-01-10T00:00:00Z";
@@ -151,6 +153,7 @@ fn filter<'a>(
         window,
         objects,
         text,
+        purpose: "review",
         limit: 50,
     }
 }
@@ -825,5 +828,410 @@ async fn a_stale_row_past_its_retention_is_not_a_gap() {
     )
     .await;
     assert!(found.is_empty() && gaps.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn find_returns_the_binding_and_source_the_response_needs() {
+    let w = world().await;
+    sqlx::query(
+        "UPDATE source_bindings SET external_model = true, model_regions = '{region-a,region-b}'",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(
+        &TenantScope::for_tests("tenant-a"),
+        &mut conn,
+        &filter(&r, &window, None, None),
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let row = found.items.first().unwrap();
+    assert_eq!(row.binding_key, "tracker-east");
+    assert_eq!(row.source_provider, "tracker");
+    assert_eq!(row.source_instance, "tracker-east.example.invalid");
+    assert!(row.external_model);
+    assert_eq!(row.model_regions, ["region-a", "region-b"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn evidence_of_another_purpose_is_invisible_and_leaves_no_gap() {
+    let w = world().await;
+    put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    // A stale row of a binding with another purpose must not show up as a gap either.
+    let other =
+        w.db.binding(
+            w.repository,
+            "onboarding-docs",
+            ("docs", "docs.example.invalid"),
+            300,
+        )
+        .await;
+    sqlx::query("UPDATE source_bindings SET purposes = '{onboarding}' WHERE binding_id = $1")
+        .bind(other)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    put(
+        &w.db,
+        w.repository,
+        other,
+        &Ev {
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            ..ev("b-1")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let review = filter(&r, &window, None, None);
+    assert_eq!(
+        ids(&w, &scope, &review).await,
+        (vec!["a-1".to_owned()], vec![])
+    );
+    let onboarding = Filter {
+        purpose: "onboarding",
+        ..review
+    };
+    assert_eq!(
+        ids(&w, &scope, &onboarding).await,
+        (vec![], vec![GAP_PERMISSION_UNVERIFIED])
+    );
+    let nobody = Filter {
+        purpose: "marketing",
+        ..review
+    };
+    assert_eq!(ids(&w, &scope, &nobody).await, (vec![], vec![]));
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn recheck_drops_what_turned_stale_after_the_first_read() {
+    let w = world().await;
+    let id = put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let scope = TenantScope::for_tests("tenant-a");
+    let kept = |now: &'static str| {
+        let (r, scope, w, id) = (&r, &scope, &w, id.clone());
+        async move {
+            let window = Window {
+                as_of: None,
+                now: ts(now),
+            };
+            let mut conn = w.db.api.acquire().await.unwrap();
+            recheck(scope, &mut conn, r, &window, "review", &[id])
+                .await
+                .unwrap()
+        }
+    };
+    // Checked a minute before NOW, maximum age 300 seconds: fresh at NOW, stale 10 minutes later.
+    assert_eq!(kept(NOW).await.len(), 1);
+    assert!(kept("2026-01-10T00:10:00Z").await.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn recheck_is_scoped_to_the_tenant_the_repository_and_the_purpose() {
+    let w = world().await;
+    let id = put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let ask = |tenant: &str, repo: &RepoRef, purpose: &'static str| {
+        let scope = TenantScope::for_tests(tenant);
+        let id = id.clone();
+        let window = &window;
+        let pool = &w.db.api;
+        let repo = repo.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            recheck(&scope, &mut conn, &repo, window, purpose, &[id])
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(ask("tenant-a", &r, "review").await.len(), 1);
+    assert!(ask("tenant-b", &r, "review").await.is_empty());
+    assert!(
+        ask(
+            "tenant-a",
+            &repo("scm.example.invalid", "repo-18"),
+            "review"
+        )
+        .await
+        .is_empty()
+    );
+    assert!(ask("tenant-a", &r, "onboarding").await.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_binding_with_several_purposes_is_visible_to_each_and_to_no_other() {
+    let w = world().await;
+    sqlx::query("UPDATE source_bindings SET purposes = '{review,onboarding}'")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    put(&w.db, w.repository, w.binding, &ev("a-1")).await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            acl_checked_at: "2026-01-01T00:00:00Z",
+            ..ev("stale")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    for purpose in ["review", "onboarding"] {
+        let f = Filter {
+            purpose,
+            ..filter(&r, &window, None, None)
+        };
+        assert_eq!(
+            ids(&w, &scope, &f).await,
+            (vec!["a-1".to_owned()], vec![GAP_PERMISSION_UNVERIFIED]),
+            "{purpose}"
+        );
+    }
+    let other = Filter {
+        purpose: "marketing",
+        ..filter(&r, &window, None, None)
+    };
+    assert_eq!(ids(&w, &scope, &other).await, (vec![], vec![]));
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let kept = recheck(
+        &scope,
+        &mut conn,
+        &r,
+        &window,
+        "onboarding",
+        &[ids_of(&w).await],
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 1);
+    drop(conn);
+    w.db.finish().await;
+}
+
+async fn ids_of(w: &World) -> String {
+    sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE native_id = 'a-1'")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn recipient_settings_tightened_after_the_first_read_apply_at_sharing() {
+    use kb_contract::Recipient;
+    use kb_service::share::{ShareContext, share};
+    let w = world().await;
+    sqlx::query("UPDATE source_bindings SET external_model = true, model_regions = '{region-a}'")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "secret text",
+            ..ev("a-1")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert!(found.items.first().unwrap().external_model);
+    // The owner closes the binding to external models between the two reads.
+    sqlx::query("UPDATE source_bindings SET external_model = false")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let ids: Vec<String> = found
+        .items
+        .iter()
+        .map(|row| row.evidence_id.clone())
+        .collect();
+    let checked = recheck(&scope, &mut conn, &r, &window, "review", &ids)
+        .await
+        .unwrap();
+    drop(conn);
+    let rows = apply_recheck(found.items, checked);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows.first().unwrap().external_model);
+    let model = Recipient {
+        recipient_type: ne("model"),
+        provider: None,
+        region: Some(ne("region-a")),
+    };
+    let shared = share(
+        rows,
+        &ShareContext {
+            tenant: "tenant-a",
+            repo: &r,
+            recipients: &[model],
+            max_excerpt_chars: None,
+            reason: "recent",
+        },
+    );
+    let item = shared.items.first().unwrap();
+    assert_eq!(item.excerpt, None);
+    assert_eq!(
+        item.excerpt_withheld.as_ref().map(|w| w.as_str()),
+        Some("recipient")
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_sensitivity_tightened_after_the_first_read_withholds_the_excerpt() {
+    use kb_contract::Recipient;
+    use kb_service::share::{ShareContext, share};
+    let w = world().await;
+    let id = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "secret text",
+            ..ev("a-1")
+        },
+    )
+    .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert_eq!(found.items.first().unwrap().sensitivity, "internal");
+    // A later permission check marks the evidence restricted, between the two reads.
+    sqlx::query(
+        "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+         SELECT evidence_id, repository_id, 'acl-2', acl_checked_at, 'restricted' FROM evidence WHERE evidence_id = $1",
+    )
+    .bind(&id)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    let ids = vec![id];
+    let checked = recheck(&scope, &mut conn, &r, &window, "review", &ids)
+        .await
+        .unwrap();
+    drop(conn);
+    assert_eq!(checked.first().unwrap().sensitivity, "restricted");
+    let rows = apply_recheck(found.items, checked);
+    let person = Recipient {
+        recipient_type: ne("person"),
+        provider: None,
+        region: None,
+    };
+    let shared = share(
+        rows,
+        &ShareContext {
+            tenant: "tenant-a",
+            repo: &r,
+            recipients: &[person],
+            max_excerpt_chars: None,
+            reason: "recent",
+        },
+    );
+    let item = shared.items.first().unwrap();
+    assert_eq!(item.excerpt, None);
+    assert_eq!(
+        item.excerpt_withheld.as_ref().map(|w| w.as_str()),
+        Some("sensitivity")
+    );
+    assert!(shared.incomplete);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_find_carries_no_body_and_an_excerpt_is_cut_in_the_database() {
+    let w = world().await;
+    let huge: &'static str = Box::leak("word ".repeat(400_000).into_boxed_str()); // 2 MB
+    let id = put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: huge,
+            ..ev("big")
+        },
+    )
+    .await;
+    put(
+        &w.db,
+        w.repository,
+        w.binding,
+        &Ev {
+            body: "",
+            ..ev("empty")
+        },
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, source_instance, \
+         object_type, native_id, revision, locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, \
+         acl_version, acl_checked_at, policy_epoch, retention_policy) \
+         SELECT 'ev-' || repeat('9', 64), repository_id, binding_id, source_provider, source_instance, object_type, 'null-body', \
+         revision, locator, content_digest, retrieved_at, recorded_at, valid_from, sensitivity, acl_version, acl_checked_at, \
+         policy_epoch, retention_policy FROM evidence WHERE native_id = 'big'",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    w.db.first_acl_check(&format!("ev-{}", "9".repeat(64)))
+        .await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let window = at_now();
+    let scope = TenantScope::for_tests("tenant-a");
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let found = find(&scope, &mut conn, &filter(&r, &window, None, None))
+        .await
+        .unwrap();
+    assert_eq!(found.items.len(), 3);
+    assert!(
+        found.items.iter().all(|row| row.body.is_none()),
+        "no body travels with the metadata"
+    );
+    let has: std::collections::BTreeMap<&str, bool> = found
+        .items
+        .iter()
+        .map(|row| (row.native_id.as_str(), row.has_body))
+        .collect();
+    assert!(has["big"]);
+    assert!(!has["empty"]);
+    assert!(!has["null-body"]);
+    // The database cuts the excerpt: at most the characters asked for, on character boundaries.
+    let cut = excerpt(&scope, &mut conn, &id, 800).await.unwrap().unwrap();
+    assert_eq!(cut.chars().count(), 800);
+    assert!(huge.starts_with(&cut));
+    assert_eq!(
+        excerpt(&scope, &mut conn, &id, 3).await.unwrap().as_deref(),
+        Some("wor")
+    );
+    // Another tenant gets nothing, even by ID.
+    let other = TenantScope::for_tests("tenant-b");
+    assert_eq!(excerpt(&other, &mut conn, &id, 800).await.unwrap(), None);
+    drop(conn);
     w.db.finish().await;
 }

@@ -11,6 +11,10 @@ use crate::snapshot::SnapshotState;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+/// The most bytes of `content` one item may carry (512 KiB). A text longer than this can not be
+/// indexed for search, so it is refused at the door.
+pub const MAX_CONTENT_BYTES: usize = 512 * 1024;
+
 /// Most items one ingest request may carry.
 pub const MAX_INGEST_ITEMS: usize = 100;
 
@@ -57,6 +61,9 @@ pub struct IngestItem {
     pub content: String,
 }
 
+/// A batch of 1 to [`MAX_INGEST_ITEMS`] items, each with at most [`MAX_CONTENT_BYTES`] of content.
+/// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
+/// batch of items near the per-item limit holds fewer than 100.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestRequest {
     pub schema: Tag<IngestRequest>,
@@ -69,6 +76,13 @@ impl Record for IngestRequest {
     fn validate(&self) -> Result<(), ContractError> {
         if self.items.is_empty() || self.items.len() > MAX_INGEST_ITEMS {
             return Err(invalid("items must hold 1 to 100 entries"));
+        }
+        if self
+            .items
+            .iter()
+            .any(|item| item.content.len() > MAX_CONTENT_BYTES)
+        {
+            return Err(invalid("content is longer than 524288 bytes"));
         }
         self.items.iter().try_for_each(|item| {
             check_evidence_parts(
@@ -174,12 +188,16 @@ pub struct QueryRequest {
         deserialize_with = "crate::optional::present",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Everyone and everything that will receive the result, a model included. Omitted or empty:
+    /// the response carries locators only and no excerpt.
     pub recipients: Option<Vec<Recipient>>,
     #[serde(
         default,
         deserialize_with = "crate::optional::present",
         skip_serializing_if = "Option::is_none"
     )]
+    /// The total characters of excerpt in the whole response, shared by its items in order. The
+    /// service applies its own default and maximum.
     pub max_excerpt_chars: Option<NonZeroU32>,
     #[serde(
         default,

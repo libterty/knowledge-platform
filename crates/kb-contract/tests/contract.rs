@@ -657,6 +657,44 @@ fn an_unknown_claim_state_is_accepted_and_does_not_apply() {
 }
 
 #[test]
+fn ingest_content_is_limited_in_bytes() {
+    let registry = registry();
+    let schema = validator("ingest-request", &registry);
+    let base = example("ingest-request.json");
+    let with = |content: String| {
+        let mut doc = base.clone();
+        doc["items"][0]["content"] = Value::String(content);
+        doc
+    };
+    let limit = MAX_CONTENT_BYTES;
+    // Text of one byte per character: schema and Rust agree on the limit.
+    for (len, ok) in [(0, true), (limit, true), (limit + 1, false)] {
+        let doc = with("a".repeat(len));
+        assert_eq!(schema.is_valid(&doc), ok, "schema, {len} bytes");
+        assert_eq!(
+            decode::<IngestRequest>(&doc).is_ok(),
+            ok,
+            "Rust, {len} bytes"
+        );
+    }
+    // Three bytes per character: the limit is in bytes, so Rust refuses what a character count lets through.
+    let at = with("訂".repeat(limit / 3));
+    assert!(decode::<IngestRequest>(&at).is_ok());
+    let over = with("訂".repeat(limit / 3 + 1));
+    assert!(decode::<IngestRequest>(&over).is_err());
+    assert!(
+        schema.is_valid(&over),
+        "the schema counts characters, not bytes"
+    );
+    // The item that is over the limit fails the whole request, wherever it is.
+    let mut last = base.clone();
+    let item = base["items"][0].clone();
+    last["items"] = json!([item.clone(), item]);
+    last["items"][1]["content"] = Value::String("a".repeat(limit + 1));
+    assert!(decode::<IngestRequest>(&last).is_err());
+}
+
+#[test]
 fn ingest_batches_hold_one_to_one_hundred_items() {
     let registry = registry();
     let schema = validator("ingest-request", &registry);
@@ -692,6 +730,34 @@ fn a_binding_needs_a_positive_permission_age() {
         .remove("max_permission_age_seconds");
     assert!(!schema.is_valid(&missing));
     assert!(decode::<SourceBinding>(&missing).is_err());
+}
+
+#[test]
+fn a_binding_lists_one_or_more_distinct_non_empty_purposes() {
+    let registry = registry();
+    let schema = validator("source-binding", &registry);
+    let base = example("source-binding.tracker-east.json");
+    for (value, ok) in [
+        (json!(["review"]), true),
+        (json!(["review", "onboarding"]), true),
+        (json!([]), false),
+        (json!(["review", "review"]), false),
+        (json!([""]), false),
+        (json!("review"), false),
+        (json!(null), false),
+    ] {
+        let mut doc = base.clone();
+        doc["purposes"] = value.clone();
+        assert_eq!(schema.is_valid(&doc), ok, "schema {value}");
+        assert_eq!(decode::<SourceBinding>(&doc).is_ok(), ok, "Rust {value}");
+    }
+    // The old single `purpose` is not accepted in place of the list.
+    let mut old = base;
+    let object = old.as_object_mut().unwrap();
+    object.remove("purposes");
+    object.insert("purpose".into(), json!("review"));
+    assert!(!schema.is_valid(&old));
+    assert!(decode::<SourceBinding>(&old).is_err());
 }
 
 #[test]

@@ -90,13 +90,24 @@ pub struct EvidenceRow {
     pub evidence_id: String,
     pub repository_id: i64,
     pub binding_id: i64,
+    pub binding_key: String,
+    pub source_provider: String,
+    pub source_instance: String,
+    /// What the binding allows its recipients (see migration 0002), read with the row so the
+    /// decision to share an excerpt uses the same state as the decision to find it.
+    pub external_model: bool,
+    pub model_regions: Vec<String>,
     pub object_type: String,
     pub native_id: String,
     pub revision: String,
     pub fragment: String,
     pub locator: String,
     pub content_digest: String,
+    /// The body, or its first characters. A query leaves it `None` and the excerpt step fills it in
+    /// for the rows that may be shared (see `query::excerpt`): a body can be 512 KiB.
     pub body: Option<String>,
+    /// Whether the stored body is there and not empty. Read without reading the body.
+    pub has_body: bool,
     pub retrieved_at: OffsetDateTime,
     pub event_time: Option<OffsetDateTime>,
     pub recorded_at: OffsetDateTime,
@@ -324,26 +335,92 @@ pub async fn write_evidence(
     item: &IngestItem,
     policy_epoch: u64,
 ) -> Result<WriteResult, WriteError> {
+    match write_batch(
+        scope,
+        pool,
+        binding_id,
+        std::slice::from_ref(item),
+        policy_epoch,
+    )
+    .await?
+    {
+        BatchOutcome::Written(mut results) => results
+            .pop()
+            .ok_or(WriteError::Invalid("no result for the item")),
+        BatchOutcome::Conflict { evidence_id, .. } => Ok(WriteResult {
+            evidence_id,
+            outcome: WriteOutcome::Conflict,
+        }),
+    }
+}
+
+/// What [`write_batch`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchOutcome {
+    /// Every item was written, in the order given. The transaction is committed.
+    Written(Vec<WriteResult>),
+    /// The item at `index` has the identity of stored evidence with another digest. Nothing of the
+    /// batch was written, not even the items before it.
+    Conflict { index: usize, evidence_id: String },
+}
+
+/// Writes all items of one request to one binding in a single transaction: all of them, or none.
+/// Each item is handled as [`write_evidence`] does. The first conflict or error ends the batch and
+/// rolls everything back.
+///
+/// # Errors
+/// As [`write_evidence`], for any item. Nothing is written then.
+pub async fn write_batch(
+    scope: &TenantScope,
+    pool: &PgPool,
+    binding_id: i64,
+    items: &[IngestItem],
+    policy_epoch: u64,
+) -> Result<BatchOutcome, WriteError> {
     let epoch = i64::try_from(policy_epoch).map_err(|_| WriteError::Invalid("policy_epoch"))?;
     let mut tx = pool.begin().await?;
     let binding = load_binding(scope, &mut tx, binding_id).await?;
+    let mut results = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let result = write_item(scope, &mut tx, binding_id, &binding, item, epoch).await?;
+        if result.outcome == WriteOutcome::Conflict {
+            // Dropping the transaction rolls it back.
+            return Ok(BatchOutcome::Conflict {
+                index,
+                evidence_id: result.evidence_id,
+            });
+        }
+        results.push(result);
+    }
+    tx.commit().await?;
+    Ok(BatchOutcome::Written(results))
+}
+
+async fn write_item(
+    scope: &TenantScope,
+    tx: &mut PgConnection,
+    binding_id: i64,
+    binding: &BindingRow,
+    item: &IngestItem,
+    epoch: i64,
+) -> Result<WriteResult, WriteError> {
     if item.binding.as_str() != binding.binding_key
         || item.source.provider.as_str() != binding.provider
         || item.source.instance.as_str() != binding.source_instance
     {
         return Err(WriteError::BindingMismatch);
     }
-    let checked_at = checked_at_to_store(&mut tx, item).await?;
-    let id = derive_id(scope, &binding, item)?;
-    let outcome = if insert_evidence(&mut tx, &id, binding_id, &binding, item, epoch, checked_at)
+    let checked_at = checked_at_to_store(tx, item).await?;
+    let id = derive_id(scope, binding, item)?;
+    let outcome = if insert_evidence(tx, &id, binding_id, binding, item, epoch, checked_at)
         .await?
         .is_some()
     {
-        insert_acl_check(&mut tx, &id, binding.repository_id, item, checked_at).await?;
-        enqueue(&mut tx, binding.repository_id, &id).await?;
+        insert_acl_check(tx, &id, binding.repository_id, item, checked_at).await?;
+        enqueue(tx, binding.repository_id, &id).await?;
         WriteOutcome::Created
     } else {
-        let stored = find_by_identity(scope, &mut tx, binding_id, &item.source, &item.object)
+        let stored = find_by_identity(scope, tx, binding_id, &item.source, &item.object)
             .await?
             .ok_or(WriteError::Invalid("evidence vanished during the write"))?;
         // The stored row is the truth. An ID derived now that differs from it means a key in the
@@ -355,7 +432,7 @@ pub async fn write_evidence(
         }
         if stored.content_digest == item.content_digest.as_str() {
             insert_acl_check(
-                &mut tx,
+                tx,
                 &stored.evidence_id,
                 binding.repository_id,
                 item,
@@ -367,7 +444,6 @@ pub async fn write_evidence(
             WriteOutcome::Conflict
         }
     };
-    tx.commit().await?;
     Ok(WriteResult {
         evidence_id: id,
         outcome,

@@ -135,7 +135,7 @@ async fn the_api_can_read_what_it_serves_and_append_evidence_and_outbox() {
 #[tokio::test]
 async fn the_worker_cannot_read_clients_or_write_evidence() {
     let f = fixture().await;
-    let hash = random_token_hash(&f.db.owner).await;
+    let hash = random_token_hash(&f.db.owner).await.1;
     sqlx::query("INSERT INTO api_clients (tenant_key, kind, binding_id, token_sha256) VALUES ('tenant-a', 'connector', $1, $2)")
         .bind(f.binding)
         .bind(hash)

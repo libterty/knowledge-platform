@@ -1,0 +1,118 @@
+//! The HTTP API: `POST /v1/query` and `POST /v1/ingest`.
+//!
+//! Each request is handled in the same order: authenticate from the header alone, then read the
+//! body up to a limit and a time, then decode and validate it, then authorize, then touch the data.
+//! A caller that is not known never gets a body buffered or parsed. (A query reads its body just
+//! before it authenticates, because the body carries its deadline; a request with no usable bearer
+//! token is still refused before that.)
+//!
+//! What the proxy in front must do. This service reads a body for at most [`BODY_READ_TIMEOUT`],
+//! but it sets no timeout on reading the request headers and no limit on connections or on requests
+//! per client, so a reverse proxy MUST: terminate TLS, enforce a header read timeout, cap the number
+//! of connections, and rate-limit per client. The service listens on loopback by default for that
+//! reason.
+
+mod error;
+mod ingest;
+mod query;
+
+use crate::auth::{Principal, authenticate};
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, header};
+use axum::routing::post;
+use kb_contract::error::ContractError;
+use kb_contract::schema_tag::{Record, decode};
+use serde::de::DeserializeOwned;
+use sqlx::postgres::PgPool;
+use std::time::Duration;
+
+pub use error::ApiError;
+
+/// The largest query body. A query names a repository, a few filters and at most some hundreds of objects.
+const QUERY_BODY_LIMIT: usize = 64 * 1024;
+/// The largest ingest body: 8 MiB for the whole request, whatever the items hold. An item may carry
+/// up to 512 KiB of content (the contract's limit), so a full batch of 100 would not fit; the
+/// request is refused with 413 instead. Raising this to hold 100 full items would let one request
+/// take about 50 MiB of memory.
+const INGEST_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+/// How long a request body may take to arrive, from the first byte the handler waits for to the
+/// last. A client that sends the headers and then stalls is answered with 408 and freed.
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct AppState {
+    /// A pool connected as `kb_api`.
+    pub pool: PgPool,
+    /// The longest a query may run, in milliseconds: the cap on `deadline_ms` and the deadline of a
+    /// query that names none.
+    pub query_max_ms: u64,
+    /// How long a request body may take to arrive; [`BODY_READ_TIMEOUT`] unless a test says otherwise.
+    pub body_read_timeout: Duration,
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new(pool: PgPool, query_max_ms: u64) -> Self {
+        Self {
+            pool,
+            query_max_ms,
+            body_read_timeout: BODY_READ_TIMEOUT,
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/v1/query", post(query::handle))
+        .route("/v1/ingest", post(ingest::handle))
+        .with_state(state)
+}
+
+/// The `Authorization` header as text, if there is one and it is text.
+fn authorization(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+}
+
+/// The principal behind the `Authorization` header. A missing, unreadable or unknown header is the
+/// same `Unauthorized`.
+async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
+    authenticate(&state.pool, authorization(headers))
+        .await
+        .map_err(|_| error::internal("auth_db_error"))?
+        .ok_or(ApiError::Unauthorized)
+}
+
+/// The body, if it is no longer than `limit` bytes and arrives within `timeout`. A stream that
+/// breaks counts as too large.
+async fn read_body(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Bytes, ApiError> {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    if declared.is_some_and(|length| length > limit) {
+        return Err(ApiError::PayloadTooLarge);
+    }
+    tokio::time::timeout(timeout, axum::body::to_bytes(body, limit))
+        .await
+        .map_err(|_| ApiError::RequestTimeout)?
+        .map_err(|_| ApiError::PayloadTooLarge)
+}
+
+/// Decodes a request. Only a version this service does not speak is told apart; for every other
+/// failure the answer is the same fixed text, because the parser's message repeats the input.
+fn decode_request<T: Record + DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
+    let value = serde_json::from_slice(bytes).map_err(|_| ApiError::InvalidRequest)?;
+    decode(&value).map_err(|error| match error {
+        ContractError::UnsupportedMajor { .. } => ApiError::UnsupportedSchemaVersion,
+        _ => ApiError::InvalidRequest,
+    })
+}

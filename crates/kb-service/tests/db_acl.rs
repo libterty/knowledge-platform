@@ -159,6 +159,7 @@ async fn read_at(w: &World, now: i64) -> (Vec<EvidenceRow>, Vec<&'static str>) {
             window: &window,
             objects: None,
             text: None,
+            purpose: "review",
             limit: 50,
         },
     )
@@ -390,6 +391,7 @@ async fn evidence_written_just_now_is_found_by_a_query_at_the_same_second() {
             window: &window,
             objects: None,
             text: None,
+            purpose: "review",
             limit: 50,
         },
     )

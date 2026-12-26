@@ -12,7 +12,9 @@ mod common;
 use common::TestDb;
 use kb_contract::IngestItem;
 use kb_service::TenantScope;
-use kb_service::db::evidence::{WriteError, WriteOutcome, write_evidence};
+use kb_service::db::evidence::{
+    BatchOutcome, WriteError, WriteOutcome, write_batch, write_evidence,
+};
 use serde_json::json;
 
 const DIGEST_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -325,6 +327,12 @@ async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
         )
         .await
         .unwrap();
+        // A trigger now forbids renaming a binding. The write path still checks, for rows renamed
+        // before it existed, so the trigger is switched off to build that case.
+        sqlx::query("ALTER TABLE source_bindings DISABLE TRIGGER source_bindings_keep_identity")
+            .execute(&f.db.owner)
+            .await
+            .unwrap();
         sqlx::query(
             "UPDATE source_bindings SET binding_key = 'tracker-renamed' WHERE binding_id = $1",
         )
@@ -348,4 +356,67 @@ async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
         assert_eq!(count(&f.db, "outbox").await, 1);
         f.db.finish().await;
     }
+}
+
+fn numbered(native_id: &str, digest: &str) -> IngestItem {
+    let mut value =
+        serde_json::to_value(item("tracker-east", "tracker-east.example.invalid", digest)).unwrap();
+    value["object"]["native_id"] = json!(native_id);
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn a_batch_writes_every_item_and_queues_each_for_indexing() {
+    let f = fixture().await;
+    let items = [
+        numbered("1", DIGEST_A),
+        numbered("2", DIGEST_A),
+        numbered("3", DIGEST_A),
+    ];
+    let BatchOutcome::Written(results) = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+        .await
+        .unwrap()
+    else {
+        panic!("expected the batch to be written");
+    };
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|r| r.outcome == WriteOutcome::Created));
+    assert_eq!(count(&f.db, "evidence").await, 3);
+    assert_eq!(count(&f.db, "outbox").await, 3);
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_conflict_in_the_third_item_writes_nothing_of_the_first_two() {
+    let f = fixture().await;
+    write_evidence(&f.scope, &f.db.api, f.east, &numbered("3", DIGEST_A), 0)
+        .await
+        .unwrap();
+    let items = [
+        numbered("1", DIGEST_A),
+        numbered("2", DIGEST_A),
+        numbered("3", DIGEST_B),
+    ];
+    let outcome = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, BatchOutcome::Conflict { index: 2, .. }));
+    assert_eq!(count(&f.db, "evidence").await, 1);
+    assert_eq!(count(&f.db, "acl_checks").await, 1);
+    assert_eq!(count(&f.db, "outbox").await, 1);
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_error_in_a_later_item_writes_nothing_of_the_earlier_ones() {
+    let f = fixture().await;
+    let stranger = item("tracker-west", "tracker-west.example.invalid", DIGEST_A);
+    let items = [numbered("1", DIGEST_A), stranger];
+    let error = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::BindingMismatch));
+    assert_eq!(count(&f.db, "evidence").await, 0);
+    assert_eq!(count(&f.db, "outbox").await, 0);
+    f.db.finish().await;
 }

@@ -51,6 +51,7 @@ Both fields are open strings with `minLength: 1`. An empty string is not a value
 - **Relation** lines start at 1, `line_end` is not before `line_start`, and `confidence` is from 0 to 1.
 - **Query request** may pin a published generation with `snapshot` (`{"generation": N}`, the same shape the response returns) and may set `deadline_ms`, a positive number of milliseconds. `revision`, when present, is a commit-style revision in the request and in the response.
 - **Ingest** takes 1 to 100 items. The server sets `scope`, `evidence_id`, `recorded_at` and `policy_epoch`; the binding decides the repository.
+- **Ingest request** holds 1 to 100 items, each with at most 524288 bytes of `content`. The service also limits the whole request body to 8 MiB (8388608 bytes) and answers a larger one with `413 payload_too_large`, so a batch of items near the per-item limit holds fewer than 100.
 - **Query response** embeds a complete evidence record in each item. `snapshot` is `null` when no snapshot answers. When a recipient may not see content, the item has no `excerpt` and `excerpt_withheld` says why.
 
 JSON Schema cannot express two rules, because draft 2020-12 has no keyword that compares one field with another: `valid_to >= valid_from` on evidence and `line_end >= line_start` on a relation location. Rust checks both, in `kb_contract::schema_tag::decode`. A validator that only runs the schema accepts a relation whose `line_end` is before `line_start`, so a reader must also check it (see the table below). The revoke rule (`object` is present exactly when `target` is `object`) is in `revoke-request.schema.json` as `if`/`then`/`else`, and Rust checks it too.
@@ -61,11 +62,12 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 
 ### Known differences between the schemas and the Rust types
 
-`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Two kinds of difference are kept on purpose, and they are the only ones:
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Three kinds of difference are kept on purpose, and they are the only ones:
 
 | Input | Schema | Rust | Why it stays |
 |---|---|---|---|
 | An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
+| Ingest `content` of more than 524288 bytes but at most 524288 characters (any text with multi-byte characters) | accepts (`maxLength` counts characters) | refuses | JSON Schema counts characters, and the limit exists because of bytes: a longer text can not be indexed for search. The Rust side is the stricter one; the schema's `maxLength` is its loosest form. |
 | A range that ends before it starts: `relation.location.line_end` before `line_start`, evidence `valid_to` before `valid_from` | accepts (each field is checked alone) | refuses | Draft 2020-12 cannot compare two fields. The Rust side is the stricter one, and the service reads documents through it. |
 
 `an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_range_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.

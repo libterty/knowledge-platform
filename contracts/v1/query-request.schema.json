@@ -39,6 +39,7 @@
       "minLength": 1
     },
     "recipients": {
+      "description": "Everyone and everything that will receive the result, a model included. Omit it or leave it empty and the response carries locators only: no excerpt is shared.",
       "type": "array",
       "items": {
         "type": "object",
@@ -62,6 +63,7 @@
       }
     },
     "max_excerpt_chars": {
+      "description": "The total number of characters of excerpt in the whole response, shared by all items in order. The service has its own default and maximum.",
       "type": "integer",
       "minimum": 1,
       "maximum": 4294967295

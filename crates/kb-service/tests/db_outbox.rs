@@ -14,7 +14,7 @@ use kb_contract::IngestItem;
 use kb_service::TenantScope;
 use kb_service::db::evidence::write_evidence;
 use kb_service::db::outbox::{
-    ErrorCode, FailureOutcome, MAX_ATTEMPTS, claim_next, mark_done, record_failure,
+    ErrorCode, FailureOutcome, MAX_ATTEMPTS, claim_next, mark_done, record_failure, tenant_of,
 };
 use serde_json::json;
 
@@ -221,5 +221,25 @@ async fn the_database_refuses_an_error_code_that_is_free_text() {
         .execute(&db.owner)
         .await;
     assert!(result.is_err());
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn tenant_of_names_the_tenant_of_a_repository_and_nothing_for_an_unknown_one() {
+    let (db, _) = queue(1).await;
+    let mut conn = db.worker.acquire().await.unwrap();
+    let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
+        .fetch_one(&db.owner)
+        .await
+        .unwrap();
+    let scope = tenant_of(&mut conn, repository).await.unwrap().unwrap();
+    assert_eq!(scope, TenantScope::for_tests("tenant-a"));
+    assert!(
+        tenant_of(&mut conn, repository + 1000)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(conn);
     db.finish().await;
 }

@@ -31,9 +31,15 @@
       "type": "string",
       "minLength": 1
     },
-    "purpose": {
-      "type": "string",
-      "minLength": 1
+    "purposes": {
+      "description": "The purposes a query may name to read this source's evidence. At least one; no value twice.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
     },
     "region": {
       "type": "string",
@@ -56,7 +62,7 @@
     "source",
     "approved_scope",
     "owner",
-    "purpose",
+    "purposes",
     "region",
     "retention",
     "max_permission_age_seconds"

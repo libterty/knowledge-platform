@@ -3,6 +3,8 @@
 #![allow(dead_code)] // every test file uses a different part
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod http;
+
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use std::str::FromStr;
@@ -106,8 +108,8 @@ impl TestDb {
     ) -> i64 {
         sqlx::query_scalar(
             "INSERT INTO source_bindings (repository_id, binding_key, config_version, provider, source_instance, \
-             owner, purpose, region, retention_policy, max_permission_age_seconds) \
-             VALUES ($1, $2, 1, $3, $4, 'team-a', 'review', 'region-a', 'standard', $5) RETURNING binding_id",
+             owner, purposes, region, retention_policy, max_permission_age_seconds) \
+             VALUES ($1, $2, 1, $3, $4, 'team-a', ARRAY['review'], 'region-a', 'standard', $5) RETURNING binding_id",
         )
         .bind(repository_id)
         .bind(key)
@@ -139,14 +141,15 @@ impl TestDb {
     }
 }
 
-/// A random token and its SHA-256. Only the hash is ever stored.
-pub async fn random_token_hash(pool: &PgPool) -> Vec<u8> {
+/// A random token and its SHA-256, as `(token, hash)`. Only the hash is ever stored.
+pub async fn random_token_hash(pool: &PgPool) -> (String, Vec<u8>) {
     let token: String =
         sqlx::query_scalar("SELECT gen_random_uuid()::text || gen_random_uuid()::text")
             .fetch_one(pool)
             .await
             .unwrap();
-    Sha256::digest(token.as_bytes()).to_vec()
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
+    (token, hash)
 }
 
 /// The SQLSTATE of a database error, if the error is one.
@@ -155,4 +158,55 @@ pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
         .as_database_error()
         .and_then(|e| e.code())
         .map(|code| code.into_owned())
+}
+
+impl TestDb {
+    /// A second `kb_api` pool on this schema with at most `max` connections.
+    pub fn api_pool(&self, max: u32) -> PgPool {
+        let options = PgConnectOptions::from_str(&url("KB_API_DATABASE_URL"))
+            .unwrap()
+            .options([("search_path", self.schema.as_str())]);
+        PgPoolOptions::new()
+            .max_connections(max)
+            .connect_lazy_with(options)
+    }
+
+    /// A reader client of `repository`. Returns its token.
+    pub async fn reader(
+        &self,
+        tenant: &str,
+        repository: i64,
+        purposes: &[&str],
+        audiences: &[&str],
+    ) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, repository_id, token_sha256, purposes, audiences) \
+             VALUES ($1, 'reader', $2, $3, $4, $5)",
+        )
+        .bind(tenant)
+        .bind(repository)
+        .bind(hash)
+        .bind(purposes)
+        .bind(audiences)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
+
+    /// A connector client of `binding`. Returns its token.
+    pub async fn connector(&self, tenant: &str, binding: i64) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, binding_id, token_sha256) VALUES ($1, 'connector', $2, $3)",
+        )
+        .bind(tenant)
+        .bind(binding)
+        .bind(hash)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
 }

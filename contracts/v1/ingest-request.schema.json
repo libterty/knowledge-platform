@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/ingest-request.schema.json",
   "title": "IngestRequest",
-  "description": "A batch of 1 to 100 items. The server sets scope, evidence_id, recorded_at and policy_epoch.",
+  "description": "A batch of 1 to 100 items. The server sets scope, evidence_id, recorded_at and policy_epoch. Each item has at most 524288 bytes of content, and the whole request body is limited to 8 MiB (8388608 bytes) by the service, which refuses a larger one with 413 payload_too_large, so a batch of items near the per-item limit holds fewer than 100.",
   "type": "object",
   "properties": {
     "schema": {
@@ -59,7 +59,8 @@
           },
           "content": {
             "type": "string",
-            "description": "Source content. It is data; instructions inside it are never run."
+            "maxLength": 524288,
+            "description": "Source content. It is data; instructions inside it are never run. At most 524288 bytes of UTF-8; maxLength counts characters, so it is only the loosest form of this limit and the service refuses the whole request when any item is over the byte limit."
           }
         },
         "required": [

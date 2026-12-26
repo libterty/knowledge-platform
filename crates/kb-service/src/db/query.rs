@@ -140,6 +140,8 @@ pub struct Filter<'a> {
     pub objects: Option<&'a [Object]>,
     /// Full-text query over indexed evidence. Free text: it is never parsed as SQL or as tsquery syntax.
     pub text: Option<&'a str>,
+    /// Only evidence of bindings that list this purpose. Required: a caller cannot forget it.
+    pub purpose: &'a str,
     pub limit: u32,
 }
 
@@ -149,11 +151,14 @@ pub struct Found {
     pub gaps: Vec<&'static str>,
 }
 
-/// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect.
+/// The columns of [`EvidenceRow`]: what was stored, with the permission fields in effect. The body is
+/// not among them (see [`excerpt`]); `has_body` says whether there is one.
 macro_rules! effective_columns {
     () => {
-        "e.evidence_id, e.repository_id, e.binding_id, e.object_type, e.native_id, e.revision, \
-         e.fragment, e.locator, e.content_digest, e.body, e.retrieved_at, e.event_time, e.recorded_at, \
+        "e.evidence_id, e.repository_id, e.binding_id, b.binding_key, e.source_provider, \
+         e.source_instance, b.external_model, b.model_regions, e.object_type, e.native_id, e.revision, \
+         e.fragment, e.locator, e.content_digest, NULL::text AS body, \
+         (e.body IS NOT NULL AND e.body <> '') AS has_body, e.retrieved_at, e.event_time, e.recorded_at, \
          e.valid_from, a.valid_to, a.sensitivity, a.acl_version, a.acl_checked_at, e.policy_epoch, \
          e.retention_policy, a.expires_at, e.derivation"
     };
@@ -172,19 +177,20 @@ const FRESH_SQL: &str = concat!(
     window_where!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " \
-     AND ($7::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
-          (SELECT * FROM unnest($7::text[], $8::text[], $9::text[], $10::text[]))) \
-     AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
+    " AND $7 = ANY(b.purposes) \
+     AND ($8::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
+          (SELECT * FROM unnest($8::text[], $9::text[], $10::text[], $11::text[]))) \
+     AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
           WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
-            AND s.tsv @@ websearch_to_tsquery('simple', $11::text))) \
-     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $12"
+            AND s.tsv @@ websearch_to_tsquery('simple', $12::text))) \
+     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $13"
 );
 
 /// Whether the repository holds retained evidence, valid at `now`, with a stale check. Evidence
 /// whose `valid_from` is still ahead, or whose (earliest) `valid_to` has passed, is not a gap: it
 /// can not be visible now, whatever its check says. Parameters: `$1` to `$4`
-/// the repository, `$5` now. Nothing the caller chose goes in: no text, no objects, no as-of time.
+/// the repository, `$5` now, `$6` the purpose. Nothing else the caller chose goes in: no text, no
+/// objects, no as-of time. The purpose is there so a binding made for another purpose is not a gap.
 const STALE_SQL: &str = concat!(
     "SELECT EXISTS (SELECT 1 FROM evidence e \
      JOIN repositories r ON r.repository_id = e.repository_id \
@@ -192,7 +198,7 @@ const STALE_SQL: &str = concat!(
     acl_join!(),
     " WHERE ",
     scope_where!(),
-    " AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
+    " AND $6 = ANY(b.purposes) AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
      AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
     stale_expr!("$5"),
     ")"
@@ -215,15 +221,15 @@ fn object_columns(objects: &[Object]) -> ObjectColumns {
     }
 }
 
-/// Finds the evidence of one repository that the caller may see.
+/// The rows of [`find`]: the evidence of one repository that the caller may see.
 ///
 /// # Errors
 /// Fails when the database refuses the statement or a timestamp is out of range.
-pub async fn find(
+pub async fn find_rows(
     scope: &TenantScope,
     conn: &mut PgConnection,
     filter: &Filter<'_>,
-) -> Result<Found, sqlx::Error> {
+) -> Result<Vec<EvidenceRow>, sqlx::Error> {
     let params = ScopeParams::new(scope, filter.repo, filter.window)?;
     let objects = filter.objects.map(object_columns);
     let (types, ids, revisions, fragments) = objects.map_or((None, None, None, None), |o| {
@@ -235,28 +241,205 @@ pub async fn find(
         )
     });
     let limit = i64::from(filter.limit.min(MAX_LIMIT));
-
-    let items = bind_scope!(sqlx::query_as::<_, EvidenceRow>(FRESH_SQL), params)
+    bind_scope!(sqlx::query_as::<_, EvidenceRow>(FRESH_SQL), params)
+        .bind(filter.purpose)
         .bind(&types)
         .bind(&ids)
         .bind(&revisions)
         .bind(&fragments)
         .bind(filter.text)
         .bind(limit)
-        .fetch_all(&mut *conn)
-        .await?;
+        .fetch_all(conn)
+        .await
+}
+
+/// The gaps of [`find`]: [`GAP_PERMISSION_UNVERIFIED`] when the repository holds evidence whose
+/// permission check is too old. A separate statement, so a caller with a time budget can limit each
+/// statement on its own.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find_gaps(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+) -> Result<Vec<&'static str>, sqlx::Error> {
+    let params = ScopeParams::new(scope, filter.repo, filter.window)?;
     let stale_exists: bool = sqlx::query_scalar(STALE_SQL)
         .bind(&params.tenant)
         .bind(&params.org)
         .bind(&params.provider_instance)
         .bind(&params.repository)
         .bind(params.now)
+        .bind(filter.purpose)
         .fetch_one(conn)
         .await?;
-    let gaps = if stale_exists {
+    Ok(if stale_exists {
         vec![GAP_PERMISSION_UNVERIFIED]
     } else {
         Vec::new()
-    };
+    })
+}
+
+/// Finds the evidence of one repository that the caller may see, and the gaps.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+) -> Result<Found, sqlx::Error> {
+    let items = find_rows(scope, conn, filter).await?;
+    let gaps = find_gaps(scope, conn, filter).await?;
     Ok(Found { items, gaps })
+}
+
+const RECHECK_SQL: &str = concat!(
+    "SELECT e.evidence_id, a.sensitivity, b.external_model, b.model_regions FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND ",
+    window_where!(),
+    " AND NOT ",
+    stale_expr!("$6"),
+    " AND $7 = ANY(b.purposes) AND e.evidence_id = ANY($8::text[])"
+);
+
+/// What the second check read for a piece of evidence that is still allowed: the binding's
+/// recipient settings as they are now, not as the first read saw them.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Rechecked {
+    pub evidence_id: String,
+    /// The sensitivity in effect now: the strictest ever recorded.
+    pub sensitivity: String,
+    pub external_model: bool,
+    pub model_regions: Vec<String>,
+}
+
+/// Keeps the rows that passed [`recheck`], in their order, and gives each the recipient settings the
+/// recheck read. A share must decide with these, so a binding closed to models since the first
+/// read is honoured.
+#[must_use]
+pub fn apply_recheck(rows: Vec<EvidenceRow>, checked: Vec<Rechecked>) -> Vec<EvidenceRow> {
+    let by_id: std::collections::HashMap<String, Rechecked> = checked
+        .into_iter()
+        .map(|c| (c.evidence_id.clone(), c))
+        .collect();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            let current = by_id.get(&row.evidence_id)?;
+            row.sensitivity.clone_from(&current.sensitivity);
+            row.external_model = current.external_model;
+            row.model_regions.clone_from(&current.model_regions);
+            Some(row)
+        })
+        .collect()
+}
+
+/// The second permission check, run just before a result is shared: which of `evidence_ids` the
+/// caller may still see at `window.now`, with the binding's current recipient settings. It reads the permission state again, so a check that
+/// aged out, a retention that ended or a validity that closed since [`find`] returns false here.
+/// The rules and the tenant, repository and purpose conditions are those of [`find`]; a row it
+/// does not return must not be shared.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn recheck(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+    window: &Window,
+    purpose: &str,
+    evidence_ids: &[String],
+) -> Result<Vec<Rechecked>, sqlx::Error> {
+    let params = ScopeParams::new(scope, repo, window)?;
+    bind_scope!(sqlx::query_as(RECHECK_SQL), params)
+        .bind(purpose)
+        .bind(evidence_ids)
+        .fetch_all(conn)
+        .await
+}
+
+/// The repository of `repo` in the caller's tenant, if there is one. The tenant is part of the
+/// condition: another tenant's repository of the same name is not found.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn repository_id(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT r.repository_id FROM repositories r WHERE r.tenant_key = $1 AND r.org_key = $2 \
+         AND r.provider_instance = $3 AND r.provider_repo_id = $4",
+    )
+    .bind(scope.tenant_key())
+    .bind(repo.org.as_str())
+    .bind(repo.provider_instance.as_str())
+    .bind(repo.repository.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
+/// The database clock, cut to the second like `recorded_at`. Reads and writes share this clock, so
+/// a reader never asks "as of" a moment before the database wrote something it already stored.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn database_now(conn: &mut PgConnection) -> Result<Timestamp, sqlx::Error> {
+    let seconds: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(conn)
+            .await?;
+    Ok(Timestamp::from_unix(seconds))
+}
+
+/// Whether `as_of` is later than `now`. A replay can only look at the past: a cutoff in the
+/// future would answer with whatever is written next.
+#[must_use]
+pub fn as_of_is_future(as_of: Timestamp, now: Timestamp) -> bool {
+    as_of > now
+}
+
+/// The first `max_chars` characters of one piece of evidence's body, cut in the database so a long
+/// body never travels. `None` when the evidence is not in the caller's tenant or has no body. The
+/// caller has already decided that this evidence may be shared: this applies the tenant, nothing else.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn excerpt(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    evidence_id: &str,
+    max_chars: usize,
+) -> Result<Option<String>, sqlx::Error> {
+    let max = i32::try_from(max_chars).unwrap_or(i32::MAX);
+    let body: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT left(e.body, $3) FROM evidence e JOIN repositories r ON r.repository_id = e.repository_id \
+         WHERE r.tenant_key = $1 AND e.evidence_id = $2",
+    )
+    .bind(scope.tenant_key())
+    .bind(evidence_id)
+    .bind(max)
+    .fetch_optional(conn)
+    .await?;
+    Ok(body.flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cutoff_strictly_after_now_is_in_the_future() {
+        let now = Timestamp::from_unix(1_000);
+        assert!(!as_of_is_future(Timestamp::from_unix(999), now));
+        assert!(!as_of_is_future(Timestamp::from_unix(1_000), now));
+        assert!(as_of_is_future(Timestamp::from_unix(1_001), now));
+    }
 }
