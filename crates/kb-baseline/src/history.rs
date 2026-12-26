@@ -2,7 +2,8 @@
 //!
 //! Rules checked here, before any repository is created: step names are unique, a step's parent is an
 //! earlier step that is not newer than the step, only the first step has no parent, and a branch's tip
-//! is the step's parent (a build never rewinds a branch past a commit).
+//! is the step's parent (a build never rewinds a branch past a commit), and no two paths of the whole
+//! history differ only in case.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -40,6 +41,8 @@ pub struct Step {
     /// Repository path to fixture file (under `files/` of the case).
     pub write: BTreeMap<RelPath, RelPath>,
     pub delete: Vec<RelPath>,
+    /// Required in the file (the schema says so); `null` for the root step.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub parent: Option<String>,
     pub expected_sha: String,
 }
@@ -69,6 +72,7 @@ impl History {
         if self.steps.is_empty() {
             return Err("`steps` must not be empty".to_owned());
         }
+        self.check_case_collisions()?;
         let mut earlier: HashMap<&str, &Step> = HashMap::new();
         let mut tips: HashMap<&str, &str> = HashMap::new();
         for step in &self.steps {
@@ -86,6 +90,31 @@ impl History {
             Some(dup) => Err(format!("step name {:?} is used twice", dup.name)),
             None => Ok(()),
         }
+    }
+}
+
+impl History {
+    /// Rejects two paths (or directories) of the whole history that differ only in case. On a
+    /// case-insensitive disk (macOS default) they are one entry, so the tree would differ from Linux.
+    /// Paths are ASCII (see `RelPath`), so ASCII lowercase is a complete comparison.
+    fn check_case_collisions(&self) -> Result<(), String> {
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for step in &self.steps {
+            let paths = step.write.keys().chain(&step.delete).map(RelPath::as_str);
+            for path in paths {
+                let ends = path.match_indices('/').map(|(at, _)| at);
+                for prefix in ends.chain([path.len()]).filter_map(|end| path.get(..end)) {
+                    let first = *seen.entry(prefix.to_ascii_lowercase()).or_insert(prefix);
+                    if first != prefix {
+                        return Err(format!(
+                            "step {:?}: paths {first:?} and {prefix:?} differ only in case",
+                            step.name
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -240,6 +269,60 @@ mod tests {
         for (label, steps) in cases {
             assert!(History::parse(&history(&steps)).is_err(), "{label}");
         }
+    }
+
+    fn with_writes(
+        mut steps: Vec<serde_json::Value>,
+        at: usize,
+        write: serde_json::Value,
+        delete: serde_json::Value,
+    ) -> String {
+        steps[at]["write"] = write;
+        steps[at]["delete"] = delete;
+        history(&steps)
+    }
+
+    #[test]
+    fn rejects_paths_that_differ_only_in_case_anywhere_in_the_history() {
+        let src = serde_json::json!("files/a.py");
+        let two = || {
+            vec![
+                step("a", "main", None, "2026-01-01T00:00:00Z"),
+                step("b", "main", Some("a"), "2026-01-02T00:00:00Z"),
+            ]
+        };
+        let same_step = with_writes(
+            two(),
+            0,
+            serde_json::json!({"A.md": src, "a.md": src}),
+            serde_json::json!([]),
+        );
+        assert!(History::parse(&same_step).is_err(), "same step");
+        let mut steps = two();
+        steps[0]["write"] = serde_json::json!({"README.md": src});
+        let across_steps = with_writes(
+            steps,
+            1,
+            serde_json::json!({"readme.md": src}),
+            serde_json::json!([]),
+        );
+        assert!(History::parse(&across_steps).is_err(), "across steps");
+        let dirs = with_writes(
+            two(),
+            0,
+            serde_json::json!({"Docs/x.md": src, "docs/y.md": src}),
+            serde_json::json!([]),
+        );
+        assert!(History::parse(&dirs).is_err(), "directories");
+        let mut steps = two();
+        steps[0]["write"] = serde_json::json!({"a.md": src});
+        steps[1]["delete"] = serde_json::json!(["A.md"]);
+        assert!(History::parse(&history(&steps)).is_err(), "delete");
+        // Repeating the exact same path in two steps is how a file is changed.
+        let mut steps = two();
+        steps[0]["write"] = serde_json::json!({"a.md": src});
+        steps[1]["write"] = serde_json::json!({"a.md": src});
+        assert!(History::parse(&history(&steps)).is_ok());
     }
 
     #[test]

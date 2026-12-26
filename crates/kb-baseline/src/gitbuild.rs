@@ -20,7 +20,7 @@ pub const REPO_DIR: &str = "repo";
 const SANDBOX_DIR: &str = ".sandbox";
 
 /// Options on every git call. They override whatever a config file says.
-const GIT_OPTIONS: [&str; 8] = [
+const GIT_OPTIONS: [&str; 12] = [
     "-c",
     "commit.gpgsign=false",
     "-c",
@@ -29,6 +29,12 @@ const GIT_OPTIONS: [&str; 8] = [
     "protocol.allow=never",
     "-c",
     "core.fileMode=false",
+    // Platform defaults differ (macOS: true and an unnormalized, case-insensitive disk). Pinned so
+    // the same paths give the same tree and SHA everywhere.
+    "-c",
+    "core.precomposeUnicode=false",
+    "-c",
+    "core.ignoreCase=false",
 ];
 
 /// The SHA of every step that was built, in history order.
@@ -85,24 +91,43 @@ pub fn build(case: &LoadedCase, out: &Path, up_to: Option<&Timestamp>) -> Result
 
 type Sources = HashMap<String, Vec<u8>>;
 
-/// Reads every fixture file the selected steps copy, refusing links and anything that is not a file.
+/// Reads every fixture file the selected steps copy. A source must be a regular file (not a link)
+/// whose real location is inside the case's real `files/` directory, so a link in any directory of
+/// the path cannot lead outside the case.
 fn read_sources(dir: &Path, steps: &[&Step]) -> Result<Sources, Error> {
     let mut sources = Sources::new();
+    let mut files_dir: Option<PathBuf> = None;
     for step in steps {
         for source in step.write.values() {
             let path = dir.join(source.as_str());
+            let refuse = |why: &str| Error::new(path.display(), why);
+            let root = match &files_dir {
+                Some(root) => root,
+                None => files_dir.insert(canonical_files_dir(dir)?),
+            };
             let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
-            if !is_file {
-                return Err(Error::new(
-                    path.display(),
-                    "fixture file is missing or not a regular file",
-                ));
+            let real = path.canonicalize().ok().filter(|_| is_file);
+            let Some(real) = real else {
+                return Err(refuse("fixture file is missing or not a regular file"));
+            };
+            if !real.starts_with(root) {
+                return Err(refuse("fixture file is outside the case's files directory"));
             }
-            let bytes = std::fs::read(&path).map_err(|err| Error::new(path.display(), err))?;
+            let bytes = std::fs::read(&real).map_err(|err| Error::new(path.display(), err))?;
             sources.insert(source.as_str().to_owned(), bytes);
         }
     }
     Ok(sources)
+}
+
+fn canonical_files_dir(dir: &Path) -> Result<PathBuf, Error> {
+    let files = dir.join("files");
+    let is_dir = std::fs::symlink_metadata(&files).is_ok_and(|meta| meta.is_dir());
+    files
+        .canonicalize()
+        .ok()
+        .filter(|_| is_dir)
+        .ok_or_else(|| Error::new(files.display(), "files directory is missing or a link"))
 }
 
 fn prepare_out(out: &Path) -> Result<(), Error> {
@@ -166,13 +191,9 @@ impl<'a> Builder<'a> {
             .iter()
             .find(|(name, _)| *name == self.case.case.head)
             .map(|(_, sha)| sha.clone());
-        if let Some(step) = self
-            .case
-            .history
-            .step(&self.case.case.head)
-            .filter(|_| head.is_some())
-        {
-            self.git(&["checkout", "-q", &step.branch], &[])?;
+        // Detached at the head step's SHA: a branch name could point at a later step that extends it.
+        if let Some(sha) = &head {
+            self.git(&["checkout", "-q", "--detach", sha], &[])?;
         }
         Ok(Built { steps: built, head })
     }

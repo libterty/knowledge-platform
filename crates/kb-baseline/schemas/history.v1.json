@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "kb-baseline.history/v1",
   "title": "kb-baseline history, version 1",
-  "description": "Rust also checks calendar dates, step order, parents and that each branch tip is the step's parent.",
+  "description": "Rust also checks calendar dates, step order, parents, that each branch tip is the step's parent, and that no two paths of the whole history differ only in case (JSON Schema cannot compare values across items).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "author", "steps"],
@@ -13,8 +13,8 @@
       "additionalProperties": false,
       "required": ["name", "email"],
       "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "email": {"type": "string", "minLength": 1}
+        "name": {"$ref": "#/$defs/person-text"},
+        "email": {"$ref": "#/$defs/person-text"}
       }
     },
     "steps": {
@@ -26,9 +26,9 @@
         "required": ["name", "branch", "date", "message", "write", "delete", "parent", "expected_sha"],
         "properties": {
           "name": {"$ref": "#/$defs/name"},
-          "branch": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/-]*$"},
+          "branch": {"$ref": "#/$defs/branch"},
           "date": {"$ref": "#/$defs/timestamp"},
-          "message": {"type": "string", "minLength": 1},
+          "message": {"type": "string", "pattern": "^[^\\u0000]+$"},
           "write": {
             "type": "object",
             "propertyNames": {"$ref": "#/$defs/relpath"},
@@ -43,10 +43,16 @@
   },
   "$defs": {
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
-    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "timestamp": {"type": "string", "pattern": "^(19[7-9][0-9]|20[0-9]{2})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "person-text": {"type": "string", "pattern": "^[^\\u0000\\n<>]+$"},
+    "branch": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._/-]*$",
+      "not": {"pattern": "\\.\\.|//|/\\.|[/.]$|\\.lock$"}
+    },
     "relpath": {
       "type": "string",
-      "pattern": "^[^/\\\\\\u0000-\\u001f]+(/[^/\\\\\\u0000-\\u001f]+)*$",
+      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
       "not": {"pattern": "(^|/)(\\.|\\.\\.|\\.[gG][iI][tT])(/|$)"}
     }
   }

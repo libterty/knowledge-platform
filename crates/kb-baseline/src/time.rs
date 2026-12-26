@@ -8,13 +8,15 @@ use serde::{Deserialize, Serialize};
 
 const LEN: usize = 20;
 const FIRST_YEAR: u32 = 1970;
+/// Git rejects dates from 2100 on (`fatal: invalid date format`), and it does so mid-build.
+const LAST_YEAR: u32 = 2099;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Timestamp(String);
 
 impl Timestamp {
-    /// Accepts only `YYYY-MM-DDTHH:MM:SSZ` with a real calendar date and a year from 1970.
+    /// Accepts only `YYYY-MM-DDTHH:MM:SSZ` with a real calendar date and a year from 1970 to 2099.
     pub fn parse(text: &str) -> Result<Self, String> {
         if valid(text.as_bytes()) {
             Ok(Self(text.to_owned()))
@@ -94,7 +96,7 @@ fn valid(bytes: &[u8]) -> bool {
     ) else {
         return false;
     };
-    year >= FIRST_YEAR
+    (FIRST_YEAR..=LAST_YEAR).contains(&year)
         && (1..=days_in_month(year, month)).contains(&day)
         && hour < 24
         && minute < 60
@@ -120,6 +122,13 @@ mod tests {
     fn parses_utc_second_precision() {
         let ts = Timestamp::parse("2026-01-05T00:00:00Z").expect("valid");
         assert_eq!(ts.as_str(), "2026-01-05T00:00:00Z");
+    }
+
+    #[test]
+    fn year_range_is_1970_to_2099_because_git_rejects_later_dates() {
+        assert!(Timestamp::parse("2099-12-31T23:59:59Z").is_ok());
+        assert!(Timestamp::parse("2100-01-01T00:00:00Z").is_err());
+        assert!(Timestamp::parse("9999-12-31T23:59:59Z").is_err());
     }
 
     #[test]

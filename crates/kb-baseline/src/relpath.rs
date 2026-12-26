@@ -1,7 +1,12 @@
 //! Repository-relative paths that fixtures may write to.
 //!
-//! Accepted: non-empty, `/`-separated, no empty, `.` or `..` component, no `.git` component (any case),
-//! no backslash or control character. Anything else could leave the sandbox or touch repository internals.
+//! Accepted: non-empty, `/`-separated, only `A-Z a-z 0-9 . _ -` inside a component, no empty, `.` or
+//! `..` component, no `.git` component (any case).
+//!
+//! ASCII only on purpose. The same fixture must give the same tree and SHA on every platform, and
+//! macOS normalizes Unicode (NFD to NFC) in file names, while Linux keeps the bytes. Restricting the
+//! alphabet is simpler than checking normalization forms, and a synthetic case does not need more.
+//! It also leaves no room for backslash, control characters (C0, DEL, C1) or look-alike letters.
 
 use std::fmt;
 
@@ -24,6 +29,10 @@ impl RelPath {
     }
 }
 
+fn allowed(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
+}
+
 fn reject_reason(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         return Some("empty");
@@ -31,11 +40,8 @@ fn reject_reason(text: &str) -> Option<&'static str> {
     if text.starts_with('/') {
         return Some("absolute");
     }
-    if text.contains('\\') {
-        return Some("backslash");
-    }
-    if text.chars().any(char::is_control) {
-        return Some("control character");
+    if !text.chars().all(allowed) {
+        return Some("only A-Z a-z 0-9 . _ - and `/` are allowed");
     }
     text.split('/').find_map(|part| match part {
         "" => Some("empty component"),
@@ -75,7 +81,7 @@ mod tests {
             "orders/events.py",
             "a",
             "docs/adr/004-payment.md",
-            "測試/檔案.txt",
+            "a_b-c/D.e.txt",
         ] {
             assert_eq!(RelPath::parse(ok).expect("valid").as_str(), ok);
         }
@@ -99,6 +105,12 @@ mod tests {
             "",
             "a\0b",
             "a\nb",
+            "a\u{7f}b",
+            "a\u{85}b",
+            "a b",
+            "caf\u{e9}.py",
+            "cafe\u{301}.py",
+            "測試/檔案.txt",
         ] {
             assert!(RelPath::parse(bad).is_err(), "{bad:?} must be rejected");
         }

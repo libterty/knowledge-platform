@@ -63,6 +63,9 @@ fn case_mutations() -> Vec<Mutation> {
         ("offset time", |v| {
             v["as_of"] = json!("2026-01-05T00:00:00+08:00")
         }),
+        ("year 2100 as_of", |v| {
+            v["as_of"] = json!("2100-01-01T00:00:00Z")
+        }),
         ("missing head", |v| {
             v.as_object_mut().expect("object").remove("head");
         }),
@@ -70,7 +73,7 @@ fn case_mutations() -> Vec<Mutation> {
 }
 
 fn history_mutations() -> Vec<Mutation> {
-    vec![
+    let mut all: Vec<Mutation> = vec![
         ("unknown step field", |v| {
             v["steps"][0]["extra"] = json!(true)
         }),
@@ -93,6 +96,59 @@ fn history_mutations() -> Vec<Mutation> {
         ("major version 2", |v| {
             v["schema"] = json!("kb-baseline.history/v2")
         }),
+    ];
+    all.extend(history_text_mutations());
+    all
+}
+
+/// Author, branch, message and path rules that the schema and Rust must agree on.
+fn history_text_mutations() -> Vec<Mutation> {
+    vec![
+        ("missing parent", |v| {
+            v["steps"][1]
+                .as_object_mut()
+                .expect("object")
+                .remove("parent");
+        }),
+        ("author name with <", |v| v["author"]["name"] = json!("a<b")),
+        ("author name with >", |v| v["author"]["name"] = json!("a>b")),
+        ("author email with newline", |v| {
+            v["author"]["email"] = json!("a\nb@example.invalid")
+        }),
+        ("author name with NUL", |v| {
+            v["author"]["name"] = json!("a\u{0}b")
+        }),
+        ("branch a..b", |v| v["steps"][0]["branch"] = json!("a..b")),
+        ("branch x.lock", |v| {
+            v["steps"][0]["branch"] = json!("x.lock")
+        }),
+        ("branch a/", |v| v["steps"][0]["branch"] = json!("a/")),
+        ("branch a//b", |v| v["steps"][0]["branch"] = json!("a//b")),
+        ("branch a/.b", |v| v["steps"][0]["branch"] = json!("a/.b")),
+        ("branch ending in dot", |v| {
+            v["steps"][0]["branch"] = json!("a.")
+        }),
+        ("message with NUL", |v| {
+            v["steps"][0]["message"] = json!("a\u{0}b")
+        }),
+        ("path with DEL", |v| {
+            v["steps"][0]["write"] = json!({"a\u{7f}.py": "files/producer.v1.py"});
+        }),
+        ("path with C1 control", |v| {
+            v["steps"][0]["write"] = json!({"a\u{85}.py": "files/producer.v1.py"});
+        }),
+        ("path with non-ASCII", |v| {
+            v["steps"][0]["write"] = json!({"caf\u{e9}.py": "files/producer.v1.py"});
+        }),
+        ("path with NFD letters", |v| {
+            v["steps"][0]["write"] = json!({"cafe\u{301}.py": "files/producer.v1.py"});
+        }),
+        ("delete path with DEL", |v| {
+            v["steps"][0]["delete"] = json!(["a\u{7f}"]);
+        }),
+        ("year 2100", |v| {
+            v["steps"][0]["date"] = json!("2100-01-01T00:00:00Z")
+        }),
     ]
 }
 
@@ -110,6 +166,15 @@ fn external_mutations() -> Vec<Mutation> {
         }),
         ("bad recorded_at", |v| {
             v["evidence"][0]["recorded_at"] = json!("yesterday")
+        }),
+        ("null fragment", |v| {
+            v["evidence"][0]["object"]["fragment"] = json!(null)
+        }),
+        ("empty fragment", |v| {
+            v["evidence"][0]["object"]["fragment"] = json!("")
+        }),
+        ("year 2100 valid_from", |v| {
+            v["evidence"][0]["valid_from"] = json!("2100-01-01T00:00:00Z")
         }),
         ("missing policy_epoch", |v| {
             v["evidence"][0]

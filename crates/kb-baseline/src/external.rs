@@ -47,7 +47,11 @@ pub struct ObjectRef {
     pub kind: String,
     pub native_id: String,
     pub revision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "non_empty_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub fragment: Option<String>,
 }
 
@@ -87,4 +91,13 @@ impl Evidence {
             None => Ok(()),
         }
     }
+}
+
+/// An optional field that may be left out but, when present, must be non-empty text (not `null`).
+fn non_empty_text<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    let text = String::deserialize(de)?;
+    if text.is_empty() {
+        return Err(serde::de::Error::custom("must not be empty"));
+    }
+    Ok(Some(text))
 }

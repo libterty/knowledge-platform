@@ -76,7 +76,51 @@ fn head_of_the_repository_is_the_case_head() {
         git(&repo, &["rev-parse", "HEAD"]).trim(),
         built.head.expect("head")
     );
-    assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "topic");
+    // HEAD is detached at the head step, so no later commit on the same branch can move it.
+    assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "");
+}
+
+/// A copy of the case where `later-fix` continues the head step's branch, after `as_of`.
+fn case_with_later_commit_on_head_branch(case: &Path) {
+    copy_case(CASE, case);
+    edit_json(&case.join("history.json"), |v| {
+        v["steps"][2]["branch"] = json!("topic");
+        v["steps"][2]["parent"] = json!("head");
+    });
+}
+
+#[test]
+fn head_stays_at_the_head_step_when_a_later_step_extends_its_branch() {
+    let (_dir, root) = tempdir();
+    let case = root.join("case");
+    case_with_later_commit_on_head_branch(&case);
+    let loaded = LoadedCase::load(&case).expect("loads");
+    let out = root.join("out");
+    let built = build(&loaded, &out, None).expect("build");
+    let repo = repo_of(&out);
+    let head = built.head.expect("head");
+    assert_eq!(head, expected(&load(), "head"));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]).trim(), head);
+    assert_ne!(git(&repo, &["rev-parse", "topic"]).trim(), head);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    let consumer = std::fs::read_to_string(repo.join("orders/consumer.py")).expect("read");
+    let at_head = git(&repo, &["show", &format!("{head}:orders/consumer.py")]);
+    assert_eq!(consumer, at_head);
+}
+
+#[test]
+fn head_is_the_case_head_with_a_cutoff_too() {
+    let (_dir, root) = tempdir();
+    let case = root.join("case");
+    case_with_later_commit_on_head_branch(&case);
+    let loaded = LoadedCase::load(&case).expect("loads");
+    let cutoff = loaded.case.as_of.clone();
+    let out = root.join("out");
+    let built = build(&loaded, &out, Some(&cutoff)).expect("build");
+    assert_eq!(built.sha("later-fix"), None);
+    let head = built.head.expect("head");
+    assert_eq!(git(&repo_of(&out), &["rev-parse", "HEAD"]).trim(), head);
+    assert_eq!(head, expected(&load(), "head"));
 }
 
 #[test]
@@ -270,4 +314,74 @@ fn names_in(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[test]
+fn tree_paths_are_the_fixture_keys_byte_for_byte() {
+    let loaded = load();
+    let (_dir, root) = tempdir();
+    let built = build_in(&root.join("out"), None);
+    let repo = repo_of(&root.join("out"));
+    let sha = built.sha("head").expect("built");
+    let listed = git(
+        &repo,
+        &[
+            "-c",
+            "core.quotepath=off",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            sha,
+        ],
+    );
+    let mut in_tree: Vec<&str> = listed.lines().collect();
+    in_tree.sort_unstable();
+    let mut keys: Vec<&str> = loaded.history.steps[0]
+        .write
+        .keys()
+        .map(|key| key.as_str())
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(in_tree, keys);
+}
+
+#[test]
+fn git_options_pin_unicode_and_case_handling() {
+    // Only macOS defaults differ, so Linux cannot observe the effect; this guards the pin itself.
+    let src = std::fs::read_to_string(common::crate_dir().join("src/gitbuild.rs")).expect("read");
+    assert!(src.contains("core.precomposeUnicode=false"));
+    assert!(src.contains("core.ignoreCase=false"));
+}
+
+#[test]
+fn symlinked_directory_in_files_cannot_pull_in_outside_content() {
+    let (_dir, root) = tempdir();
+    let case = root.join("case");
+    copy_case(CASE, &case);
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).expect("mkdir");
+    std::fs::write(outside.join("x.py"), "SECRET = 1\n").expect("write");
+    std::os::unix::fs::symlink(&outside, case.join("files/sub")).expect("symlink");
+    edit_json(&case.join("history.json"), |v| {
+        v["steps"][1]["write"] = json!({"orders/x.py": "files/sub/x.py"});
+    });
+    let loaded = LoadedCase::load(&case).expect("loads");
+    let out = root.join("out");
+    let err = build(&loaded, &out, None).expect_err("must refuse");
+    assert!(err.to_string().contains("sub/x.py"), "{err}");
+    assert!(!out.exists(), "nothing is created before the check");
+}
+
+#[test]
+fn symlinked_files_directory_is_refused() {
+    let (_dir, root) = tempdir();
+    let case = root.join("case");
+    copy_case(CASE, &case);
+    let moved = root.join("moved-files");
+    std::fs::rename(case.join("files"), &moved).expect("move");
+    std::os::unix::fs::symlink(&moved, case.join("files")).expect("symlink");
+    let loaded = LoadedCase::load(&case).expect("loads");
+    let out = root.join("out");
+    assert!(build(&loaded, &out, None).is_err());
+    assert!(!out.exists());
 }
