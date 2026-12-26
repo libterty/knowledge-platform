@@ -177,7 +177,9 @@ fn an_id_and_a_locator_of_the_same_record_follow_the_usual_rule() {
 
 #[test]
 fn an_id_of_a_future_record_fails_even_with_a_locator_of_a_past_one() {
-    let report = report_of(&[citing("ev-future-record-1", Some(PAST_LOCATOR))]);
+    // OTHER_PAST_LOCATOR belongs to a past record only, so this fails through the ID alone.
+    // PAST_LOCATOR is shared with a future record and would fail through the locator instead.
+    let report = report_of(&[citing("ev-future-record-1", Some(OTHER_PAST_LOCATOR))]);
     assert_eq!(
         place(&report),
         (vec!["runs[0].findings[0].citations[1]"], vec![])

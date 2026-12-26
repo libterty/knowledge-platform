@@ -200,6 +200,24 @@ fn each_scope_is_judged_by_its_own_current_epoch() {
 }
 
 #[test]
+fn every_field_of_the_scope_must_match_its_listed_epoch() {
+    let external = external();
+    let mine = item(&external, "ev-42-v3");
+    assert!(external.epoch_of(mine).is_some());
+    let changes: [fn(&mut Evidence); 4] = [
+        |e| e.scope.tenant = "tenant-x".into(),
+        |e| e.scope.org = "org-x".into(),
+        |e| e.scope.provider_instance = "git-x".into(),
+        |e| e.scope.repository = "repo-x".into(),
+    ];
+    for change in changes {
+        let mut other = mine.clone();
+        change(&mut other);
+        assert_eq!(external.epoch_of(&other), None);
+    }
+}
+
+#[test]
 fn a_scope_that_is_not_listed_has_no_epoch_and_nothing_is_visible() {
     let mut external = external();
     let theirs = item(&external, "ev-b-42-v1").clone();

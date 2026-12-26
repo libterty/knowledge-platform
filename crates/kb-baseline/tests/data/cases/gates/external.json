@@ -184,6 +184,37 @@
       "binding": "tracker-east",
       "object": {
         "type": "issue",
+        "native_id": "11",
+        "revision": "1"
+      },
+      "evidence_id": "ev-stale-1",
+      "locator": "https://tracker-east.example.invalid/issues/11?rev=1",
+      "valid_from": "2026-01-02T00:00:00Z",
+      "recorded_at": "2026-01-02T09:00:00Z",
+      "policy_epoch": 6,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Design note granted under an older policy",
+      "excerpt": "Stale grant excerpt kappa",
+      "canaries": [
+        "STALE-GRANT-11"
+      ]
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
         "native_id": "88",
         "revision": "1"
       },
