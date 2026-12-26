@@ -102,7 +102,12 @@ async fn a_binding_needs_at_least_one_purpose_and_no_empty_entry() {
             3600,
         )
         .await;
-    for bad in ["'{}'::text[]", "ARRAY[NULL]::text[]"] {
+    for bad in [
+        "'{}'::text[]",
+        "ARRAY[NULL]::text[]",
+        "ARRAY['review', 'review']",
+        "ARRAY['a', 'b', 'a']",
+    ] {
         let sql = format!("UPDATE source_bindings SET purposes = {bad} WHERE binding_id = $1");
         let error = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(binding)

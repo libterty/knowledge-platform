@@ -16,15 +16,21 @@ ALTER TABLE source_bindings
 
 -- A binding serves a list of purposes, not one: the same evidence can answer a review and an
 -- onboarding query. The single `purpose` of 0001 becomes the first entry of the list. A binding
--- always has at least one purpose and no empty entry; a query for a purpose not in the list does
+-- always has at least one purpose, no empty entry and no value twice, as the contract says; a query for a purpose not in the list does
 -- not see the binding's evidence.
+-- A CHECK cannot hold a subquery, so "no value twice" is a function. It reads nothing but its argument.
+CREATE FUNCTION array_has_no_duplicates(items text[]) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+    AS $$ SELECT cardinality(items) = (SELECT count(DISTINCT item) FROM unnest(items) AS item) $$;
+REVOKE ALL ON FUNCTION array_has_no_duplicates(text[]) FROM PUBLIC;
+
 ALTER TABLE source_bindings ADD COLUMN purposes text[];
 UPDATE source_bindings SET purposes = ARRAY[purpose];
 ALTER TABLE source_bindings
     ALTER COLUMN purposes SET NOT NULL,
     ADD CONSTRAINT source_bindings_purposes_check
         CHECK (cardinality(purposes) >= 1 AND array_position(purposes, NULL) IS NULL
-               AND array_position(purposes, '') IS NULL),
+               AND array_position(purposes, '') IS NULL AND array_has_no_duplicates(purposes)),
     DROP COLUMN purpose;
 
 ALTER TABLE api_clients
