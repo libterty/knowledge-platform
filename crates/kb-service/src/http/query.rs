@@ -12,7 +12,9 @@
 //! authorized, running out of time (or of connections) gives an empty answer with the gap
 //! `deadline_exceeded`. Before that point the service does not yet know who is asking or whether
 //! they may, so it never answers 200 and never 401 (a valid token must not look invalid): it is
-//! `503` with `Retry-After: 1`.
+//! `503` with `Retry-After: 1`. The body counts too: it is read for at most the shorter of
+//! `BODY_READ_TIMEOUT` and the service's query cap (a slower client gets `408`), and a body that
+//! arrives after the request's own `deadline_ms` is the same `503`, before any database work.
 
 use super::error::internal;
 use super::{ApiError, AppState, QUERY_BODY_LIMIT, authorization, decode_request, read_body};
@@ -132,11 +134,23 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     if authorization(headers).and_then(bearer_token).is_none() {
         return Err(ApiError::Unauthorized);
     }
-    let bytes = read_body(headers, body, QUERY_BODY_LIMIT, state.body_read_timeout).await?;
+    // The body is read within the shortest time the service ever gives a query, counted from the
+    // first byte: a client that is too slow gets a 408 and holds nothing. The request's own
+    // deadline is only known once the body is here.
+    let body_time = state
+        .body_read_timeout
+        .min(Duration::from_millis(state.query_max_ms));
+    let bytes = read_body(headers, body, QUERY_BODY_LIMIT, body_time).await?;
     let budget = Budget {
         started,
         deadline: deadline_of(&bytes, state.query_max_ms),
     };
+    // The body took longer than the request allows: stop before any authentication or database
+    // work. Nothing is known about the caller yet, so this is the same 503 as any other deadline
+    // that passes before authorization.
+    if budget.remaining().is_zero() {
+        return Err(ApiError::Unavailable);
+    }
     // Set once authentication and authorization have succeeded. The outer timer drops the work
     // from outside, so the work reports its progress through this cell.
     let authorized = AtomicBool::new(false);
