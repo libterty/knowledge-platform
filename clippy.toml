@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+# Functions over 50 lines (clippy counts code lines only) fail the lint; see Cargo.toml.
+too-many-lines-threshold = 50
+# A crate that must stay offline adds its own clippy.toml with disallowed-types for sockets.
+# clippy reads the nearest file only, so that file repeats the settings above.

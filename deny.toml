@@ -1,0 +1,24 @@
+# Checked by `make rust-deny` and the rust-deny CI job.
+
+[advisories]
+# Defaults: RustSec advisories for every crate in Cargo.lock fail the check.
+
+[licenses]
+# Exactly the licenses `cargo deny list` reports. Add one only after reviewing it.
+allow = [
+    "Apache-2.0",
+    "MIT",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[bans]
+multiple-versions = "warn"
+# TLS goes through rustls. Crates that must stay offline also check their own dependency tree.
+deny = [
+    { crate = "openssl" },
+    { crate = "native-tls" },
+]

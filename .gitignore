@@ -9,4 +9,5 @@
 *.key
 *.pem
 
-# Language-specific entries (__pycache__/, node_modules/, target/ ...) are added once the stack is chosen.
+# Rust build output
+/target/
