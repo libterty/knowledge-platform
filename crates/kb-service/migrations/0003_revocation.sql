@@ -1,0 +1,163 @@
+-- Revocation: withdraw access to a binding or to one object, and to everything derived from it.
+-- Runs as kb_owner. Forward only.
+--
+-- The pieces:
+--   revocations       an append-only ledger. Each row takes the next policy epoch of its repository.
+--   revoked_evidence  the one filter every read uses: evidence in this table is never returned,
+--                     whatever the time window, so a replay with `as_of` hides it too.
+--   evidence_basis    the lineage, from derivation.basis: which evidence was built from which.
+--   purge_evidence    deletes what a revoked piece of evidence left behind (body, search entry,
+--                     relations). Only kb_worker runs it, and only on revoked evidence.
+
+-- A policy client revokes. Like a reader it is bound to one repository.
+ALTER TABLE api_clients
+    DROP CONSTRAINT api_clients_kind_check,
+    DROP CONSTRAINT api_clients_check;
+ALTER TABLE api_clients
+    ADD CONSTRAINT api_clients_kind_check CHECK (kind IN ('connector', 'reader', 'policy')),
+    ADD CONSTRAINT api_clients_check CHECK (
+        (kind = 'connector' AND binding_id IS NOT NULL)
+        OR (kind IN ('reader', 'policy') AND repository_id IS NOT NULL)
+    );
+
+-- The number of revocations of the repository so far. A query reads it twice and drops its answer
+-- when it moved. Only the trigger on `revocations` changes it.
+ALTER TABLE repositories ADD COLUMN policy_epoch bigint NOT NULL DEFAULT 0 CHECK (policy_epoch >= 0);
+
+-- Never updated or deleted. The reason is data written by a person: it is stored as is, never
+-- logged and never returned.
+CREATE TABLE revocations (
+    revocation_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    repository_id bigint NOT NULL REFERENCES repositories,
+    binding_id    bigint NOT NULL,
+    target        text NOT NULL CHECK (target IN ('binding', 'object')),
+    -- Set for an object revocation, absent for a binding revocation. An object revocation covers
+    -- every revision of (object_type, native_id, fragment) in the binding, also the ones written
+    -- later; `revision` is the one the caller named and has no effect.
+    object_type   text,
+    native_id     text,
+    revision      text,
+    fragment      text,
+    reason        text NOT NULL CHECK (reason <> ''),
+    -- When the caller says access ended. Recorded only: a revocation takes effect when it is stored.
+    effective_at  timestamptz NOT NULL,
+    recorded_at   timestamptz NOT NULL DEFAULT date_trunc('second', now()),
+    -- Filled by the trigger below.
+    policy_epoch  bigint NOT NULL CHECK (policy_epoch >= 1),
+    CHECK (
+        (target = 'binding' AND object_type IS NULL AND native_id IS NULL AND revision IS NULL
+            AND fragment IS NULL)
+        OR (target = 'object' AND object_type <> '' AND native_id <> '' AND revision <> ''
+            AND fragment IS NOT NULL)
+    ),
+    UNIQUE (repository_id, policy_epoch),
+    -- Lets revoked_evidence point at a revocation and its repository together.
+    UNIQUE (revocation_id, repository_id),
+    FOREIGN KEY (binding_id, repository_id) REFERENCES source_bindings (binding_id, repository_id)
+);
+CREATE INDEX revocations_binding_idx ON revocations (binding_id, target);
+
+-- Evidence that must never be returned. One row per piece of evidence, and the revocation that
+-- caused it, of the same repository.
+CREATE TABLE revoked_evidence (
+    evidence_id   text PRIMARY KEY,
+    repository_id bigint NOT NULL,
+    revocation_id bigint NOT NULL,
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id),
+    FOREIGN KEY (revocation_id, repository_id) REFERENCES revocations (revocation_id, repository_id)
+);
+
+-- Which evidence was built from which. Both ends are in the same repository. A piece of evidence
+-- is written after everything in its basis, so the edges point back in time and cannot form a cycle.
+CREATE TABLE evidence_basis (
+    evidence_id   text NOT NULL,
+    basis_id      text NOT NULL,
+    repository_id bigint NOT NULL,
+    PRIMARY KEY (evidence_id, basis_id),
+    CHECK (evidence_id <> basis_id),
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id),
+    FOREIGN KEY (basis_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
+);
+-- The lineage walks from a basis to what was built from it.
+CREATE INDEX evidence_basis_basis_idx ON evidence_basis (basis_id);
+
+-- The functions are created from a DO block because the schema is only known when the migration
+-- runs (see 0001). Names are qualified and the search_path is pinned.
+DO $migration$
+BEGIN
+    -- Takes the next epoch of the repository for the new revocation. Two revocations of one
+    -- repository wait for each other on the repository row, so their epochs differ and follow the
+    -- order they commit in. It runs with its owner's rights: kb_api cannot update `repositories`.
+    EXECUTE format($fn$
+        CREATE FUNCTION %1$I.revocations_take_epoch() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = %1$I, pg_temp AS $body$
+        BEGIN
+            UPDATE %1$I.repositories SET policy_epoch = policy_epoch + 1
+                WHERE repository_id = NEW.repository_id
+                RETURNING policy_epoch INTO NEW.policy_epoch;
+            RETURN NEW;
+        END
+        $body$
+    $fn$, current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.revocations_take_epoch() FROM PUBLIC', current_schema());
+    EXECUTE format(
+        'CREATE TRIGGER revocations_take_epoch BEFORE INSERT ON %I.revocations '
+        'FOR EACH ROW EXECUTE FUNCTION %I.revocations_take_epoch()',
+        current_schema(), current_schema());
+
+    -- The ledger is append-only. The application roles have no privilege to change it; this stops
+    -- the owner too, which holds every privilege, from doing it by accident.
+    EXECUTE format($fn$
+        CREATE FUNCTION %1$I.revocations_keep_ledger() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$
+        BEGIN
+            RAISE EXCEPTION 'the revocation ledger is append-only' USING ERRCODE = 'insufficient_privilege';
+        END
+        $body$
+    $fn$, current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.revocations_keep_ledger() FROM PUBLIC', current_schema());
+    EXECUTE format(
+        'CREATE TRIGGER revocations_keep_ledger BEFORE UPDATE OR DELETE ON %I.revocations '
+        'FOR EACH ROW EXECUTE FUNCTION %I.revocations_keep_ledger()',
+        current_schema(), current_schema());
+    EXECUTE format(
+        'CREATE TRIGGER revocations_keep_ledger_truncate BEFORE TRUNCATE ON %I.revocations '
+        'FOR EACH STATEMENT EXECUTE FUNCTION %I.revocations_keep_ledger()',
+        current_schema(), current_schema());
+
+    -- Deletes what a revoked piece of evidence left behind: the search entry, the relations that
+    -- cite it, and its body. The evidence row stays, because the ledger and the lineage point at
+    -- it. It acts only on evidence in revoked_evidence and answers false for anything else, so
+    -- calling it with another ID changes nothing. It runs with its owner's rights: kb_worker can
+    -- neither update evidence nor delete from the other tables.
+    EXECUTE format($fn$
+        CREATE FUNCTION %1$I.purge_evidence(p_evidence_id text) RETURNS boolean
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = %1$I, pg_temp AS $body$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM %1$I.revoked_evidence WHERE evidence_id = p_evidence_id) THEN
+                RETURN false;
+            END IF;
+            DELETE FROM %1$I.evidence_search WHERE evidence_id = p_evidence_id;
+            DELETE FROM %1$I.relations WHERE evidence_id = p_evidence_id;
+            UPDATE %1$I.evidence SET body = NULL WHERE evidence_id = p_evidence_id AND body IS NOT NULL;
+            RETURN true;
+        END
+        $body$
+    $fn$, current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.purge_evidence(text) FROM PUBLIC', current_schema());
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %I.purge_evidence(text) TO kb_worker', current_schema());
+END
+$migration$;
+
+-- kb_api appends revocations, lineage and revoked evidence, and reads them. It cannot choose an
+-- epoch, an ID or a time, change what it wrote, or read the reason of a revocation: nothing it does
+-- needs it. kb_worker only reads revoked_evidence, to skip indexing what is revoked.
+GRANT SELECT (revocation_id, repository_id, binding_id, target, object_type, native_id, revision,
+        fragment, effective_at, recorded_at, policy_epoch)
+    ON revocations TO kb_api;
+GRANT INSERT (repository_id, binding_id, target, object_type, native_id, revision, fragment, reason,
+        effective_at)
+    ON revocations TO kb_api;
+GRANT SELECT, INSERT (evidence_id, repository_id, revocation_id) ON revoked_evidence TO kb_api;
+GRANT SELECT, INSERT (evidence_id, basis_id, repository_id) ON evidence_basis TO kb_api;
+GRANT SELECT ON revoked_evidence TO kb_worker;
