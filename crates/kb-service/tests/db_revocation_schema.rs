@@ -340,6 +340,10 @@ async fn the_basis_of_evidence_is_in_its_repository_and_never_itself() {
     )
     .await;
     denied(&f.db.api, "DELETE FROM evidence_basis").await;
+    sqlx::query("SELECT evidence_id, basis_id, repository_id FROM evidence_basis")
+        .fetch_all(&f.db.api)
+        .await
+        .unwrap();
     denied(&f.db.worker, "SELECT count(*) FROM evidence_basis").await;
     denied(&f.db.worker, "DELETE FROM evidence_basis").await;
     f.db.finish().await;

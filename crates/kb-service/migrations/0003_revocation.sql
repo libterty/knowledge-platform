@@ -8,6 +8,10 @@
 --   evidence_basis    the lineage, from derivation.basis: which evidence was built from which.
 --   purge_evidence    deletes what a revoked piece of evidence left behind (body, search entry,
 --                     relations). Only kb_worker runs it, and only on revoked evidence.
+--
+-- Known limit: a revocation lives in this database. Restoring an older backup brings back the
+-- revoked evidence together with its content and drops the ledger entries made since. A deployment
+-- must keep the ledger out of that restore (or replay it); see the operations notes of Phase 4.
 
 -- A policy client revokes. Like a reader it is bound to one repository.
 ALTER TABLE api_clients

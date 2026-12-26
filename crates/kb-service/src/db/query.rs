@@ -7,7 +7,8 @@
 //!   (`valid_to` is exclusive); `as_of` defaults to now;
 //! - retention: evidence past `expires_at` is gone, also for a replay;
 //! - permission age: a check older than the binding's `max_permission_age_seconds` excludes the
-//!   evidence, also for a replay.
+//!   evidence, also for a replay;
+//! - revocation: revoked evidence is never returned, whatever `as_of` says (see `revoke`).
 //!
 //! Permissions are read from `acl_state`, not from the evidence row (see the migration). It holds,
 //! per piece of evidence, what all its `acl_checks` rows add up to: the latest check gives the
