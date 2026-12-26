@@ -1,10 +1,12 @@
 //! Relation candidates: the edges a connector sends with an item.
 //!
-//! They are stored once, with a new piece of evidence, in the same transaction and under the same
-//! repository lock (see `evidence::write_batch`). An item that is already stored is never given
-//! candidates later, and a resend must carry the same claims (compared as a set: order and
-//! repeats do not matter). The target of an edge is text. It may name a node of another
-//! repository, and nothing here looks it up.
+//! The claims of an item are a claim set of its evidence. A new item stores its claims as set 1.
+//! When the same unchanged item comes again with other claims, they are appended as the next set
+//! and become the newest; the older sets stay (nothing is updated), and a resend with the same
+//! claims as the newest set writes nothing. Sets are compared as sets of edges: order and repeats
+//! do not matter. All of it happens in the transaction of the write, under the repository lock.
+//! The target of an edge is text. It may name a node of another repository, and nothing here
+//! looks it up.
 
 use super::evidence::WriteError;
 use kb_contract::{RelationClaim, Resolution};
@@ -77,9 +79,19 @@ impl<'a> Edge<'a> {
     }
 }
 
-/// The distinct edges of the claims, in a fixed order.
-fn distinct(claims: &[RelationClaim]) -> Result<BTreeSet<Edge<'_>>, WriteError> {
-    claims.iter().map(Edge::of_claim).collect()
+/// The distinct edges of the claims of one item, in a fixed order, checked for what the database
+/// can hold (a line number is an `int4`). Build it first thing for an item, so an item that
+/// can not be stored is refused whatever else is true of its evidence.
+pub(super) struct Claims<'a>(BTreeSet<Edge<'a>>);
+
+impl<'a> Claims<'a> {
+    pub(super) fn new(claims: &'a [RelationClaim]) -> Result<Self, WriteError> {
+        claims
+            .iter()
+            .map(Edge::of_claim)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
 }
 
 /// The columns of an `INSERT`, one list per column, for `unnest`.
@@ -114,26 +126,32 @@ impl<'a> Columns<'a> {
     }
 }
 
-/// Stores the distinct claims of a new piece of evidence, one statement for all of them.
-///
-/// The caller holds the repository lock and has written the evidence row in this transaction.
-pub(super) async fn insert(
+/// Stores `claims` as set `number` of the evidence: the set row, then one row per distinct claim.
+async fn insert_set(
     conn: &mut PgConnection,
     repository_id: i64,
     evidence_id: &str,
-    claims: &[RelationClaim],
+    number: i32,
+    claims: &Claims<'_>,
 ) -> Result<(), WriteError> {
-    let edges = distinct(claims)?;
-    if edges.is_empty() {
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, $3)",
+    )
+    .bind(evidence_id)
+    .bind(repository_id)
+    .bind(number)
+    .execute(&mut *conn)
+    .await?;
+    if claims.0.is_empty() {
         return Ok(());
     }
     let mut columns = Columns::default();
-    edges.iter().for_each(|edge| columns.push(edge));
+    claims.0.iter().for_each(|edge| columns.push(edge));
     sqlx::query(
         "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
-             path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+             path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
          SELECT $1, t.from_kind, t.from_id, t.to_kind, t.to_id, t.rel_type, t.path, t.line_start, \
-             t.line_end, t.revision, t.resolution, t.confidence, $13 \
+             t.line_end, t.revision, t.resolution, t.confidence, $13, $14 \
          FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], \
              $8::int4[], $9::int4[], $10::text[], $11::text[], $12::float8[]) \
              AS t(from_kind, from_id, to_kind, to_id, rel_type, path, line_start, line_end, \
@@ -152,9 +170,26 @@ pub(super) async fn insert(
     .bind(&columns.resolution)
     .bind(&columns.confidence)
     .bind(evidence_id)
+    .bind(number)
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Stores the claims of a new piece of evidence as its set 1. Nothing for an empty list: evidence
+/// without a set reads as one with an empty set.
+///
+/// The caller holds the repository lock and has written the evidence row in this transaction.
+pub(super) async fn first_set(
+    conn: &mut PgConnection,
+    repository_id: i64,
+    evidence_id: &str,
+    claims: &Claims<'_>,
+) -> Result<(), WriteError> {
+    if claims.0.is_empty() {
+        return Ok(());
+    }
+    insert_set(conn, repository_id, evidence_id, 1, claims).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -172,34 +207,66 @@ struct StoredEdge {
     confidence: f64,
 }
 
-/// Whether the candidates of the evidence are exactly the distinct claims. Revoked evidence has
-/// no visible candidates (and gets none when it is written revoked), so there is nothing to
-/// differ from and the answer is yes. The caller holds the repository lock.
-pub(super) async fn same_as_stored(
+/// The newest set of the evidence: its number (0 when there is none) and its edges.
+async fn newest_set(
     conn: &mut PgConnection,
     repository_id: i64,
     evidence_id: &str,
-    claims: &[RelationClaim],
-) -> Result<bool, WriteError> {
-    let wanted = distinct(claims)?;
+) -> Result<(i32, Vec<StoredEdge>), WriteError> {
+    let number: i32 = sqlx::query_scalar(
+        "SELECT coalesce(max(claim_set), 0) FROM claim_sets WHERE evidence_id = $1 AND repository_id = $2",
+    )
+    .bind(evidence_id)
+    .bind(repository_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let rows = sqlx::query_as(
+        "SELECT c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, c.line_start, \
+             c.line_end, c.revision, c.resolution, c.confidence \
+         FROM relation_candidates c \
+         WHERE c.evidence_id = $1 AND c.repository_id = $2 AND c.claim_set = $3",
+    )
+    .bind(evidence_id)
+    .bind(repository_id)
+    .bind(number)
+    .fetch_all(conn)
+    .await?;
+    Ok((number, rows))
+}
+
+/// Appends `claims` as the next set of known evidence when they differ from its newest set.
+/// Revoked evidence gets nothing: it has no visible candidates (and none when it was written
+/// revoked). The caller holds the repository lock.
+///
+/// Two requests may send the same evidence at once. They take turns on a lock of the evidence
+/// that lasts to the end of the transaction, so each reads the newest set the other committed
+/// and the numbers are distinct and follow the commit order.
+pub(super) async fn append_if_changed(
+    conn: &mut PgConnection,
+    repository_id: i64,
+    evidence_id: &str,
+    claims: &Claims<'_>,
+) -> Result<(), WriteError> {
     let revoked: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM revoked_evidence WHERE evidence_id = $1)")
             .bind(evidence_id)
             .fetch_one(&mut *conn)
             .await?;
     if revoked {
-        return Ok(true);
+        return Ok(());
     }
-    let rows: Vec<StoredEdge> = sqlx::query_as(
-        "SELECT c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, c.line_start, \
-             c.line_end, c.revision, c.resolution, c.confidence \
-         FROM relation_candidates c \
-         WHERE c.evidence_id = $1 AND c.repository_id = $2",
-    )
-    .bind(evidence_id)
-    .bind(repository_id)
-    .fetch_all(conn)
-    .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.claims:' || $1, 0))")
+        .bind(evidence_id)
+        .execute(&mut *conn)
+        .await?;
+    // A statement of its own after the lock: it sees what the lock waited for.
+    let (number, rows) = newest_set(conn, repository_id, evidence_id).await?;
     let stored: BTreeSet<Edge<'_>> = rows.iter().map(Edge::of_row).collect();
-    Ok(stored == wanted)
+    if stored == claims.0 {
+        return Ok(());
+    }
+    let next = number
+        .checked_add(1)
+        .ok_or(WriteError::Invalid("too many claim sets"))?;
+    insert_set(conn, repository_id, evidence_id, next, claims).await
 }

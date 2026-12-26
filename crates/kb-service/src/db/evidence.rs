@@ -436,9 +436,10 @@ async fn revoke_if_covered(
 /// it cannot loosen it (see `acl_checks` in the migration). A check dated up to 60 seconds ahead of
 /// the database clock is stored as dated at the clock.
 ///
-/// The relation claims of a new item are stored as candidates of its evidence, in the same
-/// transaction (see `candidates`); evidence that is revoked as it is written gets none. A known
-/// identity with the same digest but another set of claims is `Conflict`, like another digest.
+/// The relation claims of a new item are stored as the first claim set of its evidence, in the
+/// same transaction (see `candidates`); evidence that is revoked as it is written gets none. A
+/// known identity with the same digest and other claims than its newest set appends them as a
+/// newer set and is `Unchanged`; revoked evidence gets no set.
 ///
 /// New evidence records the policy epoch its repository is at. When a revocation already covers it
 /// (its object was revoked, or something in its basis was) it is written and revoked at once.
@@ -534,6 +535,9 @@ async fn write_item(
     {
         return Err(WriteError::BindingMismatch);
     }
+    // Before anything is looked up: an item the database can not hold is refused the same way
+    // whether or not its evidence turns out to be revoked.
+    let claims = candidates::Claims::new(claims_of(item))?;
     let checked_at = checked_at_to_store(tx, item).await?;
     let id = derive_id(scope, binding, item)?;
     let outcome = if insert_evidence(tx, &id, binding_id, binding, item, epoch, checked_at)
@@ -546,11 +550,19 @@ async fn write_item(
         // Evidence that is revoked as it is written gets no candidates: nobody could see them,
         // and the purge would only delete them again.
         if !revoke_if_covered(tx, &id, binding_id, binding, item).await? {
-            candidates::insert(tx, binding.repository_id, &id, claims_of(item)).await?;
+            candidates::first_set(tx, binding.repository_id, &id, &claims).await?;
         }
         WriteOutcome::Created
     } else {
-        resolve_existing(scope, tx, binding_id, binding, item, (&id, checked_at)).await?
+        resolve_existing(
+            scope,
+            tx,
+            binding_id,
+            binding,
+            (item, &claims),
+            (&id, checked_at),
+        )
+        .await?
     };
     Ok(WriteResult {
         evidence_id: id,
@@ -558,15 +570,15 @@ async fn write_item(
     })
 }
 
-/// The item's identity is already stored. The same digest and the same claims is `Unchanged` (and
-/// records the permission check); another digest, or another claim list (a changed item), is
-/// `Conflict`.
+/// The item's identity is already stored. The same digest is `Unchanged`: it records the
+/// permission check and, when the claims differ from the newest claim set, appends them as the
+/// next set. Another digest is `Conflict`.
 async fn resolve_existing(
     scope: &TenantScope,
     tx: &mut PgConnection,
     binding_id: i64,
     binding: &BindingRow,
-    item: &IngestItem,
+    (item, claims): (&IngestItem, &candidates::Claims<'_>),
     (id, checked_at): (&str, OffsetDateTime),
 ) -> Result<WriteOutcome, WriteError> {
     let stored = find_by_identity(scope, tx, binding_id, &item.source, &item.object)
@@ -580,11 +592,10 @@ async fn resolve_existing(
         ));
     }
     let repository_id = binding.repository_id;
-    if stored.content_digest != item.content_digest.as_str()
-        || !candidates::same_as_stored(tx, repository_id, id, claims_of(item)).await?
-    {
+    if stored.content_digest != item.content_digest.as_str() {
         return Ok(WriteOutcome::Conflict);
     }
+    candidates::append_if_changed(tx, repository_id, id, claims).await?;
     insert_acl_check(tx, id, repository_id, item, checked_at).await?;
     Ok(WriteOutcome::Unchanged)
 }

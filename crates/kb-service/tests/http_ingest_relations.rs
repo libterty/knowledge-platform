@@ -94,6 +94,7 @@ async fn footprint(w: &World) -> Vec<i64> {
         "evidence_basis",
         "revoked_evidence",
         "relation_candidates",
+        "claim_sets",
     ] {
         sizes.push(count(w, table).await);
     }
@@ -176,6 +177,15 @@ async fn the_claims_of_a_new_item_are_stored_with_its_evidence_in_one_row_each()
     w.db.finish().await;
 }
 
+/// `(target, path, line_start, line_end, revision)` of a candidate; the last four are NULL without a location.
+type Located = (
+    String,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<String>,
+);
+
 /// An item of an issue: not a code object, so its claims may have no location.
 fn issue_item(native_id: &str, relations: Vec<Value>) -> Value {
     let mut item = ingest_item(native_id, &format!("content of {native_id}"));
@@ -202,13 +212,7 @@ async fn a_claim_about_a_non_code_object_is_stored_without_a_location() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let rows: Vec<(
-        String,
-        Option<String>,
-        Option<i32>,
-        Option<i32>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let rows: Vec<Located> = sqlx::query_as(
         "SELECT to_id, path, line_start, line_end, revision FROM relation_candidates \
              ORDER BY to_id",
     )
@@ -312,66 +316,244 @@ async fn sending_an_unchanged_item_again_with_the_same_claims_writes_nothing_new
             .zip(&before)
             .map(|(a, b)| a - b)
             .collect::<Vec<_>>(),
-        [0, 1, 0, 0, 0, 0]
+        [0, 1, 0, 0, 0, 0, 0]
+    );
+    w.db.finish().await;
+}
+
+/// `(claim set, targets)` for each set of the evidence, oldest first. The sets are the rows of
+/// `claim_sets`, so an empty set shows with no targets.
+async fn sets_of(w: &World, native_id: &str) -> Vec<(i32, Vec<String>)> {
+    let rows: Vec<(i32, Option<String>)> = sqlx::query_as(
+        "SELECT s.claim_set, c.to_id || ':' || coalesce(c.line_start::text, '') \
+         FROM claim_sets s JOIN evidence e USING (evidence_id) \
+         LEFT JOIN relation_candidates c ON c.evidence_id = s.evidence_id AND c.claim_set = s.claim_set \
+         WHERE e.native_id = $1 ORDER BY s.claim_set, c.to_id, c.line_start",
+    )
+    .bind(native_id)
+    .fetch_all(&w.db.owner)
+    .await
+    .unwrap();
+    let mut sets: Vec<(i32, Vec<String>)> = Vec::new();
+    for (number, target) in rows {
+        if sets.last().is_none_or(|(n, _)| *n != number) {
+            sets.push((number, Vec::new()));
+        }
+        if let (Some(target), Some(last)) = (target, sets.last_mut()) {
+            last.1.push(target);
+        }
+    }
+    sets
+}
+
+fn names(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn a_changed_claim_set_of_an_unchanged_item_is_appended_as_the_newest() {
+    let w = world().await;
+    let (_, body) = ingest(
+        &w,
+        &[code_item(
+            "src/a.rs",
+            vec![claim("B.run", 10), claim("C.run", 20)],
+        )],
+    )
+    .await;
+    assert_eq!(status_of(&body), [IngestStatus::Created]);
+    assert_eq!(
+        sets_of(&w, "src/a.rs").await,
+        [(1, names(&["B.run:10", "C.run:20"]))]
+    );
+
+    let mut other_confidence = claim("B.run", 10);
+    other_confidence["confidence"] = json!(0.76);
+    let versions: [(&str, Vec<Value>, i32); 5] = [
+        (
+            "an extra claim",
+            vec![claim("B.run", 10), claim("C.run", 20), claim("D.run", 30)],
+            2,
+        ),
+        // Back to the first set: the newest differs from it, so it is a new version.
+        (
+            "the first set again",
+            vec![claim("C.run", 20), claim("B.run", 10)],
+            3,
+        ),
+        (
+            "another confidence",
+            vec![other_confidence, claim("C.run", 20)],
+            4,
+        ),
+        ("none", vec![], 5),
+        ("a claim again", vec![claim("E.run", 1)], 6),
+    ];
+    for (what, relations, number) in versions {
+        // A new item first in the batch is written with it: nothing conflicts.
+        let batch = [
+            code_item(&format!("src/new{number}.rs"), vec![claim("N.run", 1)]),
+            code_item("src/a.rs", relations),
+        ];
+        let (status, body) = ingest(&w, &batch).await;
+        assert_eq!(status, StatusCode::OK, "{what}: {body}");
+        assert_eq!(
+            status_of(&body),
+            [IngestStatus::Created, IngestStatus::Unchanged],
+            "{what}"
+        );
+        let sets = sets_of(&w, "src/a.rs").await;
+        assert_eq!(sets.last().map(|s| s.0), Some(number), "{what}");
+        assert_eq!(sets.len(), usize::try_from(number).unwrap(), "{what}");
+    }
+    // Every older set is still there, and an empty one is a set of its own.
+    let sets = sets_of(&w, "src/a.rs").await;
+    assert_eq!(
+        sets,
+        [
+            (1, names(&["B.run:10", "C.run:20"])),
+            (2, names(&["B.run:10", "C.run:20", "D.run:30"])),
+            (3, names(&["B.run:10", "C.run:20"])),
+            (4, names(&["B.run:10", "C.run:20"])),
+            (5, vec![]),
+            (6, names(&["E.run:1"])),
+        ]
     );
     w.db.finish().await;
 }
 
 #[tokio::test]
-async fn an_unchanged_item_with_different_claims_is_a_conflict_for_the_whole_batch() {
+async fn the_same_claim_set_as_the_newest_writes_no_new_set() {
     let w = world().await;
-    let original = code_item("src/a.rs", vec![claim("B.run", 10), claim("C.run", 20)]);
-    ingest(&w, std::slice::from_ref(&original)).await;
+    ingest(
+        &w,
+        &[code_item(
+            "src/a.rs",
+            vec![claim("B.run", 10), claim("C.run", 20)],
+        )],
+    )
+    .await;
+    ingest(&w, &[code_item("src/a.rs", vec![claim("D.run", 30)])]).await;
     let before = footprint(&w).await;
-
-    let mut changed_confidence = claim("B.run", 10);
-    changed_confidence["confidence"] = json!(0.76);
-    let mut changed_resolution = claim("B.run", 10);
-    changed_resolution["resolution"] = json!("inferred");
-    let cases: [(&str, Vec<Value>); 6] = [
-        (
-            "an extra claim",
-            vec![claim("B.run", 10), claim("C.run", 20), claim("D.run", 30)],
-        ),
-        ("a claim less", vec![claim("B.run", 10)]),
-        ("none", vec![]),
-        (
-            "another confidence",
-            vec![changed_confidence, claim("C.run", 20)],
-        ),
-        (
-            "another resolution",
-            vec![changed_resolution, claim("C.run", 20)],
-        ),
-        (
-            "another target",
-            vec![claim("B.run", 10), claim("X.run", 20)],
-        ),
-    ];
-    for (what, relations) in cases {
-        // A new item first in the batch: it must not be written either.
-        let batch = [
-            code_item("src/new.rs", vec![claim("N.run", 1)]),
-            code_item("src/a.rs", relations),
-        ];
-        let (status, body) = ingest(&w, &batch).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
-        assert_eq!(error_code(&body), ErrorCode::Conflict, "{what}");
-        assert_eq!(footprint(&w).await, before, "{what} wrote something");
+    for relations in [
+        vec![claim("D.run", 30)],
+        vec![claim("D.run", 30), claim("D.run", 30)],
+    ] {
+        let (status, body) = ingest(&w, &[code_item("src/a.rs", relations)]).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
     }
-    // An item sent without the field counts as no claims.
-    let mut omitted = original.clone();
-    omitted.as_object_mut().unwrap().remove("relations");
-    let (status, _) = ingest(&w, &[omitted]).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(footprint(&w).await, before);
-    // And the other way round: an item stored without claims does not take them later.
-    ingest(&w, &[code_item("src/plain.rs", vec![])]).await;
+    let after = footprint(&w).await;
+    // Only the permission checks, one per resend.
+    assert_eq!(
+        after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<_>>(),
+        [0, 2, 0, 0, 0, 0, 0]
+    );
+    // An empty newest set is also matched by an item that leaves the field out.
+    ingest(&w, &[code_item("src/a.rs", vec![])]).await;
     let before = footprint(&w).await;
-    let (status, _) = ingest(&w, &[code_item("src/plain.rs", vec![claim("B.run", 1)])]).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    let mut omitted = code_item("src/a.rs", vec![]);
+    omitted.as_object_mut().unwrap().remove("relations");
+    ingest(&w, &[omitted, code_item("src/a.rs", vec![])]).await;
+    let after = footprint(&w).await;
+    assert_eq!(
+        after
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| a - b)
+            .collect::<Vec<_>>(),
+        [0, 2, 0, 0, 0, 0, 0]
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_item_stored_without_claims_gets_its_first_set_when_they_arrive() {
+    let w = world().await;
+    ingest(
+        &w,
+        &[code_item("src/a.rs", vec![]), issue_item("7", vec![])],
+    )
+    .await;
+    assert_eq!(count(&w, "claim_sets").await, 0);
+    let (status, body) = ingest(
+        &w,
+        &[
+            code_item("src/a.rs", vec![claim("B.run", 10)]),
+            issue_item("7", vec![unlocated("X")]),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        status_of(&body),
+        [IngestStatus::Unchanged, IngestStatus::Unchanged]
+    );
+    assert_eq!(sets_of(&w, "src/a.rs").await, [(1, names(&["B.run:10"]))]);
+    assert_eq!(sets_of(&w, "7").await, [(1, names(&["X:"]))]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_changed_digest_is_still_a_conflict_whatever_the_claims() {
+    let w = world().await;
+    ingest(&w, &[code_item("src/a.rs", vec![claim("B.run", 10)])]).await;
+    let before = footprint(&w).await;
+    let mut changed = code_item("src/a.rs", vec![claim("Z.run", 99)]);
+    changed["content_digest"] = json!(format!("sha256:{}", "b".repeat(64)));
+    let (status, body) = ingest(&w, &[changed]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(footprint(&w).await, before);
     w.db.finish().await;
+}
+
+#[tokio::test]
+async fn concurrent_resends_with_different_claim_sets_take_distinct_numbers() {
+    let w = world().await;
+    ingest(&w, &[code_item("src/a.rs", vec![claim("B.run", 1)])]).await;
+    let requests: Vec<Value> = (2..=9)
+        .map(|n| ingest_request(&[code_item("src/a.rs", vec![claim("B.run", n)])]))
+        .collect();
+    for (status, body) in send_at_once(&w, requests).await {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
+    }
+    let numbers: Vec<i32> = sets_of(&w, "src/a.rs")
+        .await
+        .into_iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(numbers, (1..=9).collect::<Vec<_>>());
+    // Eight resends of one new set add exactly one.
+    let same = ingest_request(&[code_item("src/a.rs", vec![claim("Q.run", 5)])]);
+    for (status, body) in send_at_once(&w, vec![same; 8]).await {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(sets_of(&w, "src/a.rs").await.len(), 10);
+    w.db.finish().await;
+}
+
+/// Sends the requests at the same time, each on its own task, and returns the answers in order.
+async fn send_at_once(w: &World, requests: Vec<Value>) -> Vec<(StatusCode, Value)> {
+    let router = app(&w.db, 5000);
+    let handles: Vec<_> = requests
+        .into_iter()
+        .map(|request| {
+            let (router, token) = (router.clone(), w.token.clone());
+            tokio::spawn(
+                async move { post_json(&router, "/v1/ingest", Some(&token), &request).await },
+            )
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for handle in handles {
+        answers.push(handle.await.unwrap());
+    }
+    answers
 }
 
 async fn revoke_object(w: &World, native_id: &str) {
@@ -405,13 +587,52 @@ async fn evidence_revoked_when_it_is_written_keeps_no_candidates() {
     assert_eq!(status_of(&body), [IngestStatus::Created]);
     assert_eq!(count(&w, "revoked_evidence").await, 2);
     assert_eq!(count(&w, "relation_candidates").await, 0);
-    // Sending it again, even with other claims, is not a conflict: nothing visible is there to differ.
+    assert_eq!(count(&w, "claim_sets").await, 0);
+    // Sending it again with other claims is answered `Unchanged` and stores no set: revoked
+    // evidence has no visible candidates.
     let mut again = later;
-    again["relations"] = json!([]);
+    let mut other = claim("C.run", 20);
+    other["location"]["revision"] = json!("b".repeat(40));
+    again["relations"] = json!([other]);
     let (status, body) = ingest(&w, &[again]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
     assert_eq!(count(&w, "relation_candidates").await, 0);
+    assert_eq!(count(&w, "claim_sets").await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_claim_the_database_cannot_hold_is_refused_whether_or_not_the_evidence_is_revoked() {
+    let w = world().await;
+    ingest(&w, &[code_item("src/gone.rs", vec![])]).await;
+    revoke_object(&w, "src/gone.rs").await;
+    let before = footprint(&w).await;
+    // A line number over what a 32 bit column holds: the contract allows it, the service does not.
+    let huge = |native_id: &str, revision: &str| {
+        let mut item = code_item(native_id, vec![claim("B.run", 1)]);
+        item["object"]["revision"] = json!(revision);
+        item["relations"][0]["location"]["revision"] = json!(revision);
+        item["relations"][0]["location"]["line_start"] = json!(2_147_483_648_u64);
+        item["relations"][0]["location"]["line_end"] = json!(2_147_483_649_u64);
+        item
+    };
+    // This one would be revoked as it is written (same object, later revision); this one would not.
+    for (what, item) in [
+        ("revoked at write", huge("src/gone.rs", &"b".repeat(40))),
+        ("not revoked", huge("src/live.rs", &"c".repeat(40))),
+    ] {
+        let (status, body) = ingest(&w, &[item]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+        assert_eq!(error_code(&body), ErrorCode::InvalidRequest, "{what}");
+        assert_eq!(footprint(&w).await, before, "{what}");
+    }
+    // The largest line the column holds is fine.
+    let mut at_limit = huge("src/live.rs", &"c".repeat(40));
+    at_limit["relations"][0]["location"]["line_start"] = json!(2_147_483_647_u64);
+    at_limit["relations"][0]["location"]["line_end"] = json!(2_147_483_647_u64);
+    let (status, body) = ingest(&w, &[at_limit]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     w.db.finish().await;
 }
 
@@ -428,12 +649,13 @@ async fn revoking_evidence_hides_its_candidates_from_a_resend_and_the_purge_dele
     .await;
     assert_eq!(count(&w, "relation_candidates").await, 3);
     revoke_object(&w, "src/gone.rs").await;
-    // Rows are still there until the worker purges, but a resend does not compare against them.
+    // Rows are still there until the worker purges, but a resend adds no set to revoked evidence.
     assert_eq!(count(&w, "relation_candidates").await, 3);
     let (status, body) = ingest(&w, &[code_item("src/gone.rs", vec![claim("Z.run", 1)])]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(status_of(&body), [IngestStatus::Unchanged]);
     assert_eq!(count(&w, "relation_candidates").await, 3);
+    assert_eq!(sets_of(&w, "src/gone.rs").await.len(), 1);
 
     // The queue holds two index jobs and the purge; run all of them.
     let mut done = 0;
@@ -442,7 +664,9 @@ async fn revoking_evidence_hides_its_candidates_from_a_resend_and_the_purge_dele
     }
     assert_eq!(done, 3);
     assert!(candidates_of(&w, "src/gone.rs").await.is_empty());
+    assert!(sets_of(&w, "src/gone.rs").await.is_empty());
     assert_eq!(candidates_of(&w, "src/kept.rs").await.len(), 1);
+    assert_eq!(sets_of(&w, "src/kept.rs").await.len(), 1);
     assert_eq!(count(&w, "evidence").await, 2);
     w.db.finish().await;
 }
@@ -536,7 +760,7 @@ async fn a_request_over_eight_mebibytes_of_claims_is_refused_with_413_and_writes
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     let error: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error_code(&error), ErrorCode::PayloadTooLarge);
-    assert_eq!(footprint(&w).await, [0; 6]);
+    assert_eq!(footprint(&w).await, [0; 7]);
     w.db.finish().await;
 }
 
@@ -586,7 +810,7 @@ async fn a_string_with_a_nul_character_is_a_400_and_writes_nothing() {
         let (status, body) = ingest(&w, &[item]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{pointer}: {body}");
         assert_eq!(error_code(&body), ErrorCode::InvalidRequest, "{pointer}");
-        assert_eq!(footprint(&w).await, [0; 6], "{pointer} wrote something");
+        assert_eq!(footprint(&w).await, [0; 7], "{pointer} wrote something");
     }
     // The NUL in the second item stops the batch.
     let mut second = base.clone();
@@ -594,7 +818,39 @@ async fn a_string_with_a_nul_character_is_a_400_and_writes_nothing() {
     second["object"]["native_id"] = json!("src/b.rs");
     let (status, _) = ingest(&w, &[code_item("src/ok.rs", vec![]), second]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(footprint(&w).await, [0; 6]);
+    assert_eq!(footprint(&w).await, [0; 7]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_nul_character_in_any_other_field_of_an_item_is_a_400_and_writes_nothing() {
+    let w = world().await;
+    // An issue, so the revision is free text and only the NUL check can refuse it.
+    let mut base = issue_item("42", vec![unlocated("B.run")]);
+    base["object"]["fragment"] = json!("part");
+    base["derivation"] = json!({
+        "basis": [], "generator": {"name": "gen", "version": "1"}, "generation": 0
+    });
+    let (status, body) = ingest(&w, std::slice::from_ref(&base)).await;
+    assert_eq!(status, StatusCode::OK, "the base item is valid: {body}");
+    let pointers = [
+        "/object/revision",
+        "/object/fragment",
+        "/source/instance",
+        "/derivation/generator/name",
+        "/derivation/generator/version",
+        "/relations/0/from/kind",
+    ];
+    let before = footprint(&w).await;
+    for pointer in pointers {
+        let mut item = base.clone();
+        item["object"]["native_id"] = json!("43");
+        *item.pointer_mut(pointer).unwrap() = json!("a\u{0}b");
+        let (status, body) = ingest(&w, &[item]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{pointer}: {body}");
+        assert_eq!(error_code(&body), ErrorCode::InvalidRequest, "{pointer}");
+        assert_eq!(footprint(&w).await, before, "{pointer} wrote something");
+    }
     w.db.finish().await;
 }
 
@@ -638,7 +894,7 @@ async fn claims_that_break_a_contract_rule_are_a_400_and_write_nothing() {
     ] {
         let (status, body) = ingest(&w, &[item]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
-        assert_eq!(footprint(&w).await, [0; 6], "{what} wrote something");
+        assert_eq!(footprint(&w).await, [0; 7], "{what} wrote something");
     }
     w.db.finish().await;
 }
@@ -657,7 +913,7 @@ async fn a_reader_cannot_write_claims() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(footprint(&w).await, [0; 6]);
+    assert_eq!(footprint(&w).await, [0; 7]);
     w.db.finish().await;
 }
 

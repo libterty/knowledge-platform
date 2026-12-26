@@ -32,6 +32,7 @@ async fn migrating_an_empty_database_creates_the_tables() {
             "acl_checks",
             "acl_state",
             "api_clients",
+            "claim_sets",
             "evidence",
             "evidence_basis",
             "evidence_search",

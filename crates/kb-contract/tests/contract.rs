@@ -978,6 +978,48 @@ fn a_conflict_error_may_name_the_item_that_conflicts() {
     assert!(decode::<ErrorResponse>(&plain).is_ok());
 }
 
+/// The service compares the confidence of a resend with the stored one by its bits. That is only
+/// sound when every spelling of one number reads to the same bits. serde_json without its
+/// `float_roundtrip` feature once did not promise it; this guards the version in use against the
+/// standard library's correctly rounded parser, on the shortest form, 17 significant digits, the
+/// exact expansion, and the cases next to a midpoint between two neighbours (where an inexact
+/// parser goes wrong first).
+#[test]
+fn every_spelling_of_one_confidence_reads_to_the_same_bits() {
+    let mut cases: Vec<String> = Vec::new();
+    for v in [
+        0.1_f64,
+        0.3,
+        0.7,
+        0.9,
+        0.5,
+        1.0,
+        0.0,
+        0.055_172_241_254_906_496,
+        1e-300,
+    ] {
+        cases.push(format!("{v}"));
+        cases.push(format!("{v:.16e}"));
+        cases.push(format!("{v:.60}"));
+    }
+    // 0.5 + 2^-54 is the midpoint between 0.5 and the next number up: it rounds to even (0.5),
+    // and anything above it rounds up.
+    cases.push("0.5000000000000000555111512312578270211815834045410156250".into());
+    cases.push("0.50000000000000005551115123125782702118158340454101562501".into());
+    cases.push("0.50000000000000005551115123125782702118158340454101562499".into());
+    for text in cases {
+        let from_json: f64 = serde_json::from_str(&text).unwrap();
+        let from_std: f64 = text.parse().unwrap();
+        assert_eq!(from_json.to_bits(), from_std.to_bits(), "{text}");
+        // And through a claim.
+        let mut doc = relations_doc();
+        doc["items"][0]["relations"][0]["confidence"] = serde_json::from_str(&text).unwrap();
+        let request: IngestRequest = decode(&doc).unwrap();
+        let read = request.items[0].relations.as_ref().unwrap()[0].confidence;
+        assert_eq!(read.to_bits(), from_std.to_bits(), "{text}");
+    }
+}
+
 #[test]
 fn error_codes_are_the_eight_documented_ones() {
     for code in [

@@ -64,8 +64,28 @@ async fn denied(pool: &PgPool, sql: &'static str) {
 }
 
 const INSERT_SQL: &str = "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, \
-     to_id, rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id) \
-     VALUES ($1, 'symbol', 'a', 'symbol', $5, 'calls', 'x.rs', $2, $3, 'r', 'resolved', $4, $6)";
+     to_id, rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+     VALUES ($1, 'symbol', 'a', 'symbol', $5, 'calls', 'x.rs', $2, $3, 'r', 'resolved', $4, $6, 1)";
+
+/// Gives the evidence its claim set 1, as ingest does before it writes the set's candidates.
+async fn claim_set(
+    pool: &PgPool,
+    repository: i64,
+    evidence: &str,
+    number: i32,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, $3) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(evidence)
+    .bind(repository)
+    .bind(number)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|e| sqlstate(&e).unwrap_or_else(|| e.to_string()))
+}
 
 /// A candidate as `kb_api` writes it: lines, confidence and the target are the parameters.
 async fn candidate(
@@ -76,6 +96,7 @@ async fn candidate(
     confidence: f64,
     to: &str,
 ) -> Result<(), String> {
+    claim_set(pool, repository, evidence, 1).await?;
     sqlx::query(INSERT_SQL)
         .bind(repository)
         .bind(lines.0)
@@ -151,7 +172,7 @@ async fn a_candidate_has_the_columns_of_a_relation_but_no_generation() {
     let candidates: Vec<_> = columns("relation_candidates")
         .await
         .into_iter()
-        .filter(|c| c.0 != "candidate_pk")
+        .filter(|c| c.0 != "candidate_pk" && c.0 != "claim_set")
         .map(|mut c| {
             if ["path", "line_start", "line_end", "revision"].contains(&c.0.as_str()) {
                 c.2 = "NO".into();
@@ -224,8 +245,8 @@ async fn kb_api_appends_candidates_and_kb_worker_only_reads_them() {
     // value first) and it has no INSERT privilege on it either.
     let error = sqlx::query(
         "INSERT INTO relation_candidates (candidate_pk, repository_id, from_kind, from_id, to_kind, \
-         to_id, rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id) \
-         VALUES (99, 1, 'a', 'a', 'a', 'a', 'a', 'a', 1, 1, 'a', 'resolved', 1, 'ev-x')",
+         to_id, rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+         VALUES (99, 1, 'a', 'a', 'a', 'a', 'a', 'a', 1, 1, 'a', 'resolved', 1, 'ev-x', 1)",
     )
     .execute(&f.db.api)
     .await
@@ -275,8 +296,8 @@ async fn a_candidate_must_be_a_well_formed_edge_of_evidence_in_its_own_repositor
     );
     let bad_resolution = sqlx::query(
         "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
-         path, line_start, line_end, revision, resolution, confidence, evidence_id) \
-         VALUES ($1, 'a', 'a', 'a', 'a', 'a', 'a', 1, 1, 'r', 'guess', 1, $2)",
+         path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'a', 'a', 'a', 'a', 'a', 'a', 1, 1, 'r', 'guess', 1, $2, 1)",
     )
     .bind(f.repository)
     .bind(&id)
@@ -300,6 +321,7 @@ async fn the_location_of_a_candidate_is_all_there_or_all_absent() {
     .await
     .unwrap();
     assert_eq!(nullable, ["line_end", "line_start", "path", "revision"]);
+    claim_set(&f.db.api, f.repository, &id, 1).await.unwrap();
     let write = |path: Option<&'static str>,
                  start: Option<i32>,
                  end: Option<i32>,
@@ -308,8 +330,8 @@ async fn the_location_of_a_candidate_is_all_there_or_all_absent() {
         async move {
             sqlx::query(
                 "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, \
-                 rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id) \
-                 VALUES ($1, 'a', 'a', 'a', 'a', 'a', $2, $3, $4, $5, 'inferred', 0.5, $6)",
+                 rel_type, path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+                 VALUES ($1, 'a', 'a', 'a', 'a', 'a', $2, $3, $4, $5, 'inferred', 0.5, $6, 1)",
             )
             .bind(repository)
             .bind(path)
@@ -352,6 +374,144 @@ async fn the_location_of_a_candidate_is_all_there_or_all_absent() {
 }
 
 #[tokio::test]
+async fn claim_sets_are_numbered_per_evidence_and_append_only() {
+    let f = fixture().await;
+    let id = f.db.put_evidence(f.binding, "a", "a").await;
+    let other = f.db.put_evidence(f.binding, "b", "b").await;
+    let foreign = f.db.put_evidence(f.other_binding, "a", "a").await;
+    // kb_api appends a set; the same number twice for one evidence is refused, and so are
+    // number 0, a set of unknown evidence and a set that names the wrong repository.
+    claim_set(&f.db.api, f.repository, &id, 1).await.unwrap();
+    claim_set(&f.db.api, f.repository, &id, 2).await.unwrap();
+    claim_set(&f.db.api, f.repository, &other, 1).await.unwrap();
+    let duplicate = sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 2)",
+    )
+    .bind(&id)
+    .bind(f.repository)
+    .execute(&f.db.api)
+    .await
+    .unwrap_err();
+    assert_eq!(sqlstate(&duplicate).as_deref(), Some("23505"));
+    assert_eq!(
+        claim_set(&f.db.api, f.repository, &id, 0)
+            .await
+            .unwrap_err(),
+        CHECK_VIOLATION
+    );
+    assert_eq!(
+        claim_set(&f.db.api, f.repository, "ev-none", 1)
+            .await
+            .unwrap_err(),
+        FOREIGN_KEY_VIOLATION
+    );
+    assert_eq!(
+        claim_set(&f.db.api, f.repository, &foreign, 1)
+            .await
+            .unwrap_err(),
+        FOREIGN_KEY_VIOLATION
+    );
+
+    // A candidate belongs to a set of its own evidence: set 2 of `other` does not exist.
+    let wrong_set = sqlx::query(
+        "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+         path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'a', 'a', 'a', 'a', 'a', 'a', 1, 1, 'r', 'resolved', 1, $2, 2)",
+    )
+    .bind(f.repository)
+    .bind(&other)
+    .execute(&f.db.api)
+    .await
+    .unwrap_err();
+    assert_eq!(sqlstate(&wrong_set).as_deref(), Some(FOREIGN_KEY_VIOLATION));
+
+    // Privileges, per role and per privilege.
+    let mut granted = Vec::new();
+    for role in ["kb_api", "kb_worker", "public"] {
+        for privilege in [
+            "SELECT",
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "TRUNCATE",
+            "REFERENCES",
+            "TRIGGER",
+        ] {
+            let sql = format!("SELECT has_table_privilege('{role}', 'claim_sets', '{privilege}')");
+            let on: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&f.db.owner)
+                .await
+                .unwrap();
+            if on {
+                granted.push(format!("{role} {privilege}"));
+            }
+        }
+    }
+    assert_eq!(granted, ["kb_api SELECT", "kb_worker SELECT"]);
+    denied(
+        &f.db.api,
+        "UPDATE claim_sets SET claim_set = claim_set + 10",
+    )
+    .await;
+    denied(&f.db.api, "DELETE FROM claim_sets").await;
+    denied(&f.db.worker, "DELETE FROM claim_sets").await;
+    denied(
+        &f.db.worker,
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ('x', 1, 1)",
+    )
+    .await;
+    // The owner holds every privilege, so only the triggers stop it: a set is never changed,
+    // and never deleted while its evidence is live.
+    for sql in [
+        "UPDATE claim_sets SET claim_set = claim_set + 10",
+        "DELETE FROM claim_sets",
+    ] {
+        let error = sqlx::query(sql).execute(&f.db.owner).await.unwrap_err();
+        assert_eq!(sqlstate(&error).as_deref(), Some(DENIED), "{sql}: {error}");
+    }
+    // A table other tables point at can not be truncated at all (0A000), trigger or not.
+    let error = sqlx::query("TRUNCATE claim_sets")
+        .execute(&f.db.owner)
+        .await
+        .unwrap_err();
+    assert_eq!(sqlstate(&error).as_deref(), Some("0A000"), "{error}");
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_newest_set_of_an_evidence_is_the_one_with_the_highest_number() {
+    let f = fixture().await;
+    let id = f.db.put_evidence(f.binding, "a", "a").await;
+    for (number, target) in [(1, "old"), (2, "newer"), (3, "newest")] {
+        claim_set(&f.db.api, f.repository, &id, number)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+             resolution, confidence, evidence_id, claim_set) \
+             VALUES ($1, 'a', 'a', 'a', $2, 'a', 'resolved', 1, $3, $4)",
+        )
+        .bind(f.repository)
+        .bind(target)
+        .bind(&id)
+        .bind(number)
+        .execute(&f.db.api)
+        .await
+        .unwrap();
+    }
+    // The query a later materializer uses: the rows of the highest set of each evidence.
+    let newest: Vec<String> = sqlx::query_scalar(
+        "SELECT c.to_id FROM relation_candidates c \
+         WHERE c.claim_set = (SELECT max(s.claim_set) FROM claim_sets s WHERE s.evidence_id = c.evidence_id)",
+    )
+    .fetch_all(&f.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(newest, ["newest"]);
+    f.db.finish().await;
+}
+
+#[tokio::test]
 async fn a_target_in_another_repository_is_only_text() {
     let f = fixture().await;
     let id = f.db.put_evidence(f.binding, "a", "a").await;
@@ -386,7 +546,7 @@ async fn a_target_in_another_repository_is_only_text() {
         "SELECT count(*) FROM information_schema.constraint_column_usage u \
          JOIN information_schema.table_constraints c USING (constraint_name, constraint_schema) \
          WHERE c.table_name = 'relation_candidates' AND c.constraint_type = 'FOREIGN KEY' \
-           AND c.constraint_schema = current_schema() AND u.table_name <> 'evidence'",
+           AND c.constraint_schema = current_schema() AND u.table_name NOT IN ('evidence', 'claim_sets')",
     )
     .fetch_one(&f.db.owner)
     .await
@@ -456,8 +616,22 @@ async fn the_purge_deletes_the_candidates_of_revoked_evidence_and_only_those() {
     assert!(!purge(&f.db.worker, &not_revoked_but_asked).await.unwrap());
     assert_eq!(count_for(&f.db, &kept).await, 2);
 
+    // A second set of the same evidence is deleted with the first.
+    claim_set(&f.db.api, f.repository, &gone, 2).await.unwrap();
     assert!(purge(&f.db.worker, &gone).await.unwrap());
     assert_eq!(count_for(&f.db, &gone).await, 0);
+    let sets = |id: String| {
+        let pool = f.db.owner.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM claim_sets WHERE evidence_id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(sets(gone.clone()).await, 0);
+    assert_eq!(sets(kept.clone()).await, 1);
     assert_eq!(count_for(&f.db, &kept).await, 2);
     assert_eq!(count_for(&f.db, &not_revoked_but_asked).await, 2);
     // Again: harmless.
