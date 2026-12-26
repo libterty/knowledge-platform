@@ -17,20 +17,10 @@ concurrency:
 permissions:
   contents: read
 
-# Where the jobs run: the repo variable CI_SELF_HOSTED moves every job between GitHub-hosted runners
-# and the shared self-hosted pool of libterty/GH-Self-Runner. Switching takes no pull request:
-#   gh variable set CI_SELF_HOSTED --body true    # every job runs on the shared pool
-#   gh variable set CI_SELF_HOSTED --body false   # everything runs on ubuntu-latest
-# push and workflow_dispatch go to the scale set knowledge-platform-push, every other event to
-# knowledge-platform-pr. A job that runs on the pool must not use docker, a secret, a write
-# permission or sudo.
-
 jobs:
   hygiene:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: >-
-      ${{ vars.CI_SELF_HOSTED != 'true' && 'ubuntu-latest' ||
-      (contains(fromJSON('["push","workflow_dispatch"]'), github.event_name) && 'knowledge-platform-push' || 'knowledge-platform-pr') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,9 +34,7 @@ jobs:
   ci-ok:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [hygiene]
-    runs-on: >-
-      ${{ vars.CI_SELF_HOSTED != 'true' && 'ubuntu-latest' ||
-      (contains(fromJSON('["push","workflow_dispatch"]'), github.event_name) && 'knowledge-platform-push' || 'knowledge-platform-pr') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Require every job to succeed
