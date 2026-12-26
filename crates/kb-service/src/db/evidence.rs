@@ -116,6 +116,11 @@ pub struct EvidenceRow {
     pub body: Option<String>,
     /// Whether the stored body is there and not empty. Read without reading the body.
     pub has_body: bool,
+    /// Whether the excerpt step asked the source for this row's body. Not a column: it is set by
+    /// `share::attach_bodies`, so that `share` can tell a row whose body was asked for and did not
+    /// come back from one that was never asked for because the budget ran out.
+    #[sqlx(skip)]
+    pub body_fetched: bool,
     pub retrieved_at: OffsetDateTime,
     pub event_time: Option<OffsetDateTime>,
     pub recorded_at: OffsetDateTime,

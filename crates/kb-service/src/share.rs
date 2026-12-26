@@ -207,6 +207,7 @@ pub async fn attach_bodies<S: BodySource + Send>(
         if !row.has_body || !excerpt_eligible(row, ctx.recipients) {
             continue;
         }
+        row.body_fetched = true;
         if let Some(body) = source.fetch(&row.evidence_id, remaining).await? {
             remaining = remaining.saturating_sub(body.chars().count());
             row.body = Some(body);
@@ -221,9 +222,9 @@ struct BodyLost;
 /// The excerpt of one item, or why there is none. `remaining` is what is left of the total budget.
 ///
 /// # Errors
-/// [`BodyLost`] when the row has a body, passes every check and has budget, and still no body was
-/// fetched. The excerpt step fetches one for every such row, so the evidence is gone from under the
-/// query (revoked and purged, say). The row is not shared as if it had no content.
+/// [`BodyLost`] when the excerpt step asked the source for this row's body (`body_fetched`) and none
+/// came back: the evidence is gone from under the query (revoked and purged, say). The row is not
+/// shared as if it had no content. A row the step never asked about ran out of budget instead.
 fn excerpt_for(
     row: &EvidenceRow,
     sensitivity_ok: bool,
@@ -243,7 +244,14 @@ fn excerpt_for(
         return Ok((None, Some(WITHHELD_BUDGET)));
     }
     let Some(body) = row.body.as_deref().filter(|body| !body.is_empty()) else {
-        return Err(BodyLost);
+        // The fetch step keeps the budget: a row it never asked about is one it ran out of budget
+        // for, whatever this function's own count says (rows that fail to become evidence spend
+        // the fetch step's budget and never get here).
+        return if row.body_fetched {
+            Err(BodyLost)
+        } else {
+            Ok((None, Some(WITHHELD_BUDGET)))
+        };
     };
     let cut = truncate_chars(body, *remaining);
     *remaining -= cut.chars().count();
@@ -325,6 +333,7 @@ mod tests {
             locator: "https://tracker-east.example.invalid/issues/42".into(),
             content_digest: format!("sha256:{}", "b".repeat(64)),
             has_body: body.is_some_and(|b| !b.is_empty()),
+            body_fetched: false,
             body: body.map(str::to_owned),
             retrieved_at: at,
             event_time: Some(at),
@@ -541,6 +550,7 @@ mod tests {
         // evidence may have been revoked and purged since. It is not sent, and the response says so.
         let lost = EvidenceRow {
             has_body: true,
+            body_fetched: true,
             body: None,
             ..row("42", None)
         };
@@ -759,6 +769,62 @@ mod tests {
             .map(|i| i.excerpt.as_ref().map_or(0, |e| e.chars().count()))
             .collect();
         assert_eq!(chars, [500, 300, 0, 0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn rows_beyond_the_budget_keep_their_place_when_an_earlier_row_could_not_be_built() {
+        // The first row spends the whole budget in the fetch step and then fails to become
+        // evidence, so `share` never sees its excerpt. The rows after it were never fetched: they
+        // are returned with the budget as the reason, not dropped as if their body had vanished.
+        let mut rows = numbered(4);
+        rows[0].locator = "javascript:alert(1)".into();
+        let mut fetcher = Fetcher::new(500);
+        let recipients = [person()];
+        let repo = repo();
+        let ctx = context(&repo, &recipients, Some(500));
+        attach_bodies(&mut rows, &ctx, &mut fetcher).await.unwrap();
+        assert_eq!(fetcher.calls.len(), 1);
+
+        let shared = share(rows, &ctx);
+
+        assert_eq!(shared.items.len(), 3);
+        assert!(shared.items.iter().all(|i| i.excerpt.is_none()));
+        assert!(
+            shared
+                .items
+                .iter()
+                .all(|i| i.excerpt_withheld.as_ref().map(NonEmpty::as_str) == Some("budget"))
+        );
+        assert_eq!(shared.gaps, [GAP_ITEM_UNAVAILABLE, GAP_EXCERPT_WITHHELD]);
+        assert!(shared.incomplete);
+    }
+
+    /// A source that has no body for one evidence ID, as if it were purged after the first read.
+    struct Vanishing(String);
+
+    impl BodySource for Vanishing {
+        type Error = &'static str;
+
+        async fn fetch(&mut self, id: &str, n: usize) -> Result<Option<String>, &'static str> {
+            Ok((id != self.0).then(|| "y".repeat(n.min(10))))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_body_was_asked_for_and_vanished_is_dropped_whatever_the_budget() {
+        let mut rows = numbered(3);
+        let mut source = Vanishing(rows[1].evidence_id.clone());
+        let recipients = [person()];
+        let repo = repo();
+        let ctx = context(&repo, &recipients, None);
+        attach_bodies(&mut rows, &ctx, &mut source).await.unwrap();
+
+        let shared = share(rows, &ctx);
+
+        assert_eq!(shared.items.len(), 2);
+        assert!(shared.items.iter().all(|i| i.excerpt.is_some()));
+        assert_eq!(shared.gaps, [GAP_ITEM_UNAVAILABLE]);
+        assert!(shared.incomplete);
     }
 
     #[tokio::test]
