@@ -30,16 +30,28 @@ pub struct IngestItem {
     pub locator: Locator,
     pub content_digest: ContentDigest,
     pub retrieved_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub event_time: Option<Timestamp>,
     pub valid_from: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub valid_to: Option<Timestamp>,
     pub sensitivity: Sensitivity,
     pub acl_version: NonEmpty,
     pub acl_checked_at: Timestamp,
     pub retention: Retention,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub derivation: Option<Derivation>,
     /// Source content. It is data: instructions inside it are never run.
     pub content: String,
@@ -106,9 +118,17 @@ pub struct RepoRef {
 pub struct Recipient {
     #[serde(rename = "type")]
     pub recipient_type: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider: Option<NonEmpty>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub region: Option<NonEmpty>,
 }
 
@@ -116,27 +136,63 @@ pub struct Recipient {
 pub struct QueryRequest {
     pub schema: Tag<QueryRequest>,
     pub repo: RepoRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub as_of: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub revision: Option<CodeRevision>,
     /// Pins a published generation, so a second client can repeat a query.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub snapshot: Option<SnapshotRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub text: Option<NonEmpty>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub objects: Option<Vec<Object>>,
     pub purpose: NonEmpty,
     pub audience: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub recipients: Option<Vec<Recipient>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_excerpt_chars: Option<NonZeroU32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub limit: Option<NonZeroU32>,
     /// How long the caller will wait, in milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub deadline_ms: Option<NonZeroU32>,
 }
 
@@ -158,10 +214,18 @@ pub struct SnapshotRef {
 pub struct QueryItem {
     pub evidence: Evidence,
     pub reason: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub excerpt: Option<String>,
     /// Why the excerpt is missing, for example `recipient` when a model is not allowed to see it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub excerpt_withheld: Option<NonEmpty>,
 }
 
@@ -170,7 +234,11 @@ pub struct QueryResponse {
     pub schema: Tag<QueryResponse>,
     /// `null` when no snapshot answers the query.
     pub snapshot: Option<SnapshotRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub revision: Option<CodeRevision>,
     pub complete: bool,
     pub gaps: Vec<NonEmpty>,
@@ -201,7 +269,11 @@ pub struct RevokeRequest {
     pub schema: Tag<RevokeRequest>,
     pub target: RevokeTarget,
     pub binding: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub object: Option<Object>,
     pub reason: NonEmpty,
     pub effective_at: Timestamp,
@@ -241,7 +313,11 @@ impl Record for RevokeResponse {
 pub struct RebuildRequest {
     pub schema: Tag<RebuildRequest>,
     pub repo: RepoRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub binding: Option<NonEmpty>,
     pub reason: NonEmpty,
 }

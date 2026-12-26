@@ -84,11 +84,19 @@ pub struct Evidence {
     pub content_digest: ContentDigest,
     pub retrieved_at: Timestamp,
     /// When the fact happened in the source. Code evidence may leave it out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub event_time: Option<Timestamp>,
     pub recorded_at: Timestamp,
     pub valid_from: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub valid_to: Option<Timestamp>,
     pub sensitivity: Sensitivity,
     pub acl_version: NonEmpty,
@@ -96,7 +104,11 @@ pub struct Evidence {
     #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub policy_epoch: u64,
     pub retention: Retention,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub derivation: Option<Derivation>,
 }
 

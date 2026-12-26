@@ -53,7 +53,7 @@ Both fields are open strings with `minLength: 1`. An empty string is not a value
 - **Ingest** takes 1 to 100 items. The server sets `scope`, `evidence_id`, `recorded_at` and `policy_epoch`; the binding decides the repository.
 - **Query response** embeds a complete evidence record in each item. `snapshot` is `null` when no snapshot answers. When a recipient may not see content, the item has no `excerpt` and `excerpt_withheld` says why.
 
-JSON Schema cannot express one rule: `valid_to >= valid_from`. It is checked in Rust, by `kb_contract::schema_tag::decode`. The revoke rule (`object` is present exactly when `target` is `object`) is in `revoke-request.schema.json` as `if`/`then`/`else`, and Rust checks it too.
+JSON Schema cannot express two rules, because draft 2020-12 has no keyword that compares one field with another: `valid_to >= valid_from` on evidence and `line_end >= line_start` on a relation location. Rust checks both, in `kb_contract::schema_tag::decode`. A validator that only runs the schema accepts a relation whose `line_end` is before `line_start`, so a reader must also check it (see the table below). The revoke rule (`object` is present exactly when `target` is `object`) is in `revoke-request.schema.json` as `if`/`then`/`else`, and Rust checks it too.
 
 ### Validating with the schemas
 
@@ -61,13 +61,16 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 
 ### Known differences between the schemas and the Rust types
 
-`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. One difference is kept on purpose, and it is the only one:
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Two differences are kept on purpose, and they are the only ones:
 
 | Input | Schema | Rust | Why it stays |
 |---|---|---|---|
 | An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
+| A relation with `line_end` before `line_start` | accepts (each line is checked alone: an integer from 1 to 4294967295) | refuses | Draft 2020-12 cannot compare two fields. `valid_to >= valid_from` is the same kind of rule. The Rust side is the stricter one, and the service reads documents through it. |
 
-`an_integer_written_with_a_fraction_is_the_one_known_difference` runs that check on every integer in the examples, so a change on either side shows up.
+`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_relation_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.
+
+Every optional field is the same on both sides when it is present: it must hold a value, and `null` is refused. `an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types` reads the optional properties from the schemas and sets each one to `null`.
 
 ### Integer ranges
 

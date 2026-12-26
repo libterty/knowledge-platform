@@ -315,7 +315,11 @@ pub struct Object {
     pub object_type: NonEmpty,
     pub native_id: NonEmpty,
     pub revision: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub fragment: Option<NonEmpty>,
 }
 
@@ -341,7 +345,11 @@ impl Object {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retention {
     pub policy: NonEmpty,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expires_at: Option<Timestamp>,
 }
 

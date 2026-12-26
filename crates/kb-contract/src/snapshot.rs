@@ -31,7 +31,11 @@ pub struct Snapshot {
     pub sources: Vec<SourceCheckpoint>,
     pub index_version: NonEmpty,
     pub created_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub published_at: Option<Timestamp>,
 }
 

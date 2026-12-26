@@ -904,13 +904,13 @@ fn an_empty_string_is_judged_the_same_by_the_schema_and_the_rust_types() {
     );
 }
 
-/// The one difference between the schemas and the Rust types that is kept on purpose: JSON Schema
+/// A difference between the schemas and the Rust types that is kept on purpose: JSON Schema
 /// treats `5.0` as an integer, serde does not. The contract says an integer is written without a
 /// fraction (contracts/README.md). A schema cannot say so (`multipleOf` and `type: integer` both
 /// accept `5.0`), and the Rust side is the stricter one, so a document that passes the schema is
 /// never read as something other than what the writer meant.
 #[test]
-fn an_integer_written_with_a_fraction_is_the_one_known_difference() {
+fn an_integer_written_with_a_fraction_is_a_known_difference() {
     let registry = registry();
     let leaves = leaves_where(Value::is_u64);
     assert!(leaves.len() >= 20, "only {} integer leaves", leaves.len());
@@ -1094,4 +1094,114 @@ fn a_query_may_pin_a_snapshot_and_set_a_deadline() {
             "Rust accepted {field} = {value}"
         );
     }
+}
+
+// ---- an optional field that is present may not be null ----
+
+/// Follows a `$ref` such as `common.schema.json#/$defs/object` to the schema it names.
+fn resolve_ref(reference: &str) -> Value {
+    let (file, fragment) = reference.split_once('#').unwrap_or((reference, ""));
+    let document = read_json(&contracts_dir().join(file));
+    if fragment.is_empty() {
+        document
+    } else {
+        document.pointer(fragment).unwrap().clone()
+    }
+}
+
+/// `(instance pointer of the object, property)` for every property of `schema` that is not
+/// required, following `$ref` and the first element of every array. Such a property may be left
+/// out, and the schemas give it no `null` type, so writing `null` is an error.
+fn optional_properties(schema: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        return optional_properties(&resolve_ref(reference), at, out);
+    }
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        let required: Vec<&str> = schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for (name, property) in properties {
+            if !required.contains(&name.as_str()) {
+                out.push((at.to_owned(), name.clone()));
+            }
+            optional_properties(property, &format!("{at}/{name}"), out);
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        optional_properties(items, &format!("{at}/0"), out);
+    }
+}
+
+#[test]
+fn an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types() {
+    let registry = registry();
+    let mut checked = Vec::new();
+    let mut unreachable = Vec::new();
+    for (kind, _) in kinds() {
+        let schema = read_json(&contracts_dir().join(format!("{kind}.schema.json")));
+        let mut fields = Vec::new();
+        optional_properties(&schema, "", &mut fields);
+        let documents: Vec<Value> = valid_examples()
+            .into_iter()
+            .chain(variants())
+            .map(|(_, doc)| doc)
+            .filter(|doc| kind_of(doc) == kind)
+            .collect();
+        for (parent, field) in fields {
+            let reachable = documents.iter().find(|doc| {
+                doc.pointer(&parent).is_some_and(Value::is_object)
+                    && doc
+                        .pointer(&format!("{parent}/{field}"))
+                        .is_none_or(|v| !v.is_null())
+            });
+            let Some(doc) = reachable else {
+                unreachable.push(format!("{kind} {parent}/{field}"));
+                continue;
+            };
+            let mut with_null = doc.clone();
+            with_null
+                .pointer_mut(&parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(field.clone(), Value::Null);
+            let schema_says = validator(&kind, &registry).is_valid(&with_null);
+            let rust_says = rust_accepts(&kind, &with_null);
+            assert_eq!(
+                schema_says, rust_says,
+                "{kind} {parent}/{field} = null: schema={schema_says}, rust={rust_says}"
+            );
+            assert!(
+                !schema_says,
+                "{kind} {parent}/{field}: the schema accepts null"
+            );
+            checked.push(format!("{kind} {parent}/{field}"));
+        }
+    }
+    assert!(
+        unreachable.is_empty(),
+        "no example reaches: {unreachable:?}"
+    );
+    // A floor, so a walk that silently finds nothing cannot pass.
+    assert!(
+        checked.len() >= 30,
+        "only {} optional fields: {checked:?}",
+        checked.len()
+    );
+}
+
+/// The second difference kept on purpose. Draft 2020-12 has no keyword that compares two fields,
+/// so `relation.schema.json` can only bound each line alone. Rust checks the pair.
+#[test]
+fn a_relation_that_ends_before_it_starts_is_a_known_difference() {
+    let mut doc = example("relation.json");
+    doc["location"]["line_start"] = json!(20);
+    doc["location"]["line_end"] = json!(10);
+    assert!(
+        validator("relation", &registry()).is_valid(&doc),
+        "the schema now refuses line_end < line_start, so the README note is out of date"
+    );
+    assert!(decode::<Relation>(&doc).is_err());
 }

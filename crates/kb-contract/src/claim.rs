@@ -56,9 +56,17 @@ pub struct Claim {
     pub state: ClaimState,
     pub statement: NonEmpty,
     pub supporting_evidence: Vec<EvidenceId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reviewer: Option<NonEmpty>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub supersedes: Option<NonEmpty>,
     pub valid_from: Timestamp,
     pub recorded_at: Timestamp,
