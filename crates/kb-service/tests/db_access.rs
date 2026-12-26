@@ -126,3 +126,47 @@ async fn a_binding_needs_at_least_one_purpose_and_no_empty_entry() {
     assert_eq!(column, None, "the single purpose column is gone");
     db.finish().await;
 }
+
+#[tokio::test]
+async fn the_key_and_repository_of_a_binding_never_change_but_its_other_settings_may() {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    db.repository("tenant-a", "example-org", "scm.example.invalid", "repo-18")
+        .await;
+    let binding = db
+        .binding(
+            repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
+    // An evidence ID is derived from both, and a reader reports the binding key it finds here.
+    for sql in [
+        "UPDATE source_bindings SET binding_key = 'renamed' WHERE binding_id = $1",
+        "UPDATE source_bindings SET repository_id = (SELECT repository_id FROM repositories WHERE provider_repo_id = 'repo-18') WHERE binding_id = $1",
+    ] {
+        let error = sqlx::query(sql)
+            .bind(binding)
+            .execute(&db.owner)
+            .await
+            .unwrap_err();
+        assert_eq!(sqlstate(&error).as_deref(), Some("23514"), "{sql}");
+    }
+    for sql in [
+        "UPDATE source_bindings SET owner = 'team-b' WHERE binding_id = $1",
+        "UPDATE source_bindings SET region = 'region-b', max_permission_age_seconds = 60 WHERE binding_id = $1",
+        "UPDATE source_bindings SET external_model = true, model_regions = '{r}' WHERE binding_id = $1",
+        "UPDATE source_bindings SET binding_key = binding_key WHERE binding_id = $1",
+    ] {
+        let done = sqlx::query(sql)
+            .bind(binding)
+            .execute(&db.owner)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{sql}");
+    }
+    db.finish().await;
+}

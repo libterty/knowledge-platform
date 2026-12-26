@@ -36,3 +36,23 @@ ALTER TABLE source_bindings
 ALTER TABLE api_clients
     ADD COLUMN purposes text[] NOT NULL DEFAULT '{}',
     ADD COLUMN audiences text[] NOT NULL DEFAULT '{}';
+
+-- A binding's key and repository are part of every evidence ID written under it, and a reader
+-- reports the key it finds in this table. Renaming or moving a binding would make stored evidence
+-- disagree with its own ID, so neither can change. Everything else about a binding may. The
+-- function reads nothing but the two rows it is given.
+CREATE FUNCTION source_bindings_keep_identity() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+    AS $$
+BEGIN
+    IF NEW.binding_key IS DISTINCT FROM OLD.binding_key
+       OR NEW.repository_id IS DISTINCT FROM OLD.repository_id THEN
+        RAISE EXCEPTION 'the key and the repository of a source binding can not change'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION source_bindings_keep_identity() FROM PUBLIC;
+CREATE TRIGGER source_bindings_keep_identity BEFORE UPDATE ON source_bindings
+    FOR EACH ROW EXECUTE FUNCTION source_bindings_keep_identity();
