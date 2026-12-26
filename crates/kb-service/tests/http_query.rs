@@ -59,7 +59,6 @@ async fn ingest(w: &World, native_id: &str, content: &str) -> String {
         &w.db.api,
         w.binding,
         &item,
-        0,
     )
     .await
     .unwrap()
@@ -324,7 +323,6 @@ async fn evidence_with_an_old_permission_check_is_absent_and_reported() {
         &w.db.api,
         w.binding,
         &stale,
-        0,
     )
     .await
     .unwrap();

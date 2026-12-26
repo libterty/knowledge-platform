@@ -48,7 +48,6 @@ async fn ingest(w: &World, native_id: &str, content: &str) -> String {
         &w.db.api,
         w.binding,
         &item,
-        0,
     )
     .await
     .unwrap()

@@ -431,3 +431,304 @@ async fn the_reason_is_stored_as_data_and_never_returned_or_logged() {
     assert_eq!(count(&w, "evidence").await, 1, "the text was data, not SQL");
     w.db.finish().await;
 }
+
+// ---- ingest after a revocation ----
+
+async fn ingest_raw(w: &World, items: &[Value]) -> (StatusCode, Value) {
+    post_json(
+        &w.router,
+        "/v1/ingest",
+        Some(&w.connector),
+        &ingest_request(items),
+    )
+    .await
+}
+
+fn revision(mut item: Value, revision: &str) -> Value {
+    item["object"]["revision"] = json!(revision);
+    item["content_digest"] = json!(format!("sha256:{}", "c".repeat(64)));
+    item
+}
+
+fn derived_from(mut item: Value, basis: &[&str]) -> Value {
+    item["derivation"] = json!({
+        "basis": basis,
+        "generator": {"name": "summarizer", "version": "1"},
+        "generation": 1
+    });
+    item
+}
+
+async fn evidence_id_of(w: &World, native_id: &str, revision: &str) -> String {
+    sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE native_id = $1 AND revision = $2")
+        .bind(native_id)
+        .bind(revision)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+async fn is_revoked(w: &World, id: &str) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM revoked_evidence WHERE evidence_id = $1)")
+        .bind(id)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ingest_to_a_revoked_binding_is_a_403_and_writes_nothing() {
+    let w = world().await;
+    ingest(&w, &["42"]).await;
+    revoke_with(&w, Some(&w.policy), &revoke_binding_request("tracker-east")).await;
+    let (evidence, checks, jobs) = (
+        count(&w, "evidence").await,
+        count(&w, "acl_checks").await,
+        count(&w, "outbox").await,
+    );
+
+    // A new item, and the same item again (which would only add a permission check).
+    for item in [ingest_item("43", "new"), ingest_item("42", "content of 42")] {
+        let (status, body) = ingest_raw(&w, &[item]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(error_code(&body), ErrorCode::Forbidden);
+    }
+    assert_eq!(
+        (
+            count(&w, "evidence").await,
+            count(&w, "acl_checks").await,
+            count(&w, "outbox").await
+        ),
+        (evidence, checks, jobs)
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_other_bindings_of_the_repository_keep_ingesting() {
+    let w = world().await;
+    let west: i64 = sqlx::query_scalar(
+        "SELECT binding_id FROM source_bindings WHERE binding_key = 'tracker-west'",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    let token = w.db.connector("tenant-a", west).await;
+    revoke_with(&w, Some(&w.policy), &revoke_binding_request("tracker-east")).await;
+    let mut item = ingest_item("1", "west content");
+    item["binding"] = json!("tracker-west");
+    item["source"]["instance"] = json!("tracker-west.example.invalid");
+    let (status, body) = post_json(
+        &w.router,
+        "/v1/ingest",
+        Some(&token),
+        &ingest_request(&[item]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(visible(&w, &json!({})).await, ["1"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_later_revision_of_a_revoked_object_is_written_and_revoked_at_once() {
+    let w = world().await;
+    ingest(&w, &["42"]).await;
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "42"),
+    )
+    .await;
+    // Another revision of the object, a fragment of it and an unrelated object, written later;
+    // and an object that had no evidence when it was revoked.
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "99"),
+    )
+    .await;
+    let mut fragment = ingest_item("42", "a comment");
+    fragment["object"]["fragment"] = json!("comment-1");
+    let items = [
+        revision(ingest_item("42", "newer"), "4"),
+        fragment,
+        ingest_item("43", "unrelated"),
+        ingest_item("99", "was revoked before it existed"),
+    ];
+    let (status, body) = ingest_raw(&w, &items).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(is_revoked(&w, &evidence_id_of(&w, "42", "4").await).await);
+    assert!(is_revoked(&w, &evidence_id_of(&w, "99", "3").await).await);
+    assert!(!is_revoked(&w, &evidence_id_of(&w, "43", "3").await).await);
+    // The fragment is another object: it is not covered by the revocation of the whole.
+    let fragments: Vec<String> =
+        sqlx::query_scalar("SELECT evidence_id FROM evidence WHERE fragment = 'comment-1'")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert!(!is_revoked(&w, &fragments[0]).await);
+    assert_eq!(visible(&w, &json!({})).await, ["42", "43"]); // the fragment of 42 and 43
+    // The body of what was revoked is queued for the purge.
+    let purges: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox WHERE kind = 'purge'")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(purges, 3);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn evidence_derived_from_revoked_evidence_is_written_and_revoked_at_once() {
+    let w = world().await;
+    ingest(&w, &["base", "other"]).await;
+    let base = evidence_id_of(&w, "base", "3").await;
+    let other = evidence_id_of(&w, "other", "3").await;
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "base"),
+    )
+    .await;
+
+    // The summary has one basis that is revoked and one that is not, a duplicate included.
+    let summary = derived_from(
+        ingest_item("summary", "built from both"),
+        &[&base, &other, &base],
+    );
+    let fine = derived_from(ingest_item("fine", "built from the live one"), &[&other]);
+    let (status, body) = ingest_raw(&w, &[summary, fine]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(is_revoked(&w, &evidence_id_of(&w, "summary", "3").await).await);
+    assert!(!is_revoked(&w, &evidence_id_of(&w, "fine", "3").await).await);
+    assert_eq!(visible(&w, &json!({})).await, ["fine", "other"]);
+    assert_eq!(count(&w, "evidence_basis").await, 3);
+
+    // The lineage written at ingest is the one a later revocation walks.
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "other"),
+    )
+    .await;
+    assert!(visible(&w, &json!({})).await.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_basis_that_is_unknown_or_in_another_repository_is_a_400_and_writes_nothing() {
+    let w = world().await;
+    let other =
+        w.db.repository("tenant-b", "example-org", "scm.example.invalid", "repo-99")
+            .await;
+    let theirs =
+        w.db.binding(
+            other,
+            "tracker-east",
+            ("tracker", "t.example.invalid"),
+            3600,
+        )
+        .await;
+    let foreign = w.db.put_evidence(theirs, "1", "tenant-b secret").await;
+    let unknown = format!("ev-{}", "ab".repeat(32));
+    ingest(&w, &["42"]).await;
+    let before = (count(&w, "evidence").await, count(&w, "outbox").await);
+
+    let mut bodies = Vec::new();
+    for basis in [&foreign, &unknown] {
+        let item = derived_from(ingest_item("summary", "x"), &[basis]);
+        // A good item first: the batch is atomic.
+        let (status, body) = ingest_raw(&w, &[ingest_item("43", "y"), item]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error_code(&body), ErrorCode::InvalidRequest);
+        bodies.push(body);
+    }
+    // The two causes are not told apart.
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(
+        (count(&w, "evidence").await, count(&w, "outbox").await),
+        before
+    );
+    assert_eq!(count(&w, "evidence_basis").await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn new_evidence_carries_the_epoch_the_repository_is_at() {
+    let w = world().await;
+    ingest(&w, &["1"]).await;
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "x"),
+    )
+    .await;
+    revoke_with(
+        &w,
+        Some(&w.policy),
+        &revoke_object_request("tracker-east", "y"),
+    )
+    .await;
+    ingest(&w, &["2"]).await;
+    let epochs: Vec<(String, i64)> =
+        sqlx::query_as("SELECT native_id, policy_epoch FROM evidence ORDER BY native_id")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(epochs, [("1".to_owned(), 0), ("2".to_owned(), 2)]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_ingest_that_starts_after_a_revocation_began_waits_for_it_and_is_refused() {
+    let w = world().await;
+    ingest(&w, &["42"]).await;
+    // A writer already in progress, stood in for by the lock writers take.
+    let mut tx = w.db.owner.begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('kb.revocation:' || $1::text, 0))",
+    )
+    .bind(w.repository)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    let (router, token) = (w.router.clone(), w.policy.clone());
+    let revoking = tokio::spawn(async move {
+        post_json(
+            &router,
+            "/v1/revoke",
+            Some(&token),
+            &revoke_binding_request("tracker-east"),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (router, token) = (w.router.clone(), w.connector.clone());
+    let ingesting = tokio::spawn(async move {
+        post_json(
+            &router,
+            "/v1/ingest",
+            Some(&token),
+            &ingest_request(&[ingest_item("43", "late")]),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !revoking.is_finished(),
+        "the revocation did not wait for the writer"
+    );
+    assert!(
+        !ingesting.is_finished(),
+        "the ingest did not queue behind the revocation"
+    );
+
+    tx.commit().await.unwrap();
+    assert_eq!(revoking.await.unwrap().0, StatusCode::OK);
+    assert_eq!(ingesting.await.unwrap().0, StatusCode::FORBIDDEN);
+    assert_eq!(count(&w, "evidence").await, 1);
+    w.db.finish().await;
+}
