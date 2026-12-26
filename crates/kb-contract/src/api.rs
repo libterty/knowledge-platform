@@ -174,12 +174,16 @@ pub struct QueryRequest {
         deserialize_with = "crate::optional::present",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Everyone and everything that will receive the result, a model included. Omitted or empty:
+    /// the response carries locators only and no excerpt.
     pub recipients: Option<Vec<Recipient>>,
     #[serde(
         default,
         deserialize_with = "crate::optional::present",
         skip_serializing_if = "Option::is_none"
     )]
+    /// The total characters of excerpt in the whole response, shared by its items in order. The
+    /// service applies its own default and maximum.
     pub max_excerpt_chars: Option<NonZeroU32>,
     #[serde(
         default,

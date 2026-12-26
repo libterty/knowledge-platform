@@ -120,20 +120,32 @@ async fn the_same_evidence_answers_a_review_request_and_an_onboarding_request() 
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let response: QueryResponse = decode(&body).unwrap();
-    assert!(response.complete, "{body}");
     assert_eq!(response.items.len(), 1);
     let onboarding_item = response.items.first().unwrap();
     assert_eq!(
         onboarding_item.evidence.evidence_id,
         review_item.evidence.evidence_id
     );
-    assert!(
+    // The example names no recipient, so it gets the locator and no excerpt.
+    assert_eq!(onboarding_item.excerpt, None);
+    assert_eq!(
         onboarding_item
-            .excerpt
-            .as_deref()
-            .unwrap()
-            .contains("OrderService")
+            .excerpt_withheld
+            .as_ref()
+            .map(|w| w.as_str()),
+        Some("recipient")
     );
+
+    // Declaring a person as the only recipient makes the excerpt available.
+    let mut declared = example("query-request.onboarding.json");
+    declared["recipients"] = json!([{"type": "person"}]);
+    let (status, body) = post_json(&router, "/v1/query", Some(&reader), &declared).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: QueryResponse = decode(&body).unwrap();
+    assert!(response.complete, "{body}");
+    let item = response.items.first().unwrap();
+    assert_eq!(item.evidence.evidence_id, review_item.evidence.evidence_id);
+    assert!(item.excerpt.as_deref().unwrap().contains("OrderService"));
 
     // A purpose the binding does not list sees nothing, and no gap says why.
     let mut other = example("query-request.onboarding.json");
