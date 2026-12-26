@@ -61,6 +61,10 @@ pub fn copy_case(name: &str, to: &Path) {
     copy_dir(&case_dir(name), to);
 }
 
+pub fn copy_dir_to(from: &Path, to: &Path) {
+    copy_dir(from, to);
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("mkdir");
     for entry in std::fs::read_dir(from).expect("read_dir") {
