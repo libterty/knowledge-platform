@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/source-binding.schema.json",
+  "title": "SourceBinding",
+  "description": "An approved connection between a repository and one source.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "source-binding/v1"
+    },
+    "repository": {
+      "$ref": "common.schema.json#/$defs/scope"
+    },
+    "binding": {
+      "type": "string",
+      "minLength": 1
+    },
+    "config_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "source": {
+      "$ref": "common.schema.json#/$defs/source"
+    },
+    "approved_scope": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1
+    },
+    "region": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retention": {
+      "$ref": "common.schema.json#/$defs/retention"
+    },
+    "max_permission_age_seconds": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "schema",
+    "repository",
+    "binding",
+    "config_version",
+    "source",
+    "approved_scope",
+    "owner",
+    "purpose",
+    "region",
+    "retention",
+    "max_permission_age_seconds"
+  ]
+}

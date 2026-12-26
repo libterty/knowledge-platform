@@ -1,0 +1,27 @@
+{
+  "schema": "policy/v1",
+  "scope": {
+    "tenant": "tenant-a",
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "epoch": 5,
+  "identity": "sso.example.invalid",
+  "purposes": [
+    "review",
+    "onboarding"
+  ],
+  "recipients": [
+    "self"
+  ],
+  "retention": {
+    "policy": "default"
+  },
+  "model_restrictions": {
+    "external_model": false,
+    "regions": [
+      "example-region"
+    ]
+  }
+}

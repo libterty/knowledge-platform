@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/rebuild-request.schema.json",
+  "title": "RebuildRequest",
+  "description": "Rebuild the snapshot of a repository, optionally for one binding.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "rebuild-request/v1"
+    },
+    "repo": {
+      "$ref": "common.schema.json#/$defs/repo_ref"
+    },
+    "binding": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "schema",
+    "repo",
+    "reason"
+  ]
+}

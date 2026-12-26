@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/query-request.schema.json",
+  "title": "QueryRequest",
+  "description": "Read-only retrieval for one repository, purpose and audience.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "query-request/v1"
+    },
+    "repo": {
+      "$ref": "common.schema.json#/$defs/repo_ref"
+    },
+    "as_of": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "revision": {
+      "$ref": "common.schema.json#/$defs/code_revision"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/object"
+      }
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1
+    },
+    "audience": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1
+          },
+          "region": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "type"
+        ]
+      }
+    },
+    "max_excerpt_chars": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "schema",
+    "repo",
+    "purpose",
+    "audience"
+  ]
+}

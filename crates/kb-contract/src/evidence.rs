@@ -1,0 +1,307 @@
+//! Evidence: one piece of source material, with where it came from and who may see it.
+//!
+//! Evidence has no pull request fields. The same evidence answers a review query and an
+//! onboarding query; what differs is the query, not the evidence.
+
+use crate::common::{
+    ContentDigest, Derivation, EvidenceId, Locator, Object, Retention, Scope, Sensitivity, Source,
+    Timestamp, check_validity,
+};
+use crate::error::ContractError;
+use crate::schema_tag::{Record, Tag};
+use serde::{Deserialize, Serialize};
+
+const EVIDENCE_ID_DOMAIN: &str = "kb-evidence-id/v1";
+
+/// The bytes an evidence ID is derived from: `ev-` plus the lowercase hex SHA-256 of this value.
+///
+/// Every field is written as an 8-byte big-endian length followed by its UTF-8 bytes, so no choice
+/// of field values can move a boundary: `("a|b", "c")` and `("a", "b|c")` differ. The first field
+/// is the domain tag `kb-evidence-id/v1`; then tenant, org, provider instance and repository of the
+/// scope, the binding, and the object's type, native ID, revision and fragment (empty when absent;
+/// a present fragment is never empty).
+///
+/// This crate has no hash function. The service hashes this value; `contracts/v1/evidence-id.vectors.json`
+/// holds the expected preimage and ID for fixed inputs so both sides can check themselves.
+#[must_use]
+pub fn evidence_id_preimage(scope: &Scope, binding: &str, object: &Object) -> Vec<u8> {
+    let fields = [
+        EVIDENCE_ID_DOMAIN,
+        &scope.tenant,
+        &scope.org,
+        &scope.provider_instance,
+        &scope.repository,
+        binding,
+        &object.object_type,
+        &object.native_id,
+        &object.revision,
+        object.fragment.as_deref().unwrap_or(""),
+    ];
+    let mut out = Vec::new();
+    for field in fields {
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        out.extend_from_slice(field.as_bytes());
+    }
+    out
+}
+
+/// Cross-field rules shared by [`Evidence`] and the ingest item that becomes one.
+pub(crate) fn check_evidence_parts(
+    object: &Object,
+    event_time: Option<Timestamp>,
+    valid_from: Timestamp,
+    valid_to: Option<Timestamp>,
+) -> Result<(), ContractError> {
+    object.validate()?;
+    if object.fragment.as_deref() == Some("") {
+        return Err(ContractError::Invalid(
+            "object.fragment must not be empty".into(),
+        ));
+    }
+    if event_time.is_none() && !object.is_code() {
+        return Err(ContractError::Invalid(
+            "event_time is required for an external fact".into(),
+        ));
+    }
+    check_validity(valid_from, valid_to)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub schema: Tag<Evidence>,
+    pub evidence_id: EvidenceId,
+    pub scope: Scope,
+    pub binding: String,
+    pub source: Source,
+    pub object: Object,
+    pub locator: Locator,
+    pub content_digest: ContentDigest,
+    pub retrieved_at: Timestamp,
+    /// When the fact happened in the source. Code evidence may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_time: Option<Timestamp>,
+    pub recorded_at: Timestamp,
+    pub valid_from: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_to: Option<Timestamp>,
+    pub sensitivity: Sensitivity,
+    pub acl_version: String,
+    pub acl_checked_at: Timestamp,
+    pub policy_epoch: u64,
+    pub retention: Retention,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivation: Option<Derivation>,
+}
+
+impl Record for Evidence {
+    const SCHEMA: &'static str = "evidence/v1";
+
+    fn validate(&self) -> Result<(), ContractError> {
+        check_evidence_parts(
+            &self.object,
+            self.event_time,
+            self.valid_from,
+            self.valid_to,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema_tag::decode;
+    use serde_json::{Value, json};
+
+    fn scope(repository: &str) -> Scope {
+        Scope {
+            tenant: "tenant-a".into(),
+            org: "example-org".into(),
+            provider_instance: "scm.example.invalid".into(),
+            repository: repository.into(),
+        }
+    }
+
+    fn issue(native_id: &str, fragment: Option<&str>) -> Object {
+        Object {
+            object_type: "issue".into(),
+            native_id: native_id.into(),
+            revision: "3".into(),
+            fragment: fragment.map(str::to_owned),
+        }
+    }
+
+    fn preimage(binding: &str, object: &Object) -> Vec<u8> {
+        evidence_id_preimage(&scope("repo-17"), binding, object)
+    }
+
+    #[test]
+    fn preimage_is_stable_for_the_same_input() {
+        assert_eq!(
+            preimage("tracker-east", &issue("42", None)),
+            preimage("tracker-east", &issue("42", None))
+        );
+    }
+
+    #[test]
+    fn preimage_has_a_fixed_layout() {
+        // u64 big-endian length, then the bytes, for each field in order. First field is the domain tag.
+        let bytes = evidence_id_preimage(
+            &Scope {
+                tenant: "t".into(),
+                org: "o".into(),
+                provider_instance: "p".into(),
+                repository: "r".into(),
+            },
+            "b",
+            &Object {
+                object_type: "issue".into(),
+                native_id: "42".into(),
+                revision: "3".into(),
+                fragment: None,
+            },
+        );
+        let mut want = Vec::new();
+        for field in [
+            "kb-evidence-id/v1",
+            "t",
+            "o",
+            "p",
+            "r",
+            "b",
+            "issue",
+            "42",
+            "3",
+            "",
+        ] {
+            want.extend_from_slice(&(field.len() as u64).to_be_bytes());
+            want.extend_from_slice(field.as_bytes());
+        }
+        assert_eq!(bytes, want);
+    }
+
+    #[test]
+    fn different_bindings_give_different_inputs() {
+        assert_ne!(
+            preimage("tracker-east", &issue("42", None)),
+            preimage("tracker-west", &issue("42", None))
+        );
+    }
+
+    #[test]
+    fn delimiter_characters_cannot_shift_field_boundaries() {
+        let a = evidence_id_preimage(&scope("repo-17"), "a|b", &issue("c", None));
+        let b = evidence_id_preimage(&scope("repo-17"), "a", &issue("b|c", None));
+        assert_ne!(a, b);
+        let c = evidence_id_preimage(&scope("repo-17"), "ab", &issue("c", None));
+        let d = evidence_id_preimage(&scope("repo-17"), "a", &issue("bc", None));
+        assert_ne!(c, d);
+    }
+
+    #[test]
+    fn fragment_revision_and_repository_all_matter() {
+        let base = preimage("b", &issue("42", None));
+        assert_ne!(base, preimage("b", &issue("42", Some("comment-1"))));
+        let mut other_rev = issue("42", None);
+        other_rev.revision = "4".into();
+        assert_ne!(base, preimage("b", &other_rev));
+        assert_ne!(
+            base,
+            evidence_id_preimage(&scope("repo-18"), "b", &issue("42", None))
+        );
+    }
+
+    fn base() -> Value {
+        json!({
+            "schema": "evidence/v1",
+            "evidence_id": format!("ev-{}", "0".repeat(64)),
+            "scope": {"tenant": "t", "org": "example-org", "provider_instance": "p", "repository": "r"},
+            "binding": "tracker-east",
+            "source": {"provider": "tracker", "instance": "tracker.example.invalid"},
+            "object": {"type": "issue", "native_id": "42", "revision": "3"},
+            "locator": "https://tracker.example.invalid/issues/42?rev=3",
+            "content_digest": format!("sha256:{}", "1".repeat(64)),
+            "retrieved_at": "2026-01-04T08:00:00Z",
+            "event_time": "2026-01-03T08:00:00Z",
+            "recorded_at": "2026-01-04T09:00:00Z",
+            "valid_from": "2026-01-03T08:00:00Z",
+            "sensitivity": "internal",
+            "acl_version": "acl-7",
+            "acl_checked_at": "2026-01-04T08:30:00Z",
+            "policy_epoch": 5,
+            "retention": {"policy": "default"}
+        })
+    }
+
+    fn with(key: &str, value: Value) -> Value {
+        let mut v = base();
+        v[key] = value;
+        v
+    }
+
+    #[test]
+    fn a_complete_external_evidence_decodes() {
+        let e: Evidence = decode(&base()).unwrap();
+        assert_eq!(e.policy_epoch, 5);
+        assert_eq!(serde_json::to_value(&e).unwrap(), base());
+    }
+
+    #[test]
+    fn external_facts_need_an_event_time() {
+        let mut v = base();
+        v.as_object_mut().unwrap().remove("event_time");
+        assert!(decode::<Evidence>(&v).is_err());
+    }
+
+    #[test]
+    fn code_evidence_may_omit_the_event_time() {
+        let mut v = with(
+            "object",
+            json!({"type": "file", "native_id": "src/a.rs", "revision": "a".repeat(40)}),
+        );
+        v.as_object_mut().unwrap().remove("event_time");
+        assert!(decode::<Evidence>(&v).is_ok());
+    }
+
+    #[test]
+    fn valid_to_before_valid_from_is_rejected() {
+        assert!(decode::<Evidence>(&with("valid_to", json!("2026-01-02T00:00:00Z"))).is_err());
+        assert!(decode::<Evidence>(&with("valid_to", json!("2026-01-03T08:00:00Z"))).is_ok());
+    }
+
+    #[test]
+    fn a_code_object_with_a_short_revision_is_rejected() {
+        let v = with(
+            "object",
+            json!({"type": "file", "native_id": "a", "revision": "a".repeat(39)}),
+        );
+        assert!(decode::<Evidence>(&v).is_err());
+    }
+
+    #[test]
+    fn an_empty_fragment_is_rejected() {
+        let v = with(
+            "object",
+            json!({"type": "issue", "native_id": "42", "revision": "3", "fragment": ""}),
+        );
+        assert!(decode::<Evidence>(&v).is_err());
+    }
+
+    #[test]
+    fn bad_locator_digest_and_zero_acl_inputs_are_rejected() {
+        assert!(decode::<Evidence>(&with("locator", json!("javascript:alert(1)"))).is_err());
+        assert!(decode::<Evidence>(&with("content_digest", json!("md5:abc"))).is_err());
+        assert!(decode::<Evidence>(&with("policy_epoch", json!(-1))).is_err());
+        assert!(decode::<Evidence>(&with("sensitivity", json!(7))).is_err());
+    }
+
+    #[test]
+    fn unknown_sensitivity_text_is_read_as_unknown() {
+        let e: Evidence = decode(&with("sensitivity", json!("eyes-only"))).unwrap();
+        assert_eq!(e.sensitivity.effective(), Sensitivity::Restricted);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        assert!(decode::<Evidence>(&with("added_in_a_later_minor", json!({"x": 1}))).is_ok());
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "source-binding/v1",
+  "repository": {
+    "tenant": "tenant-a",
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "binding": "tracker-east",
+  "config_version": 3,
+  "source": {
+    "provider": "tracker",
+    "instance": "tracker-east.example.invalid"
+  },
+  "approved_scope": "project:ORD",
+  "owner": "team-orders",
+  "purpose": "review",
+  "region": "example-region",
+  "retention": {
+    "policy": "default"
+  },
+  "max_permission_age_seconds": 300
+}

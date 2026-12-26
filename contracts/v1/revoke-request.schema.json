@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/revoke-request.schema.json",
+  "title": "RevokeRequest",
+  "description": "Withdraw access to a binding or to one object, including what was derived from it. object is required when target is object and absent when target is binding.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "revoke-request/v1"
+    },
+    "target": {
+      "enum": [
+        "binding",
+        "object"
+      ]
+    },
+    "binding": {
+      "type": "string",
+      "minLength": 1
+    },
+    "object": {
+      "$ref": "common.schema.json#/$defs/object"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "effective_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "schema",
+    "target",
+    "binding",
+    "reason",
+    "effective_at"
+  ],
+  "if": {
+    "properties": {
+      "target": {
+        "const": "object"
+      }
+    },
+    "required": [
+      "target"
+    ]
+  },
+  "then": {
+    "required": [
+      "object"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "object"
+      ]
+    }
+  }
+}

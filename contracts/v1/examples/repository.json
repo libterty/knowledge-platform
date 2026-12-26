@@ -1,0 +1,11 @@
+{
+  "schema": "repository/v1",
+  "scope": {
+    "tenant": "tenant-a",
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "display_name": "Repo 17",
+  "state": "active"
+}

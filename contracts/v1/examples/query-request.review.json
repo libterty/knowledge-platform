@@ -1,0 +1,28 @@
+{
+  "schema": "query-request/v1",
+  "repo": {
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "objects": [
+    {
+      "type": "symbol",
+      "native_id": "OrderCreated.orderId",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "purpose": "review",
+  "audience": "self",
+  "recipients": [
+    {
+      "type": "model",
+      "provider": "example-model",
+      "region": "example-region"
+    }
+  ],
+  "max_excerpt_chars": 800,
+  "limit": 20
+}

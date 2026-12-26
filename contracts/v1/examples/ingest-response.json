@@ -1,0 +1,9 @@
+{
+  "schema": "ingest-response/v1",
+  "items": [
+    {
+      "evidence_id": "ev-7bc44570eedcbb4ef93dfe608686edf685a96a1b60bb2325918e8fa4ce22e778",
+      "status": "created"
+    }
+  ]
+}

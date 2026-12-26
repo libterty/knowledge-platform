@@ -1,0 +1,32 @@
+{
+  "schema": "evidence/v1",
+  "evidence_id": "ev-fdbfba407d9d94c7aebdcf02c94fcb4dd07b4a2c20e840d4b8ddd842f2d57800",
+  "scope": {
+    "tenant": "tenant-a",
+    "org": "example-org",
+    "provider_instance": "scm.example.invalid",
+    "repository": "repo-17"
+  },
+  "binding": "scm-main",
+  "source": {
+    "provider": "scm",
+    "instance": "scm.example.invalid"
+  },
+  "object": {
+    "type": "file",
+    "native_id": "src/orders.rs",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "locator": "https://github.com/example-org/repo-17/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/orders.rs",
+  "content_digest": "sha256:f9de2e461787d45058f74ef416a4d3e4761eff2dae475cd866554acd3cfcc87c",
+  "retrieved_at": "2026-01-04T08:00:00Z",
+  "recorded_at": "2026-01-04T09:00:00Z",
+  "valid_from": "2026-01-03T00:00:00Z",
+  "sensitivity": "internal",
+  "acl_version": "acl-7",
+  "acl_checked_at": "2026-01-04T08:30:00Z",
+  "policy_epoch": 5,
+  "retention": {
+    "policy": "default"
+  }
+}

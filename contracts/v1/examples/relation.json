@@ -1,0 +1,31 @@
+{
+  "schema": "relation/v1",
+  "relation_id": "rel-1",
+  "snapshot": {
+    "repository": {
+      "tenant": "tenant-a",
+      "org": "example-org",
+      "provider_instance": "scm.example.invalid",
+      "repository": "repo-17"
+    },
+    "generation": 8
+  },
+  "from": {
+    "kind": "symbol",
+    "id": "OrderService.create"
+  },
+  "to": {
+    "kind": "symbol",
+    "id": "OrderCreated.orderId"
+  },
+  "type": "emits",
+  "location": {
+    "path": "src/orders.rs",
+    "line_start": 10,
+    "line_end": 14,
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "resolution": "resolved",
+  "confidence": 0.9,
+  "evidence_id": "ev-fdbfba407d9d94c7aebdcf02c94fcb4dd07b4a2c20e840d4b8ddd842f2d57800"
+}
