@@ -525,3 +525,123 @@ async fn evidence_past_its_validity_is_not_reported_as_a_permission_gap() {
     assert!(gaps.is_empty());
     w.db.finish().await;
 }
+
+/// The permission state in effect, computed from the whole `acl_checks` history. This is the rule
+/// `acl_state` must keep: latest check by time then arrival gives the version, the time is the
+/// greatest, the sensitivity the strictest (a level this version does not know ranks with
+/// `restricted`; `restricted` wins a tie with `unknown`), `valid_to` and `expires_at` the earliest.
+const AGGREGATE_SQL: &str = "SELECT (array_agg(c.acl_version ORDER BY c.acl_checked_at DESC, c.acl_check_id DESC))[1], \
+         max(c.acl_checked_at), \
+         (array_agg(c.sensitivity ORDER BY CASE c.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1 \
+              WHEN 'confidential' THEN 2 ELSE 3 END DESC, c.sensitivity))[1], \
+         min(c.valid_to), min(c.expires_at) \
+     FROM acl_checks c";
+const STATE_SQL: &str =
+    "SELECT acl_version, acl_checked_at, sensitivity, valid_to, expires_at FROM acl_state";
+type State = (
+    String,
+    OffsetDateTime,
+    String,
+    Option<OffsetDateTime>,
+    Option<OffsetDateTime>,
+);
+
+async fn assert_state_equals_the_aggregate(w: &World, context: &str) {
+    let aggregate: State = sqlx::query_as(AGGREGATE_SQL)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    let states: Vec<State> = sqlx::query_as(STATE_SQL)
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(states, [aggregate], "{context}");
+}
+
+#[tokio::test]
+async fn the_state_has_one_row_per_evidence_and_follows_every_check() {
+    let w = world().await;
+    send(&w, &check("acl-1", 0)).await;
+    assert_eq!(count(&w, "acl_state").await, 1);
+    send(&w, &check("acl-2", 4000)).await;
+    assert_eq!(count(&w, "acl_checks").await, 2);
+    assert_eq!(count(&w, "acl_state").await, 1);
+    assert_state_equals_the_aggregate(&w, "after two checks").await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_refused_or_conflicting_write_leaves_the_state_alone() {
+    let w = world().await;
+    send(&w, &check("acl-1", 100)).await;
+    let before: Vec<State> = sqlx::query_as(STATE_SQL)
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+    try_send(&w, &check("acl-2", DB_NOW + 6 * 3600))
+        .await
+        .unwrap_err();
+    let other = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    write_evidence(
+        &w.scope,
+        &w.db.api,
+        w.binding,
+        &item(w.base, other, &check("acl-3", 4000)),
+        1,
+    )
+    .await
+    .unwrap();
+    let after: Vec<State> = sqlx::query_as(STATE_SQL)
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+    w.db.finish().await;
+}
+
+/// A small deterministic generator, so a failure names its seed and can be replayed.
+struct Lcg(u64);
+
+impl Lcg {
+    fn pick(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % bound
+    }
+}
+
+#[tokio::test]
+async fn the_state_always_equals_the_aggregate_over_all_checks() {
+    const VERSIONS: [&str; 12] = [
+        "acl-0", "acl-1", "acl-2", "acl-3", "acl-4", "acl-5", "acl-6", "acl-7", "acl-8", "acl-9",
+        "acl-10", "acl-11",
+    ];
+    const SENSITIVITIES: [&str; 5] = [
+        "public",
+        "internal",
+        "confidential",
+        "restricted",
+        "unknown",
+    ];
+    // Few distinct times, so some checks are equal and many arrive out of order.
+    const TIMES: [i64; 5] = [0, 100, 2000, 4000, 4500];
+    const ENDS: [Option<i64>; 5] = [None, Some(3000), Some(6000), Some(10_000), Some(20_000)];
+    for seed in 0..8_u64 {
+        let w = world().await;
+        let mut rng = Lcg(seed);
+        for (n, version) in VERSIONS.iter().enumerate() {
+            let c = Check {
+                acl_version: version,
+                checked_at: TIMES[rng.pick(TIMES.len())],
+                sensitivity: SENSITIVITIES[rng.pick(SENSITIVITIES.len())],
+                valid_to: ENDS[rng.pick(ENDS.len())],
+                expires_at: ENDS[rng.pick(ENDS.len())],
+            };
+            send(&w, &c).await;
+            assert_state_equals_the_aggregate(&w, &format!("seed {seed}, check {n}")).await;
+        }
+        w.db.finish().await;
+    }
+}

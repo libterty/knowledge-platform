@@ -9,10 +9,11 @@
 //! - permission age: a check older than the binding's `max_permission_age_seconds` excludes the
 //!   evidence, also for a replay.
 //!
-//! Permissions are read from `acl_checks`, not from the evidence row (see the migration). Per
-//! piece of evidence, the latest check gives the permission age and the ACL version. The
-//! sensitivity is the strictest ever recorded, and `valid_to` and `expires_at` are the earliest
-//! ever recorded, so a later check can only tighten access. Evidence with no check is not visible.
+//! Permissions are read from `acl_state`, not from the evidence row (see the migration). It holds,
+//! per piece of evidence, what all its `acl_checks` rows add up to: the latest check gives the
+//! permission age and the ACL version. The sensitivity is the strictest ever recorded, and
+//! `valid_to` and `expires_at` are the earliest ever recorded, so a later check can only tighten
+//! access. Evidence with no check is not visible.
 //!
 //! The result carries the gap [`GAP_PERMISSION_UNVERIFIED`] when the repository holds evidence
 //! whose permission check is too old. The gap is a fact about the repository, not about the
@@ -65,25 +66,13 @@ macro_rules! stale_expr {
         )
     };
 }
-/// Joins `a`: for each piece of evidence `e`, the permission state in effect from its checks.
-/// No row when the evidence has no check. The sensitivity rank puts a level this version does not
-/// know, `unknown` included, with `restricted`. `unknown` and `restricted` are the same rank, so
-/// both are treated as the strictest level; which of the two a tie returns does not change what a
-/// reader may see.
+/// Joins `a`: for each piece of evidence `e`, the permission state in effect, kept in `acl_state`
+/// when a check is written (see the migration for the rule). No row when the evidence has no
+/// check. A level the version does not know, `unknown` included, ranks with `restricted`, so both
+/// are treated as the strictest level.
 macro_rules! acl_join {
     () => {
-        "JOIN LATERAL ( \
-             SELECT (array_agg(c.acl_version ORDER BY c.acl_checked_at DESC, c.acl_check_id DESC))[1] AS acl_version, \
-                    max(c.acl_checked_at) AS acl_checked_at, \
-                    (array_agg(c.sensitivity ORDER BY \
-                        CASE c.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1 \
-                                           WHEN 'confidential' THEN 2 ELSE 3 END DESC, c.sensitivity))[1] AS sensitivity, \
-                    min(c.valid_to) AS valid_to, \
-                    min(c.expires_at) AS expires_at \
-             FROM acl_checks c \
-             WHERE c.evidence_id = e.evidence_id AND c.repository_id = e.repository_id \
-             HAVING count(*) > 0 \
-         ) a ON true"
+        "JOIN acl_state a ON a.evidence_id = e.evidence_id AND a.repository_id = e.repository_id"
     };
 }
 pub(crate) use {acl_join, scope_where, stale_expr, window_where};

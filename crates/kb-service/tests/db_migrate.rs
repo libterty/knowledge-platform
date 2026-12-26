@@ -30,6 +30,7 @@ async fn migrating_an_empty_database_creates_the_tables() {
         tables,
         [
             "acl_checks",
+            "acl_state",
             "api_clients",
             "evidence",
             "evidence_search",

@@ -275,6 +275,51 @@ async fn the_worker_has_nothing_to_do_with_acl_checks() {
 }
 
 #[tokio::test]
+async fn the_api_keeps_the_permission_state_but_cannot_move_it_to_other_evidence_or_delete_it() {
+    let f = fixture().await;
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM acl_state")
+        .fetch_one(&f.db.api)
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    // What the upsert of a check does.
+    sqlx::query(
+        "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at) \
+         SELECT evidence_id, repository_id, 'v2', now(), 'internal', NULL, NULL FROM evidence \
+         ON CONFLICT (evidence_id) DO UPDATE SET acl_version = EXCLUDED.acl_version, \
+             acl_checked_at = EXCLUDED.acl_checked_at, sensitivity = EXCLUDED.sensitivity, \
+             valid_to = EXCLUDED.valid_to, expires_at = EXCLUDED.expires_at",
+    )
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+    denied(&f.db.api, "UPDATE acl_state SET evidence_id = evidence_id").await;
+    denied(
+        &f.db.api,
+        "UPDATE acl_state SET repository_id = repository_id",
+    )
+    .await;
+    denied(&f.db.api, "DELETE FROM acl_state").await;
+    denied(&f.db.api, "TRUNCATE acl_state").await;
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_worker_has_nothing_to_do_with_the_permission_state() {
+    let f = fixture().await;
+    denied(&f.db.worker, "SELECT count(*) FROM acl_state").await;
+    denied(
+        &f.db.worker,
+        "INSERT INTO acl_state (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+         SELECT evidence_id, repository_id, 'v2', now(), 'public' FROM evidence",
+    )
+    .await;
+    denied(&f.db.worker, "UPDATE acl_state SET sensitivity = 'public'").await;
+    denied(&f.db.worker, "DELETE FROM acl_state").await;
+    f.db.finish().await;
+}
+
+#[tokio::test]
 async fn the_worker_cannot_change_a_relation_or_move_an_index_entry() {
     let f = fixture().await;
     sqlx::query(

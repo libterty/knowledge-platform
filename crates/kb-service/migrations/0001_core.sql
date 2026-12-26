@@ -108,10 +108,12 @@ CREATE INDEX evidence_object_idx ON evidence (repository_id, object_type, native
 -- Every permission check of a piece of evidence, newest last. Append-only: kb_api can insert and
 -- read, never update or delete.
 --
--- A query judges the permission age by the latest check (by acl_checked_at, then acl_check_id).
--- A check can only tighten what a reader sees. The sensitivity in effect is the strictest one ever
--- recorded, and valid_to and expires_at in effect are the earliest ever recorded. A check that
--- loosens them is stored and moves acl_checked_at, but the looser value has no effect.
+-- The permission in effect is the fold of all checks of a piece of evidence (see acl_state, which
+-- keeps it). The permission age is judged by the latest check (by acl_checked_at, then
+-- acl_check_id). A check can only tighten what a reader sees. The sensitivity in effect is the
+-- strictest one ever recorded, and valid_to and expires_at in effect are the earliest ever
+-- recorded. A check that loosens them is stored and moves acl_checked_at, but the looser value has
+-- no effect.
 -- acl_checked_at is never after the database clock: a write dated up to 60 seconds ahead is stored as
 -- dated now, because a reader treats a check dated after its own time as stale.
 CREATE TABLE acl_checks (
@@ -127,6 +129,28 @@ CREATE TABLE acl_checks (
     FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
 );
 CREATE INDEX acl_checks_evidence_idx ON acl_checks (evidence_id);
+
+-- The permission in effect, one row per piece of evidence, so a query reads one row and not the
+-- whole history. It is derived: the writer of a check upserts it in the same transaction as the
+-- acl_checks insert, and the result must equal the fold over acl_checks:
+--   acl_checked_at  the greatest ever recorded;
+--   acl_version     the version of the latest check (by acl_checked_at, a later insert wins a tie);
+--   sensitivity     the strictest ever recorded. The rank is public 0, internal 1, confidential 2 and
+--                   anything else 3, `unknown` and `restricted` included. When two levels of rank 3
+--                   meet, the smaller text is kept (restricted before unknown), which is what
+--                   ordering all checks by rank and then by text gives;
+--   valid_to, expires_at  the earliest ever recorded, NULL only if every check had NULL.
+-- Evidence with no row here is not visible to a reader.
+CREATE TABLE acl_state (
+    evidence_id    text PRIMARY KEY,
+    repository_id  bigint NOT NULL,
+    acl_version    text NOT NULL,
+    acl_checked_at timestamptz NOT NULL,
+    sensitivity    text NOT NULL CHECK (sensitivity <> ''),
+    valid_to       timestamptz,
+    expires_at     timestamptz,
+    FOREIGN KEY (evidence_id, repository_id) REFERENCES evidence (evidence_id, repository_id)
+);
 
 CREATE TABLE outbox (
     outbox_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -185,11 +209,12 @@ CREATE INDEX relations_to_idx ON relations (repository_id, generation, to_kind, 
 -- Least privilege. Nothing is granted to PUBLIC. Where a column is set by the database or by the
 -- other role, it is left out of the INSERT grant, so a caller cannot choose its value.
 --
--- kb_api reads, appends evidence and permission checks, and queues outbox rows. It cannot change
--- or delete anything, write the search index or relations, or choose a recorded_at, an outbox
--- state or an ID.
-GRANT SELECT ON repositories, source_bindings, api_clients, evidence, acl_checks, evidence_search,
-    relations TO kb_api;
+-- kb_api reads, appends evidence and permission checks, keeps the permission state of the evidence
+-- it checks, and queues outbox rows. It cannot change or delete evidence or checks, delete a state
+-- row or point it at other evidence, write the search index or relations, or choose a recorded_at,
+-- an outbox state or an ID.
+GRANT SELECT ON repositories, source_bindings, api_clients, evidence, acl_checks, acl_state,
+    evidence_search, relations TO kb_api;
 GRANT INSERT (evidence_id, repository_id, binding_id, source_provider, source_instance, object_type,
         native_id, revision, fragment, locator, content_digest, body, retrieved_at, event_time,
         valid_from, valid_to, sensitivity, acl_version, acl_checked_at, policy_epoch,
@@ -197,10 +222,13 @@ GRANT INSERT (evidence_id, repository_id, binding_id, source_provider, source_in
     ON evidence TO kb_api;
 GRANT INSERT (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at)
     ON acl_checks TO kb_api;
+GRANT INSERT (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity, valid_to, expires_at)
+    ON acl_state TO kb_api;
+GRANT UPDATE (acl_version, acl_checked_at, sensitivity, valid_to, expires_at) ON acl_state TO kb_api;
 GRANT INSERT (repository_id, kind, evidence_id) ON outbox TO kb_api;
 
 -- kb_worker processes the outbox and derives the search index and relations. It cannot read
--- api_clients (token hashes) or acl_checks, or write evidence. It reads repositories only to check
+-- api_clients (token hashes), acl_checks or acl_state, or write evidence. It reads repositories only to check
 -- the tenant before it writes. A relation is written once and never changed; an index entry is
 -- rebuilt in place, and only its content may change, never which evidence or repository it is for.
 GRANT SELECT ON repositories, evidence, outbox, evidence_search, relations TO kb_worker;

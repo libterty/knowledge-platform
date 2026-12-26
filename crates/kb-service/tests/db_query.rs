@@ -732,6 +732,26 @@ async fn a_stale_row_in_another_repository_or_tenant_is_no_gap_here() {
 }
 
 #[tokio::test]
+async fn evidence_with_no_permission_state_is_invisible_and_no_gap() {
+    let w = world().await;
+    let id = put(&w.db, w.repository, w.binding, &ev("unchecked")).await;
+    let r = repo("scm.example.invalid", "repo-17");
+    let scope = TenantScope::for_tests("tenant-a");
+    assert_eq!(
+        ids(&w, &scope, &filter(&r, &at_now(), None, None)).await.0,
+        ["unchecked"]
+    );
+    sqlx::query("DELETE FROM acl_state WHERE evidence_id = $1")
+        .bind(&id)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let (found, gaps) = ids(&w, &scope, &filter(&r, &at_now(), None, None)).await;
+    assert!(found.is_empty() && gaps.is_empty());
+    w.db.finish().await;
+}
+
+#[tokio::test]
 async fn stale_evidence_that_is_not_yet_valid_is_not_a_gap() {
     let w = world().await;
     // Valid only from February: it can never be visible at NOW, so its old check hides nothing.
