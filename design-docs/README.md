@@ -8,7 +8,7 @@ These documents describe the intended implementation. The issues track acceptanc
 
 ## Phases
 
-The phases follow the [agent factory plan](https://github.com/libterty/lib-agent-factory/blob/main/docs/design-doc.md#plan). Phase 2 raises review quality with the knowledge loop, Phase 3 standardizes agent production, Phase 4 adds company governance and Phase 5 brings in other roles. Phase 1, the model gateway and the runner pool, has no knowledge platform work. An issue starts when its prerequisites are met; it does not wait for the rest of its phase. [#21](https://github.com/libterty/knowledge-platform/issues/21) is in Phase 3 but requires [#17](https://github.com/libterty/knowledge-platform/issues/17) from Phase 4, so it finishes after #17.
+The phases follow the agent factory plan, which lives in a private repository. Phase 2 raises review quality with the knowledge loop, Phase 3 standardizes agent production, Phase 4 adds company governance and Phase 5 brings in other roles. Phase 1, the model gateway and the runner pool, has no knowledge platform work. An issue starts when its prerequisites are met; it does not wait for the rest of its phase. [#21](https://github.com/libterty/knowledge-platform/issues/21) is in Phase 3 but requires [#17](https://github.com/libterty/knowledge-platform/issues/17) from Phase 4, so it finishes after #17.
 
 ## First delivery
 
