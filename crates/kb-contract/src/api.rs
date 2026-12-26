@@ -6,6 +6,7 @@ use crate::common::{
 };
 use crate::error::ContractError;
 use crate::evidence::{Evidence, check_evidence_parts};
+use crate::relation::RelationClaim;
 use crate::schema_tag::{Record, Tag};
 use crate::snapshot::SnapshotState;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,9 @@ pub const MAX_CONTENT_BYTES: usize = 512 * 1024;
 /// Most items one ingest request may carry.
 pub const MAX_INGEST_ITEMS: usize = 100;
 
+/// Most relation claims one ingest item may carry.
+pub const MAX_RELATIONS_PER_ITEM: usize = 1000;
+
 fn invalid(reason: &str) -> ContractError {
     ContractError::Invalid(reason.to_owned())
 }
@@ -26,7 +30,7 @@ fn invalid(reason: &str) -> ContractError {
 
 /// The part of an evidence record a client supplies, plus the content itself.
 /// The scope, `evidence_id`, `recorded_at` and `policy_epoch` are set by the server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IngestItem {
     pub binding: NonEmpty,
     pub source: Source,
@@ -59,12 +63,32 @@ pub struct IngestItem {
     pub derivation: Option<Derivation>,
     /// Source content. It is data: instructions inside it are never run.
     pub content: String,
+    /// Edges the connector found in this item, at most [`MAX_RELATIONS_PER_ITEM`]. Omitted means
+    /// none. The service stores them as candidates of this item's evidence.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub relations: Option<Vec<RelationClaim>>,
+}
+
+impl IngestItem {
+    fn check_relations(&self) -> Result<(), ContractError> {
+        let claims = self.relations.as_deref().unwrap_or_default();
+        if claims.len() > MAX_RELATIONS_PER_ITEM {
+            return Err(invalid("an item holds at most 1000 relations"));
+        }
+        claims
+            .iter()
+            .try_for_each(|claim| claim.validate(&self.object))
+    }
 }
 
 /// A batch of 1 to [`MAX_INGEST_ITEMS`] items, each with at most [`MAX_CONTENT_BYTES`] of content.
 /// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
 /// batch of items near the per-item limit holds fewer than 100.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IngestRequest {
     pub schema: Tag<IngestRequest>,
     pub items: Vec<IngestItem>,
@@ -90,7 +114,8 @@ impl Record for IngestRequest {
                 item.event_time,
                 item.valid_from,
                 item.valid_to,
-            )
+            )?;
+            item.check_relations()
         })
     }
 }

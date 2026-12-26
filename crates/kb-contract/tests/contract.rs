@@ -784,6 +784,113 @@ fn relation_lines_start_at_one_and_confidence_is_a_fraction() {
     }
 }
 
+/// The claims of one item, the way a connector sends them.
+fn relations_doc() -> Value {
+    example("ingest-request.relations.json")
+}
+
+fn both_judge(doc: &Value, ok: bool, what: &str) {
+    let schema = validator("ingest-request", &registry());
+    assert_eq!(schema.is_valid(doc), ok, "schema, {what}");
+    assert_eq!(decode::<IngestRequest>(doc).is_ok(), ok, "Rust, {what}");
+}
+
+#[test]
+fn an_ingest_item_holds_at_most_one_thousand_relation_claims() {
+    let base = relations_doc();
+    let claim = base["items"][0]["relations"][0].clone();
+    for (count, ok) in [(0, true), (1, true), (1000, true), (1001, false)] {
+        let mut doc = base.clone();
+        doc["items"][0]["relations"] = Value::Array(vec![claim.clone(); count]);
+        both_judge(&doc, ok, &format!("{count} claims"));
+    }
+    // The limit is per item: two full items are fine.
+    let mut two = base.clone();
+    let item = {
+        let mut item = base["items"][0].clone();
+        item["relations"] = Value::Array(vec![claim; 1000]);
+        item
+    };
+    two["items"] = json!([item.clone(), item]);
+    both_judge(&two, true, "two items of 1000 claims");
+}
+
+#[test]
+fn a_relation_claim_breaks_the_same_rules_as_a_relation() {
+    let base = relations_doc();
+    let edits: [(&str, Value); 14] = [
+        ("/items/0/relations/0/location/line_start", json!(0)),
+        ("/items/0/relations/0/location/line_end", json!(0)),
+        (
+            "/items/0/relations/0/location/line_start",
+            json!(4_294_967_296_u64),
+        ),
+        ("/items/0/relations/0/confidence", json!(1.5)),
+        ("/items/0/relations/0/confidence", json!(-0.1)),
+        ("/items/0/relations/0/confidence", json!("0.5")),
+        ("/items/0/relations/0/resolution", json!("guess")),
+        ("/items/0/relations/0/resolution", json!("Resolved")),
+        ("/items/0/relations/0/type", json!("")),
+        ("/items/0/relations/0/from/id", json!("")),
+        ("/items/0/relations/0/to/kind", json!(null)),
+        ("/items/0/relations/0/location/revision", json!("main")),
+        ("/items/0/relations/0", json!(null)),
+        ("/items/0/relations", json!({})),
+    ];
+    for (pointer, value) in edits {
+        let doc = with_leaf(&base, pointer, value.clone());
+        both_judge(&doc, false, &format!("{pointer} = {value}"));
+    }
+    for key in ["from", "to", "type", "location", "resolution", "confidence"] {
+        let mut doc = base.clone();
+        doc["items"][0]["relations"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        both_judge(&doc, false, &format!("missing {key}"));
+    }
+    // Both ends of the confidence range, and a whole number, are values.
+    for confidence in [json!(0), json!(0.0), json!(1), json!(1.0)] {
+        let doc = with_leaf(&base, "/items/0/relations/0/confidence", confidence.clone());
+        both_judge(&doc, true, &format!("confidence {confidence}"));
+    }
+}
+
+/// The third kind of difference kept on purpose: a rule that compares two fields. The schema
+/// checks each field alone, so Rust is the stricter side.
+#[test]
+fn rules_that_compare_fields_of_a_relation_claim_are_enforced_by_the_rust_types() {
+    let schema = validator("ingest-request", &registry());
+    let base = relations_doc();
+    let mut backwards = base.clone();
+    backwards["items"][0]["relations"][1]["location"]["line_start"] = json!(30);
+    backwards["items"][0]["relations"][1]["location"]["line_end"] = json!(29);
+    assert!(schema.is_valid(&backwards));
+    assert!(
+        decode::<IngestRequest>(&backwards).is_err(),
+        "line_end < line_start"
+    );
+
+    // For code, the location revision is the object's revision.
+    let mut other = base.clone();
+    other["items"][0]["relations"][1]["location"]["revision"] = json!("b".repeat(40));
+    assert!(schema.is_valid(&other));
+    assert!(
+        decode::<IngestRequest>(&other).is_err(),
+        "code revision mismatch"
+    );
+    // The claim that is wrong fails the request, wherever it is.
+    let mut first = base.clone();
+    first["items"][0]["relations"][0]["location"]["revision"] = json!("c".repeat(64));
+    assert!(decode::<IngestRequest>(&first).is_err());
+
+    // Other objects keep the provider's own revision, so there is nothing to compare. A claim of
+    // an issue still has to name a code revision.
+    let mut issue = example("ingest-request.json");
+    issue["items"][0]["relations"] = base["items"][0]["relations"].clone();
+    both_judge(&issue, true, "claims of an issue at a code revision");
+}
+
 #[test]
 fn error_codes_are_the_eight_documented_ones() {
     for code in [

@@ -26,7 +26,7 @@ pub use claim::{Claim, ClaimKind, ClaimState};
 pub use common::*;
 pub use evidence::{Evidence, evidence_id_preimage};
 pub use policy::{ModelRestrictions, Policy};
-pub use relation::{Location, NodeRef, Relation, Resolution, SnapshotKey};
+pub use relation::{Location, NodeRef, Relation, RelationClaim, Resolution, SnapshotKey};
 pub use repository::Repository;
 pub use snapshot::{Snapshot, SnapshotState, SourceCheckpoint};
 pub use source_binding::SourceBinding;

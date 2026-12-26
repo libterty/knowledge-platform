@@ -30,70 +30,17 @@
       ]
     },
     "from": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1
-        },
-        "id": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "kind",
-        "id"
-      ]
+      "$ref": "common.schema.json#/$defs/node_ref"
     },
     "to": {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1
-        },
-        "id": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "kind",
-        "id"
-      ]
+      "$ref": "common.schema.json#/$defs/node_ref"
     },
     "type": {
       "type": "string",
       "minLength": 1
     },
     "location": {
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string",
-          "minLength": 1
-        },
-        "line_start": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "line_end": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "revision": {
-          "$ref": "common.schema.json#/$defs/code_revision"
-        }
-      },
-      "required": [
-        "path",
-        "line_start",
-        "line_end",
-        "revision"
-      ]
+      "$ref": "common.schema.json#/$defs/relation_location"
     },
     "resolution": {
       "enum": [
