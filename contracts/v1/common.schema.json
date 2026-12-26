@@ -8,7 +8,7 @@
       "description": "UTC, one-second resolution, always written with a trailing Z.",
       "type": "string",
       "format": "date-time",
-      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:[0-5]\\dZ$"
     },
     "code_revision": {
       "description": "Commit-style revision: 40 or 64 lowercase hex characters.",
@@ -25,10 +25,10 @@
       "pattern": "^ev-[0-9a-f]{64}$"
     },
     "locator": {
-      "description": "http(s) URL, at most 2048 characters, no credentials, whitespace or control characters.",
+      "description": "http(s) URL, at most 2048 characters, no credentials, whitespace or control characters. U+FEFF counts as whitespace.",
       "type": "string",
       "maxLength": 2048,
-      "pattern": "^https?://[^/?#@\\s\\u0000- \\u007f-\\u009f]+([/?#][^\\s\\u0000- \\u007f-\\u009f]*)?$"
+      "pattern": "^https?://[^/?#@\\s\\u0000- \\u007f-\\u009f\\ufeff]+([/?#][^\\s\\u0000- \\u007f-\\u009f\\ufeff]*)?$"
     },
     "sensitivity": {
       "description": "Known values: public, internal, confidential, restricted. A value a reader does not know is treated as restricted.",
@@ -204,6 +204,19 @@
       "required": [
         "basis",
         "generator",
+        "generation"
+      ]
+    },
+    "snapshot_ref": {
+      "description": "A published generation of a repository's snapshots.",
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
         "generation"
       ]
     }

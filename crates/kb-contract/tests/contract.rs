@@ -97,37 +97,50 @@ fn kind_of(value: &Value) -> String {
     tag.split('/').next().unwrap().to_owned()
 }
 
-/// Reads `value` as its Rust type and writes it back. The result must equal the input.
+/// Reads `value` as its Rust type. With `exact`, writes it back and the result must equal the input.
 fn round_trip<T: Record + DeserializeOwned + serde::Serialize>(
     value: &Value,
+    exact: bool,
 ) -> Result<(), ContractError> {
     let record: T = decode(value)?;
-    assert_eq!(
-        &serde_json::to_value(&record).unwrap(),
-        value,
-        "round trip changed the document"
-    );
+    if exact {
+        assert_eq!(
+            &serde_json::to_value(&record).unwrap(),
+            value,
+            "round trip changed the document"
+        );
+    }
     Ok(())
 }
 
 fn read_as_its_type(value: &Value) -> Result<(), ContractError> {
-    match kind_of(value).as_str() {
-        "repository" => round_trip::<Repository>(value),
-        "source-binding" => round_trip::<SourceBinding>(value),
-        "evidence" => round_trip::<Evidence>(value),
-        "claim" => round_trip::<Claim>(value),
-        "relation" => round_trip::<Relation>(value),
-        "snapshot" => round_trip::<Snapshot>(value),
-        "policy" => round_trip::<Policy>(value),
-        "ingest-request" => round_trip::<IngestRequest>(value),
-        "ingest-response" => round_trip::<IngestResponse>(value),
-        "query-request" => round_trip::<QueryRequest>(value),
-        "query-response" => round_trip::<QueryResponse>(value),
-        "revoke-request" => round_trip::<RevokeRequest>(value),
-        "revoke-response" => round_trip::<RevokeResponse>(value),
-        "rebuild-request" => round_trip::<RebuildRequest>(value),
-        "rebuild-response" => round_trip::<RebuildResponse>(value),
-        "error" => round_trip::<ErrorResponse>(value),
+    read_as(&kind_of(value), value, true)
+}
+
+/// Whether the Rust type of `kind` reads `value`, without checking the write-back. The kind is
+/// passed in because a test may damage the `schema` field itself.
+fn rust_accepts(kind: &str, value: &Value) -> bool {
+    read_as(kind, value, false).is_ok()
+}
+
+fn read_as(kind: &str, value: &Value, exact: bool) -> Result<(), ContractError> {
+    match kind {
+        "repository" => round_trip::<Repository>(value, exact),
+        "source-binding" => round_trip::<SourceBinding>(value, exact),
+        "evidence" => round_trip::<Evidence>(value, exact),
+        "claim" => round_trip::<Claim>(value, exact),
+        "relation" => round_trip::<Relation>(value, exact),
+        "snapshot" => round_trip::<Snapshot>(value, exact),
+        "policy" => round_trip::<Policy>(value, exact),
+        "ingest-request" => round_trip::<IngestRequest>(value, exact),
+        "ingest-response" => round_trip::<IngestResponse>(value, exact),
+        "query-request" => round_trip::<QueryRequest>(value, exact),
+        "query-response" => round_trip::<QueryResponse>(value, exact),
+        "revoke-request" => round_trip::<RevokeRequest>(value, exact),
+        "revoke-response" => round_trip::<RevokeResponse>(value, exact),
+        "rebuild-request" => round_trip::<RebuildRequest>(value, exact),
+        "rebuild-response" => round_trip::<RebuildResponse>(value, exact),
+        "error" => round_trip::<ErrorResponse>(value, exact),
         other => panic!("no Rust type for kind {other}"),
     }
 }
@@ -349,7 +362,7 @@ fn the_same_issue_number_in_two_bindings_is_two_pieces_of_evidence() {
         (east.binding.as_str(), west.binding.as_str()),
         ("tracker-east", "tracker-west")
     );
-    assert_eq!(east.object.native_id, "42");
+    assert_eq!(east.object.native_id.as_str(), "42");
     assert_eq!(east.object.native_id, west.object.native_id);
     assert_ne!(east.evidence_id, west.evidence_id);
 }
@@ -358,11 +371,13 @@ fn the_same_issue_number_in_two_bindings_is_two_pieces_of_evidence() {
 fn evidence_ids_follow_the_published_test_vectors() {
     let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
     let cases = vectors["cases"].as_array().unwrap();
-    assert!(cases.len() >= 5);
+    assert!(cases.len() >= 9);
     for case in cases {
         let scope: Scope = serde_json::from_value(case["scope"].clone()).unwrap();
+        let source: Source = serde_json::from_value(case["source"].clone()).unwrap();
         let object: Object = serde_json::from_value(case["object"].clone()).unwrap();
-        let bytes = evidence_id_preimage(&scope, case["binding"].as_str().unwrap(), &object);
+        let bytes =
+            evidence_id_preimage(&scope, &source, case["binding"].as_str().unwrap(), &object);
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hex,
@@ -372,14 +387,54 @@ fn evidence_ids_follow_the_published_test_vectors() {
         );
         EvidenceId::parse(case["evidence_id"].as_str().unwrap()).unwrap();
     }
-    // The examples carry the IDs the vectors give for their inputs.
+    let ids: std::collections::HashSet<_> = cases.iter().map(|c| &c["evidence_id"]).collect();
+    assert_eq!(ids.len(), cases.len(), "two vectors share an evidence ID");
+}
+
+#[test]
+fn the_examples_carry_the_ids_and_preimages_the_vectors_give_for_their_inputs() {
+    let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
+    let cases = vectors["cases"].as_array().unwrap();
     for (name, file) in [
         ("tracker-east issue 42", "evidence.tracker-east.json"),
         ("tracker-west issue 42", "evidence.tracker-west.json"),
+        ("code file at a commit", "evidence.code.json"),
     ] {
         let case = cases.iter().find(|c| c["name"] == name).unwrap();
+        let evidence: Evidence = decode(&example(file)).unwrap();
         assert_eq!(case["evidence_id"], example(file)["evidence_id"], "{file}");
+        let bytes = evidence_id_preimage(
+            &evidence.scope,
+            &evidence.source,
+            evidence.binding.as_str(),
+            &evidence.object,
+        );
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(case["preimage_hex"], json!(hex), "{file}");
     }
+    // Every other place an example names this evidence uses the same ID.
+    let east = example("evidence.tracker-east.json")["evidence_id"].clone();
+    assert_eq!(
+        example("ingest-response.json")["items"][0]["evidence_id"],
+        east
+    );
+    assert_eq!(example("claim.json")["supporting_evidence"][0], east);
+}
+
+#[test]
+fn the_same_binding_and_object_on_two_source_instances_are_two_ids() {
+    let vectors = read_json(&contracts_dir().join("evidence-id.vectors.json"));
+    let cases = vectors["cases"].as_array().unwrap();
+    let find = |name: &str| cases.iter().find(|c| c["name"] == name).unwrap();
+    let (one, other) = (
+        find("tracker-east issue 42"),
+        find("same binding and object on another source instance"),
+    );
+    for field in ["scope", "binding", "object"] {
+        assert_eq!(one[field], other[field], "{field} must be the same");
+    }
+    assert_ne!(one["source"]["instance"], other["source"]["instance"]);
+    assert_ne!(one["evidence_id"], other["evidence_id"]);
 }
 
 fn mutate(path: &[&str], value: Option<Value>) -> Value {
@@ -607,6 +662,11 @@ fn queries_and_responses_check_what_they_carry() {
     assert!(!validator("query-response", &registry()).is_valid(&response));
     assert!(decode::<QueryResponse>(&response).is_err());
 
+    let mut not_a_revision = example("query-response.review.json");
+    not_a_revision["revision"] = json!("main");
+    assert!(!validator("query-response", &registry()).is_valid(&not_a_revision));
+    assert!(decode::<QueryResponse>(&not_a_revision).is_err());
+
     let mut stale_nested = example("query-response.review.json");
     stale_nested["items"][0]["evidence"]["valid_to"] = json!("2026-01-01T00:00:00Z");
     assert!(decode::<QueryResponse>(&stale_nested).is_err());
@@ -620,4 +680,165 @@ fn an_absent_snapshot_is_written_as_null() {
     let response: QueryResponse = decode(&doc).unwrap();
     assert!(response.snapshot.is_none());
     assert_eq!(serde_json::to_value(&response).unwrap(), doc);
+}
+
+/// JSON pointers to every leaf of `value`: strings, numbers, booleans and nulls.
+fn leaf_pointers(value: &Value, at: &str, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .for_each(|(k, v)| leaf_pointers(v, &format!("{at}/{k}"), out)),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .for_each(|(i, v)| leaf_pointers(v, &format!("{at}/{i}"), out)),
+        _ => out.push(at.to_owned()),
+    }
+}
+
+/// Every `(example, pointer)` whose leaf passes `keep`, with the document and the leaf.
+fn leaves_where(keep: fn(&Value) -> bool) -> Vec<(String, String, Value)> {
+    let mut found = Vec::new();
+    for (name, doc) in valid_examples() {
+        let mut pointers = Vec::new();
+        leaf_pointers(&doc, "", &mut pointers);
+        for pointer in pointers {
+            if keep(doc.pointer(&pointer).unwrap()) {
+                found.push((name.clone(), pointer, doc.clone()));
+            }
+        }
+    }
+    found
+}
+
+fn with_leaf(doc: &Value, pointer: &str, leaf: Value) -> Value {
+    let mut changed = doc.clone();
+    *changed.pointer_mut(pointer).unwrap() = leaf;
+    changed
+}
+
+#[test]
+fn an_empty_string_is_judged_the_same_by_the_schema_and_the_rust_types() {
+    let registry = registry();
+    let leaves = leaves_where(Value::is_string);
+    // A floor, so a walk that silently finds nothing cannot pass.
+    assert!(leaves.len() >= 250, "only {} string leaves", leaves.len());
+    let mut differing = Vec::new();
+    for (name, pointer, doc) in &leaves {
+        let empty = with_leaf(doc, pointer, json!(""));
+        let kind = kind_of(doc);
+        let schema_says = validator(&kind, &registry).is_valid(&empty);
+        if schema_says != rust_accepts(&kind, &empty) {
+            differing.push(format!("{name} {pointer}: schema={schema_says}"));
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "{} of {} paths differ:\n{}",
+        differing.len(),
+        leaves.len(),
+        differing.join("\n")
+    );
+}
+
+/// The one difference between the schemas and the Rust types that is kept on purpose: JSON Schema
+/// treats `5.0` as an integer, serde does not. The contract says an integer is written without a
+/// fraction (contracts/README.md). A schema cannot say so (`multipleOf` and `type: integer` both
+/// accept `5.0`), and the Rust side is the stricter one, so a document that passes the schema is
+/// never read as something other than what the writer meant.
+#[test]
+fn an_integer_written_with_a_fraction_is_the_one_known_difference() {
+    let registry = registry();
+    let leaves = leaves_where(Value::is_u64);
+    assert!(leaves.len() >= 20, "only {} integer leaves", leaves.len());
+    for (name, pointer, doc) in &leaves {
+        let n = doc.pointer(pointer).unwrap().as_u64().unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let fractional = with_leaf(doc, pointer, json!(n as f64));
+        assert!(
+            validator(&kind_of(doc), &registry).is_valid(&fractional),
+            "the schema no longer accepts {name} {pointer} = {n}.0, so the README note is out of date"
+        );
+        assert!(
+            !rust_accepts(&kind_of(doc), &fractional),
+            "Rust accepted {name} {pointer} = {n}.0"
+        );
+    }
+}
+
+/// `(name, text, accepted)` for `retrieved_at`: edges where the schema pattern, its `date-time`
+/// format and the hand-written parser are easy to get out of step.
+const TIME_EDGES: [(&str, &str, bool); 4] = [
+    ("leap second", "2026-01-04T23:59:60Z", false),
+    ("last second", "2026-01-04T23:59:59Z", true),
+    ("second 61", "2026-01-04T23:59:61Z", false),
+    ("lowercase t and z", "2026-01-04t08:00:00z", false),
+];
+
+/// `(name, text, accepted)` for `locator`.
+const LOCATOR_EDGES: [(&str, &str, bool); 8] = [
+    ("bom in path", "https://a.example/\u{feff}", false),
+    ("bom as host", "https://\u{feff}/", false),
+    ("line separator", "https://a.example/\u{2028}", false),
+    ("no-break space", "https://a.example/\u{a0}", false),
+    ("next line", "https://a.example/\u{85}", false),
+    ("zero width space", "https://a.example/\u{200b}", true),
+    ("empty path", "https://a.example", true),
+    ("upper-case scheme", "HTTPS://a.example/", false),
+];
+
+/// Inputs both sides must judge alike.
+#[test]
+fn schema_and_rust_agree_on_time_and_locator_edges() {
+    let registry = registry();
+    let schema = validator("evidence", &registry);
+    let times = TIME_EDGES
+        .iter()
+        .map(|&(n, t, ok)| (n, "retrieved_at", t, ok));
+    let locators = LOCATOR_EDGES
+        .iter()
+        .map(|&(n, t, ok)| (n, "locator", t, ok));
+    for (name, field, text, ok) in times.chain(locators) {
+        let doc = mutate(&[field], Some(json!(text)));
+        assert_eq!(schema.is_valid(&doc), ok, "schema: {name}");
+        assert_eq!(decode::<Evidence>(&doc).is_ok(), ok, "Rust: {name}");
+    }
+}
+
+#[test]
+fn a_query_may_pin_a_snapshot_and_set_a_deadline() {
+    let registry = registry();
+    let schema = validator("query-request", &registry);
+    let pinned = example("query-request.review.json");
+    assert_eq!(pinned["snapshot"], json!({"generation": 8}));
+    assert_eq!(pinned["deadline_ms"], json!(650));
+    let request: QueryRequest = decode(&pinned).unwrap();
+    assert_eq!(request.snapshot, Some(SnapshotRef { generation: 8 }));
+    assert_eq!(
+        request.deadline_ms.map(std::num::NonZeroU32::get),
+        Some(650)
+    );
+
+    let mut optional = pinned.clone();
+    let fields = optional.as_object_mut().unwrap();
+    fields.remove("snapshot");
+    fields.remove("deadline_ms");
+    assert!(schema.is_valid(&optional) && decode::<QueryRequest>(&optional).is_ok());
+
+    for (field, value) in [
+        ("deadline_ms", json!(0)),
+        ("deadline_ms", json!(-1)),
+        ("deadline_ms", json!("650")),
+        ("snapshot", json!({"generation": -1})),
+        ("snapshot", json!({})),
+        ("snapshot", json!("repo-17/g8")),
+    ] {
+        let mut doc = pinned.clone();
+        doc[field] = value.clone();
+        assert!(!schema.is_valid(&doc), "schema accepted {field} = {value}");
+        assert!(
+            decode::<QueryRequest>(&doc).is_err(),
+            "Rust accepted {field} = {value}"
+        );
+    }
 }

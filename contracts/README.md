@@ -35,28 +35,47 @@ Two fields have open sets of values, so a new value is a minor change. A reader 
 | `sensitivity` | `public`, `internal`, `confidential`, `restricted` | Treat as `restricted`. In Rust, `Sensitivity::Unknown` and `effective()` |
 | `claim.state` | `proposed`, `verified`, `approved`, `deprecated` | Do not apply the claim. In Rust, `ClaimState::Unknown`, and `applies()` is false |
 
-Writing an `Unknown` value back out writes the text `unknown`, not the original value. Other enums (`kind`, `resolution`, `status`, `target`, error `code`) are closed: a new value is a new major version.
+Both fields are open strings with `minLength: 1`. An empty string is not a value: the schema and the Rust types both refuse it, so it is never read as `Unknown`. Writing an `Unknown` value back out writes the text `unknown`, not the original value. Other enums (`kind`, `resolution`, `status`, `target`, snapshot `state`, error `code`) are closed: a new value is a new major version.
 
 ## Field rules
 
 - **Scope** is `{tenant, org, provider_instance, repository}`. It is how records are isolated. Records of different scopes never mix.
 - **Object** is `{type, native_id, revision, fragment?}`. For `commit`, `file` and `symbol` the revision is 40 or 64 lowercase hex characters. Other objects keep the provider's own revision. A fragment, when present, is not empty.
-- **Timestamps** are UTC to the second: `YYYY-MM-DDTHH:MM:SSZ`. Offsets and fractions are not accepted.
-- **Locator** is an `http` or `https` URL of at most 2048 characters, with no credentials, whitespace or control characters.
+- **Strings** are at least one character (`minLength: 1`), except ingest `content` and query `excerpt`, which may be empty. In Rust, every such field is a `NonEmpty` or a type built on it.
+- **Integers** are written without a fraction or exponent: `5`, never `5.0`. See [Known differences](#known-differences-between-the-schemas-and-the-rust-types).
+- **Timestamps** are UTC to the second: `YYYY-MM-DDTHH:MM:SSZ`. Offsets, fractions and leap seconds (`:60`) are not accepted.
+- **Locator** is an `http` or `https` URL of at most 2048 characters, with no credentials, whitespace or control characters. U+FEFF counts as whitespace. The scheme is lowercase.
 - **`content_digest`** is `sha256:` and 64 lowercase hex characters.
 - **Evidence** has `event_time` unless it is code, and `valid_to` is never earlier than `valid_from`. It has no pull request fields: a review query and an onboarding query return the same evidence for the same object, and only the query differs.
 - **Binding** `max_permission_age_seconds` is required and at least 1. A permission check older than that is stale (`is_permission_stale`). A check exactly that old is fresh. A check dated in the future counts as stale.
 - **Relation** lines start at 1, `line_end` is not before `line_start`, and `confidence` is from 0 to 1.
+- **Query request** may pin a published generation with `snapshot` (`{"generation": N}`, the same shape the response returns) and may set `deadline_ms`, a positive number of milliseconds. `revision`, when present, is a commit-style revision in the request and in the response.
 - **Ingest** takes 1 to 100 items. The server sets `scope`, `evidence_id`, `recorded_at` and `policy_epoch`; the binding decides the repository.
 - **Query response** embeds a complete evidence record in each item. `snapshot` is `null` when no snapshot answers. When a recipient may not see content, the item has no `excerpt` and `excerpt_withheld` says why.
 
-JSON Schema cannot express two rules: `valid_to >= valid_from`, and the revoke rule that `object` is present exactly when `target` is `object`. Those are checked in Rust. Validate a document with the schema and read it with `kb_contract::schema_tag::decode`, which runs those rules.
+JSON Schema cannot express one rule: `valid_to >= valid_from`. It is checked in Rust, by `kb_contract::schema_tag::decode`. The revoke rule (`object` is present exactly when `target` is `object`) is in `revoke-request.schema.json` as `if`/`then`/`else`, and Rust checks it too.
+
+### Validating with the schemas
+
+Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treats `format` as an annotation by default, and `timestamp` uses `format: date-time`. With assertions off, a validator accepts a date that does not exist. The patterns catch the cases a format check would also catch (such as the leap second), but do not rely on them alone.
+
+### Known differences between the schemas and the Rust types
+
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. One difference is kept on purpose:
+
+| Input | Schema | Rust | Why it stays |
+|---|---|---|---|
+| An integer field written as `5.0` | accepts (`type: integer` accepts any number with no fractional part) | refuses | JSON Schema has no keyword that refuses `5.0` (`multipleOf: 1` accepts it too). The Rust types are the stricter side, so a document that passes both is unambiguous. Writers must emit integers without a fraction. |
+
+`an_integer_written_with_a_fraction_is_the_one_known_difference` runs that check on every integer in the examples, so a change on either side shows up.
 
 ## Evidence ID
 
-`ev-` plus the lowercase hex SHA-256 of a preimage. The preimage is a list of fields, each written as an 8-byte big-endian length and then its UTF-8 bytes. The fields, in order: the domain tag `kb-evidence-id/v1`, the four scope parts, the binding, the object type, native ID, revision, and the fragment (empty when absent).
+`ev-` plus the lowercase hex SHA-256 of a preimage. The preimage is a list of fields, each written as an 8-byte big-endian length and then its UTF-8 bytes. The fields, in order: the domain tag `kb-evidence-id/v1`, the four scope parts, `source.provider`, `source.instance`, the binding, the object type, native ID, revision, and the fragment (empty when absent).
 
-Lengths keep the fields apart: `("a|b", "c")` and `("a", "b|c")` give different IDs, and so do the same issue number in two bindings. `kb-contract` has no hash function. It builds the preimage (`evidence_id_preimage`) and validates the ID format. The service hashes the preimage, and `v1/evidence-id.vectors.json` lets both sides check themselves.
+Lengths keep the fields apart: `("a|b", "c")` and `("a", "b|c")` give different IDs, and so do the same issue number in two bindings.
+
+The source is in the ID. The same binding name and object on two source instances (for example after a binding is pointed at another tracker) are two pieces of evidence, and a move of one character between `source.provider` and `source.instance` also changes the ID. `kb-contract` has no hash function. It builds the preimage (`evidence_id_preimage`) and validates the ID format. The service hashes the preimage, and `v1/evidence-id.vectors.json` lets both sides check themselves.
 
 ## Content is data
 
@@ -67,8 +86,8 @@ Evidence and ingest `content` can hold text that looks like an instruction. A re
 The review tool keeps its own types and works offline. To use the knowledge platform it should:
 
 1. Copy `v1/*.schema.json` and `v1/examples/` into its repository, and record the version it copied.
-2. Read documents with its own serde types. Read by key name, ignore unknown fields, and reject a missing `schema` or a major version it does not support.
-3. Run a test that validates every vendored example against the vendored schema and deserializes it with its own types.
+2. Read documents with its own serde types. `serde` and `serde_json`, which it already uses, are all it needs. Read by key name, ignore unknown fields, refuse empty strings where the schema has `minLength: 1`, and reject a missing `schema` or a major version it does not support.
+3. Optional, recommended: run a test that validates every vendored example against the vendored schema and deserializes it with its own types. If it does, use the `jsonschema` crate with default features off (`default-features = false`), which keeps its HTTP client out of the build, and turn format assertions on.
 4. Treat an unknown `sensitivity` as `restricted` and an unknown claim `state` as not applicable.
 
 It does not need a network or a dependency on `kb-contract`.

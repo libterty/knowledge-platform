@@ -12,7 +12,7 @@
   "state": "approved",
   "statement": "Order events carry orderId as a string.",
   "supporting_evidence": [
-    "ev-7bc44570eedcbb4ef93dfe608686edf685a96a1b60bb2325918e8fa4ce22e778"
+    "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398"
   ],
   "reviewer": "reviewer-1",
   "supersedes": "claim-0",
@@ -20,7 +20,7 @@
   "recorded_at": "2026-01-04T10:00:00Z",
   "derivation": {
     "basis": [
-      "ev-7bc44570eedcbb4ef93dfe608686edf685a96a1b60bb2325918e8fa4ce22e778"
+      "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398"
     ],
     "generator": {
       "name": "claim-extractor",

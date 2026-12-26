@@ -1,8 +1,8 @@
 //! Requests and responses of the four operations (ingest, query, revoke, rebuild) and the error.
 
 use crate::common::{
-    CodeRevision, ContentDigest, Derivation, EvidenceId, Locator, Object, Retention, Sensitivity,
-    Source, Timestamp,
+    CodeRevision, ContentDigest, Derivation, EvidenceId, Locator, NonEmpty, Object, Retention,
+    Sensitivity, Source, Timestamp,
 };
 use crate::error::ContractError;
 use crate::evidence::{Evidence, check_evidence_parts};
@@ -24,7 +24,7 @@ fn invalid(reason: &str) -> ContractError {
 /// The scope, `evidence_id`, `recorded_at` and `policy_epoch` are set by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestItem {
-    pub binding: String,
+    pub binding: NonEmpty,
     pub source: Source,
     pub object: Object,
     pub locator: Locator,
@@ -36,7 +36,7 @@ pub struct IngestItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_to: Option<Timestamp>,
     pub sensitivity: Sensitivity,
-    pub acl_version: String,
+    pub acl_version: NonEmpty,
     pub acl_checked_at: Timestamp,
     pub retention: Retention,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,20 +96,20 @@ impl Record for IngestResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoRef {
-    pub org: String,
-    pub provider_instance: String,
-    pub repository: String,
+    pub org: NonEmpty,
+    pub provider_instance: NonEmpty,
+    pub repository: NonEmpty,
 }
 
 /// Someone or something that will receive the result, including a model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipient {
     #[serde(rename = "type")]
-    pub recipient_type: String,
+    pub recipient_type: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
+    pub provider: Option<NonEmpty>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
+    pub region: Option<NonEmpty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,28 +119,31 @@ pub struct QueryRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
+    pub revision: Option<CodeRevision>,
+    /// Pins a published generation, so a second client can repeat a query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
+    pub snapshot: Option<SnapshotRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<NonEmpty>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objects: Option<Vec<Object>>,
-    pub purpose: String,
-    pub audience: String,
+    pub purpose: NonEmpty,
+    pub audience: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipients: Option<Vec<Recipient>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_excerpt_chars: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<NonZeroU32>,
+    /// How long the caller will wait, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<NonZeroU32>,
 }
 
 impl Record for QueryRequest {
     const SCHEMA: &'static str = "query-request/v1";
 
     fn validate(&self) -> Result<(), ContractError> {
-        if let Some(revision) = &self.revision {
-            CodeRevision::parse(revision)?;
-        }
         self.objects.iter().flatten().try_for_each(Object::validate)
     }
 }
@@ -153,12 +156,12 @@ pub struct SnapshotRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryItem {
     pub evidence: Evidence,
-    pub reason: String,
+    pub reason: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
     /// Why the excerpt is missing, for example `recipient` when a model is not allowed to see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub excerpt_withheld: Option<String>,
+    pub excerpt_withheld: Option<NonEmpty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,9 +170,9 @@ pub struct QueryResponse {
     /// `null` when no snapshot answers the query.
     pub snapshot: Option<SnapshotRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
+    pub revision: Option<CodeRevision>,
     pub complete: bool,
-    pub gaps: Vec<String>,
+    pub gaps: Vec<NonEmpty>,
     pub items: Vec<QueryItem>,
 }
 
@@ -196,10 +199,10 @@ pub enum RevokeTarget {
 pub struct RevokeRequest {
     pub schema: Tag<RevokeRequest>,
     pub target: RevokeTarget,
-    pub binding: String,
+    pub binding: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<Object>,
-    pub reason: String,
+    pub reason: NonEmpty,
     pub effective_at: Timestamp,
 }
 
@@ -237,8 +240,8 @@ pub struct RebuildRequest {
     pub schema: Tag<RebuildRequest>,
     pub repo: RepoRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding: Option<String>,
-    pub reason: String,
+    pub binding: Option<NonEmpty>,
+    pub reason: NonEmpty,
 }
 
 impl Record for RebuildRequest {
@@ -274,7 +277,7 @@ pub enum ErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub code: ErrorCode,
-    pub message: String,
+    pub message: NonEmpty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 //! SourceBinding: an approved connection between one repository and one source.
 
-use crate::common::{Retention, Scope, Source};
+use crate::common::{NonEmpty, Retention, Scope, Source};
 use crate::schema_tag::{Record, Tag};
 use serde::{Deserialize, Serialize};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -10,13 +10,13 @@ use std::num::{NonZeroU32, NonZeroU64};
 pub struct SourceBinding {
     pub schema: Tag<SourceBinding>,
     pub repository: Scope,
-    pub binding: String,
+    pub binding: NonEmpty,
     pub config_version: NonZeroU32,
     pub source: Source,
-    pub approved_scope: String,
-    pub owner: String,
-    pub purpose: String,
-    pub region: String,
+    pub approved_scope: NonEmpty,
+    pub owner: NonEmpty,
+    pub purpose: NonEmpty,
+    pub region: NonEmpty,
     pub retention: Retention,
     /// Required and non-zero: a binding without a limit would let old permission checks live forever.
     pub max_permission_age_seconds: NonZeroU64,

@@ -17,6 +17,9 @@
     "revision": {
       "$ref": "common.schema.json#/$defs/code_revision"
     },
+    "snapshot": {
+      "$ref": "common.schema.json#/$defs/snapshot_ref"
+    },
     "text": {
       "type": "string",
       "minLength": 1
@@ -63,6 +66,11 @@
       "minimum": 1
     },
     "limit": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "deadline_ms": {
+      "description": "How long the caller will wait, in milliseconds.",
       "type": "integer",
       "minimum": 1
     }

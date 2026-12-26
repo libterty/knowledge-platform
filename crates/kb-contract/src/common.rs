@@ -37,11 +37,25 @@ fn check_evidence_id(text: &str) -> Result<(), &'static str> {
     }
 }
 
+/// The characters the schema's `\s`, `\u0000-\u0020` and `\u007f-\u009f` classes exclude. U+FEFF is
+/// whitespace to ECMAScript but not to `char::is_whitespace`, so it is named here.
+fn is_forbidden_in_locator(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || c == '\u{feff}'
+}
+
+fn check_non_empty(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        Err("must not be empty")
+    } else {
+        Ok(())
+    }
+}
+
 fn check_locator(text: &str) -> Result<(), &'static str> {
     if text.chars().count() > MAX_LOCATOR_CHARS {
         return Err("longer than 2048 characters");
     }
-    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if text.chars().any(is_forbidden_in_locator) {
         return Err("contains whitespace or control characters");
     }
     let rest = text
@@ -101,6 +115,11 @@ macro_rules! validated_string {
     };
 }
 
+validated_string!(
+    /// Text of at least one character. The schemas give every string `minLength: 1` unless they say otherwise.
+    NonEmpty,
+    check_non_empty
+);
 validated_string!(
     /// A commit-style revision of a code object: 40 or 64 lowercase hex characters.
     CodeRevision,
@@ -276,28 +295,28 @@ pub fn check_validity(
 /// Who owns a repository: every record is scoped by all four parts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Scope {
-    pub tenant: String,
-    pub org: String,
-    pub provider_instance: String,
-    pub repository: String,
+    pub tenant: NonEmpty,
+    pub org: NonEmpty,
+    pub provider_instance: NonEmpty,
+    pub repository: NonEmpty,
 }
 
 /// The system an item came from, for example one tracker instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
-    pub provider: String,
-    pub instance: String,
+    pub provider: NonEmpty,
+    pub instance: NonEmpty,
 }
 
 /// An object inside a provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Object {
     #[serde(rename = "type")]
-    pub object_type: String,
-    pub native_id: String,
-    pub revision: String,
+    pub object_type: NonEmpty,
+    pub native_id: NonEmpty,
+    pub revision: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fragment: Option<String>,
+    pub fragment: Option<NonEmpty>,
 }
 
 impl Object {
@@ -307,12 +326,13 @@ impl Object {
     }
 
     /// Code objects need a commit-style revision. Other objects keep the provider's own revision.
+    /// Empty text never gets this far: every part is [`NonEmpty`], and so is a present `fragment`.
     ///
     /// # Errors
     /// Returns [`ContractError::Invalid`] for a code object with a malformed revision.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.is_code() {
-            CodeRevision::parse(&self.revision)?;
+            CodeRevision::parse(self.revision.as_str())?;
         }
         Ok(())
     }
@@ -320,15 +340,15 @@ impl Object {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retention {
-    pub policy: String,
+    pub policy: NonEmpty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generator {
-    pub name: String,
-    pub version: String,
+    pub name: NonEmpty,
+    pub version: NonEmpty,
 }
 
 /// How derived content was produced from other evidence.
@@ -340,15 +360,29 @@ pub struct Derivation {
 }
 
 /// How sensitive content is. A value this crate does not know is treated as the strictest level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// The set is open: any text of at least one character is a valid value, and the ones not listed
+/// here are `Unknown`. Empty text is not a value at all and is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sensitivity {
     Public,
     Internal,
     Confidential,
     Restricted,
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for Sensitivity {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match NonEmpty::deserialize(deserializer)?.as_str() {
+            "public" => Self::Public,
+            "internal" => Self::Internal,
+            "confidential" => Self::Confidential,
+            "restricted" => Self::Restricted,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 impl Sensitivity {
@@ -396,6 +430,33 @@ mod tests {
     }
 
     #[test]
+    fn non_empty_text_keeps_any_character_and_refuses_only_nothing() {
+        for ok in ["a", " ", "\u{feff}", "訂單", "0"] {
+            assert_eq!(NonEmpty::parse(ok).unwrap().as_str(), ok);
+        }
+        assert!(NonEmpty::parse("").is_err());
+        assert!(serde_json::from_value::<NonEmpty>(json!("")).is_err());
+        assert!(serde_json::from_value::<NonEmpty>(json!(null)).is_err());
+    }
+
+    #[test]
+    fn every_part_of_an_object_and_a_scope_must_be_present_and_not_empty() {
+        for part in ["type", "native_id", "revision", "fragment"] {
+            let mut doc =
+                json!({"type": "issue", "native_id": "1", "revision": "3", "fragment": "f"});
+            assert!(serde_json::from_value::<Object>(doc.clone()).is_ok());
+            doc[part] = json!("");
+            assert!(serde_json::from_value::<Object>(doc).is_err(), "{part}");
+        }
+        for part in ["tenant", "org", "provider_instance", "repository"] {
+            let mut doc =
+                json!({"tenant": "t", "org": "o", "provider_instance": "p", "repository": "r"});
+            doc[part] = json!("");
+            assert!(serde_json::from_value::<Scope>(doc).is_err(), "{part}");
+        }
+    }
+
+    #[test]
     fn code_objects_need_a_commit_style_revision() {
         assert!(object("file", SHA).validate().is_ok());
         assert!(object("file", &SHA[..39]).validate().is_err());
@@ -431,6 +492,8 @@ mod tests {
             "https://a.example/nl\n",
             "https://a.example/\u{7f}",
             "https://a.example/\u{3000}",
+            "https://a.example/\u{feff}",
+            "https://\u{feff}/",
             "https:///no-host",
             "//a.example/x",
             "",
@@ -529,6 +592,12 @@ mod tests {
         assert_eq!(s, Sensitivity::Unknown);
         assert_eq!(s.effective(), Sensitivity::Restricted);
         assert_eq!(Sensitivity::Internal.effective(), Sensitivity::Internal);
+    }
+
+    #[test]
+    fn empty_sensitivity_is_not_a_value() {
+        assert!(serde_json::from_value::<Sensitivity>(json!("")).is_err());
+        assert!(serde_json::from_value::<Sensitivity>(json!(null)).is_err());
     }
 
     #[test]

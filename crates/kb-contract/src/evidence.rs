@@ -4,8 +4,8 @@
 //! onboarding query; what differs is the query, not the evidence.
 
 use crate::common::{
-    ContentDigest, Derivation, EvidenceId, Locator, Object, Retention, Scope, Sensitivity, Source,
-    Timestamp, check_validity,
+    ContentDigest, Derivation, EvidenceId, Locator, NonEmpty, Object, Retention, Scope,
+    Sensitivity, Source, Timestamp, check_validity,
 };
 use crate::error::ContractError;
 use crate::schema_tag::{Record, Tag};
@@ -18,24 +18,35 @@ const EVIDENCE_ID_DOMAIN: &str = "kb-evidence-id/v1";
 /// Every field is written as an 8-byte big-endian length followed by its UTF-8 bytes, so no choice
 /// of field values can move a boundary: `("a|b", "c")` and `("a", "b|c")` differ. The first field
 /// is the domain tag `kb-evidence-id/v1`; then tenant, org, provider instance and repository of the
-/// scope, the binding, and the object's type, native ID, revision and fragment (empty when absent;
-/// a present fragment is never empty).
+/// scope, the source's provider and instance, the binding, and the object's type, native ID,
+/// revision and fragment (empty when absent; a present fragment is never empty).
+///
+/// The source is part of the ID because a binding name is chosen by whoever configures it: two
+/// bindings of one repository with the same name and the same native ID, on two different trackers,
+/// must not collide.
 ///
 /// This crate has no hash function. The service hashes this value; `contracts/v1/evidence-id.vectors.json`
 /// holds the expected preimage and ID for fixed inputs so both sides can check themselves.
 #[must_use]
-pub fn evidence_id_preimage(scope: &Scope, binding: &str, object: &Object) -> Vec<u8> {
+pub fn evidence_id_preimage(
+    scope: &Scope,
+    source: &Source,
+    binding: &str,
+    object: &Object,
+) -> Vec<u8> {
     let fields = [
         EVIDENCE_ID_DOMAIN,
-        &scope.tenant,
-        &scope.org,
-        &scope.provider_instance,
-        &scope.repository,
+        scope.tenant.as_str(),
+        scope.org.as_str(),
+        scope.provider_instance.as_str(),
+        scope.repository.as_str(),
+        source.provider.as_str(),
+        source.instance.as_str(),
         binding,
-        &object.object_type,
-        &object.native_id,
-        &object.revision,
-        object.fragment.as_deref().unwrap_or(""),
+        object.object_type.as_str(),
+        object.native_id.as_str(),
+        object.revision.as_str(),
+        object.fragment.as_ref().map_or("", NonEmpty::as_str),
     ];
     let mut out = Vec::new();
     for field in fields {
@@ -53,11 +64,6 @@ pub(crate) fn check_evidence_parts(
     valid_to: Option<Timestamp>,
 ) -> Result<(), ContractError> {
     object.validate()?;
-    if object.fragment.as_deref() == Some("") {
-        return Err(ContractError::Invalid(
-            "object.fragment must not be empty".into(),
-        ));
-    }
     if event_time.is_none() && !object.is_code() {
         return Err(ContractError::Invalid(
             "event_time is required for an external fact".into(),
@@ -71,7 +77,7 @@ pub struct Evidence {
     pub schema: Tag<Evidence>,
     pub evidence_id: EvidenceId,
     pub scope: Scope,
-    pub binding: String,
+    pub binding: NonEmpty,
     pub source: Source,
     pub object: Object,
     pub locator: Locator,
@@ -85,7 +91,7 @@ pub struct Evidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_to: Option<Timestamp>,
     pub sensitivity: Sensitivity,
-    pub acl_version: String,
+    pub acl_version: NonEmpty,
     pub acl_checked_at: Timestamp,
     pub policy_epoch: u64,
     pub retention: Retention,
@@ -112,26 +118,45 @@ mod tests {
     use crate::schema_tag::decode;
     use serde_json::{Value, json};
 
+    fn ne(text: &str) -> NonEmpty {
+        NonEmpty::parse(text).unwrap()
+    }
+
     fn scope(repository: &str) -> Scope {
         Scope {
-            tenant: "tenant-a".into(),
-            org: "example-org".into(),
-            provider_instance: "scm.example.invalid".into(),
-            repository: repository.into(),
+            tenant: ne("tenant-a"),
+            org: ne("example-org"),
+            provider_instance: ne("scm.example.invalid"),
+            repository: ne(repository),
+        }
+    }
+
+    fn source(provider: &str, instance: &str) -> Source {
+        Source {
+            provider: ne(provider),
+            instance: ne(instance),
         }
     }
 
     fn issue(native_id: &str, fragment: Option<&str>) -> Object {
         Object {
-            object_type: "issue".into(),
-            native_id: native_id.into(),
-            revision: "3".into(),
-            fragment: fragment.map(str::to_owned),
+            object_type: ne("issue"),
+            native_id: ne(native_id),
+            revision: ne("3"),
+            fragment: fragment.map(ne),
         }
     }
 
+    fn preimage_from(source: &Source, binding: &str, object: &Object) -> Vec<u8> {
+        evidence_id_preimage(&scope("repo-17"), source, binding, object)
+    }
+
     fn preimage(binding: &str, object: &Object) -> Vec<u8> {
-        evidence_id_preimage(&scope("repo-17"), binding, object)
+        preimage_from(
+            &source("tracker", "tracker-east.example.invalid"),
+            binding,
+            object,
+        )
     }
 
     #[test]
@@ -147,16 +172,17 @@ mod tests {
         // u64 big-endian length, then the bytes, for each field in order. First field is the domain tag.
         let bytes = evidence_id_preimage(
             &Scope {
-                tenant: "t".into(),
-                org: "o".into(),
-                provider_instance: "p".into(),
-                repository: "r".into(),
+                tenant: ne("t"),
+                org: ne("o"),
+                provider_instance: ne("p"),
+                repository: ne("r"),
             },
+            &source("sp", "si"),
             "b",
             &Object {
-                object_type: "issue".into(),
-                native_id: "42".into(),
-                revision: "3".into(),
+                object_type: ne("issue"),
+                native_id: ne("42"),
+                revision: ne("3"),
                 fragment: None,
             },
         );
@@ -167,6 +193,8 @@ mod tests {
             "o",
             "p",
             "r",
+            "sp",
+            "si",
             "b",
             "issue",
             "42",
@@ -181,6 +209,10 @@ mod tests {
 
     #[test]
     fn different_bindings_give_different_inputs() {
+        assert_eq!(
+            preimage("tracker-east", &issue("42", None)).len(),
+            preimage("tracker-west", &issue("42", None)).len()
+        );
         assert_ne!(
             preimage("tracker-east", &issue("42", None)),
             preimage("tracker-west", &issue("42", None))
@@ -188,13 +220,43 @@ mod tests {
     }
 
     #[test]
+    fn the_same_binding_and_object_on_another_source_gives_another_input() {
+        let object = issue("42", None);
+        let base = preimage_from(
+            &source("tracker", "tracker-east.example.invalid"),
+            "b",
+            &object,
+        );
+        for other in [
+            source("tracker", "tracker-west.example.invalid"),
+            source("other-tracker", "tracker-east.example.invalid"),
+        ] {
+            assert_ne!(base, preimage_from(&other, "b", &object));
+        }
+    }
+
+    #[test]
     fn delimiter_characters_cannot_shift_field_boundaries() {
-        let a = evidence_id_preimage(&scope("repo-17"), "a|b", &issue("c", None));
-        let b = evidence_id_preimage(&scope("repo-17"), "a", &issue("b|c", None));
+        let a = evidence_id_preimage(
+            &scope("repo-17"),
+            &source("t", "i"),
+            "a|b",
+            &issue("c", None),
+        );
+        let b = evidence_id_preimage(
+            &scope("repo-17"),
+            &source("t", "i"),
+            "a",
+            &issue("b|c", None),
+        );
         assert_ne!(a, b);
-        let c = evidence_id_preimage(&scope("repo-17"), "ab", &issue("c", None));
-        let d = evidence_id_preimage(&scope("repo-17"), "a", &issue("bc", None));
+        let c = preimage("ab", &issue("c", None));
+        let d = preimage("a", &issue("bc", None));
         assert_ne!(c, d);
+        // A character moved across the provider and instance boundary.
+        let e = preimage_from(&source("ab", "c"), "b", &issue("42", None));
+        let f = preimage_from(&source("a", "bc"), "b", &issue("42", None));
+        assert_ne!(e, f);
     }
 
     #[test]
@@ -202,11 +264,16 @@ mod tests {
         let base = preimage("b", &issue("42", None));
         assert_ne!(base, preimage("b", &issue("42", Some("comment-1"))));
         let mut other_rev = issue("42", None);
-        other_rev.revision = "4".into();
+        other_rev.revision = ne("4");
         assert_ne!(base, preimage("b", &other_rev));
         assert_ne!(
             base,
-            evidence_id_preimage(&scope("repo-18"), "b", &issue("42", None))
+            evidence_id_preimage(
+                &scope("repo-18"),
+                &source("tracker", "tracker-east.example.invalid"),
+                "b",
+                &issue("42", None)
+            )
         );
     }
 

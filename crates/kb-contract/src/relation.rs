@@ -1,6 +1,6 @@
 //! Relation: one edge of the code graph, tied to a snapshot and to the evidence it came from.
 
-use crate::common::{CodeRevision, EvidenceId, Scope};
+use crate::common::{CodeRevision, EvidenceId, NonEmpty, Scope};
 use crate::error::ContractError;
 use crate::schema_tag::{Record, Tag};
 use serde::{Deserialize, Serialize};
@@ -14,17 +14,17 @@ pub struct SnapshotKey {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeRef {
-    pub kind: String,
-    pub id: String,
+    pub kind: NonEmpty,
+    pub id: NonEmpty,
 }
 
 /// Where the relation was found. Lines start at 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
-    pub path: String,
+    pub path: NonEmpty,
     pub line_start: NonZeroU32,
     pub line_end: NonZeroU32,
-    pub revision: String,
+    pub revision: CodeRevision,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,12 +38,12 @@ pub enum Resolution {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
     pub schema: Tag<Relation>,
-    pub relation_id: String,
+    pub relation_id: NonEmpty,
     pub snapshot: SnapshotKey,
     pub from: NodeRef,
     pub to: NodeRef,
     #[serde(rename = "type")]
-    pub relation_type: String,
+    pub relation_type: NonEmpty,
     pub location: Location,
     pub resolution: Resolution,
     pub confidence: f64,
@@ -54,7 +54,6 @@ impl Record for Relation {
     const SCHEMA: &'static str = "relation/v1";
 
     fn validate(&self) -> Result<(), ContractError> {
-        CodeRevision::parse(&self.location.revision)?;
         if self.location.line_end < self.location.line_start {
             return Err(ContractError::Invalid(
                 "location.line_end is before line_start".into(),

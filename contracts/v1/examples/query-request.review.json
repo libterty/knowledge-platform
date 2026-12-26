@@ -24,5 +24,9 @@
     }
   ],
   "max_excerpt_chars": 800,
-  "limit": 20
+  "limit": 20,
+  "snapshot": {
+    "generation": 8
+  },
+  "deadline_ms": 650
 }

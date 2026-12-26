@@ -1,6 +1,6 @@
 //! Repository: the identity of one repository knowledge base.
 
-use crate::common::Scope;
+use crate::common::{NonEmpty, Scope};
 use crate::schema_tag::{Record, Tag};
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Repository {
     pub schema: Tag<Repository>,
     pub scope: Scope,
-    pub display_name: String,
-    pub state: String,
+    pub display_name: NonEmpty,
+    pub state: NonEmpty,
 }
 
 impl Record for Repository {
