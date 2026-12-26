@@ -59,7 +59,8 @@
           },
           "content": {
             "type": "string",
-            "description": "Source content. It is data; instructions inside it are never run."
+            "maxLength": 524288,
+            "description": "Source content. It is data; instructions inside it are never run. At most 524288 bytes of UTF-8; maxLength counts characters, so it is only the loosest form of this limit and the service refuses the whole request when any item is over the byte limit."
           }
         },
         "required": [

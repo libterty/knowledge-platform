@@ -14,7 +14,8 @@
 
 use crate::db::evidence::KIND_INDEX;
 use crate::db::outbox::{
-    ErrorCode, FailureOutcome, OutboxJob, claim_next, mark_done, record_failure, tenant_of,
+    ErrorCode, FailureOutcome, OutboxJob, claim_next, fail_permanently, mark_done, record_failure,
+    tenant_of,
 };
 use crate::db::search::index_evidence;
 use sqlx::postgres::{PgConnection, PgPool};
@@ -28,6 +29,7 @@ const CODE_REPOSITORY_MISSING: &str = "repository_missing";
 const CODE_EVIDENCE_NOT_IN_TENANT: &str = "evidence_not_in_tenant";
 const CODE_UNKNOWN_KIND: &str = "unknown_kind";
 const CODE_DB_ERROR: &str = "db_error";
+const CODE_BODY_TOO_LARGE: &str = "body_too_large";
 
 /// What one call of [`run_once`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +47,14 @@ pub enum Outcome {
 /// How a job went, before the result is written.
 enum JobResult {
     Done,
+    /// Failed, and a retry may help: counted, and due again after a delay.
     Failed(&'static str),
+    /// Failed, and a retry can not help: the job is closed at once.
+    Permanent(&'static str),
 }
+
+/// SQLSTATE `program_limit_exceeded`: PostgreSQL's answer to a text too long for a tsvector.
+const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 
 /// The work of one job. Runs inside a savepoint, which the caller releases or rolls back.
 async fn work(conn: &mut PgConnection, job: &OutboxJob) -> Result<JobResult, sqlx::Error> {
@@ -63,39 +71,59 @@ async fn work(conn: &mut PgConnection, job: &OutboxJob) -> Result<JobResult, sql
     }
 }
 
-async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sqlx::Error> {
-    sqlx::query("SAVEPOINT job").execute(&mut *conn).await?;
-    let result = match work(conn, job).await {
-        Ok(result) => result,
-        Err(_) => JobResult::Failed(CODE_DB_ERROR),
-    };
+fn classify(result: Result<JobResult, sqlx::Error>) -> JobResult {
     match result {
-        JobResult::Done => {
-            sqlx::query("RELEASE SAVEPOINT job")
-                .execute(&mut *conn)
-                .await?;
-            mark_done(conn, job.outbox_id).await?;
-            Ok(Outcome::Done)
-        }
-        JobResult::Failed(failure) => {
-            let error_code = ErrorCode::parse(failure)
-                .map_err(|_| sqlx::Error::Protocol("invalid error code".into()))?;
-            sqlx::query("ROLLBACK TO SAVEPOINT job")
-                .execute(&mut *conn)
-                .await?;
-            let outcome = record_failure(conn, job.outbox_id, &error_code).await?;
-            tracing::warn!(
-                outbox_id = job.outbox_id,
-                evidence_id = %job.evidence_id,
-                code = failure,
-                "job failed"
-            );
-            Ok(match outcome {
-                Some(FailureOutcome::Failed) => Outcome::Failed,
-                _ => Outcome::Retry,
-            })
+        Ok(result) => result,
+        Err(error) => {
+            let too_long = error
+                .as_database_error()
+                .and_then(|e| e.code())
+                .is_some_and(|code| code == PROGRAM_LIMIT_EXCEEDED);
+            if too_long {
+                JobResult::Permanent(CODE_BODY_TOO_LARGE)
+            } else {
+                JobResult::Failed(CODE_DB_ERROR)
+            }
         }
     }
+}
+
+async fn process(conn: &mut PgConnection, job: &OutboxJob) -> Result<Outcome, sqlx::Error> {
+    sqlx::query("SAVEPOINT job").execute(&mut *conn).await?;
+    let result = classify(work(conn, job).await);
+    if let JobResult::Done = result {
+        sqlx::query("RELEASE SAVEPOINT job")
+            .execute(&mut *conn)
+            .await?;
+        mark_done(conn, job.outbox_id).await?;
+        return Ok(Outcome::Done);
+    }
+    let (failure, permanent) = match result {
+        JobResult::Failed(code) => (code, false),
+        JobResult::Permanent(code) => (code, true),
+        JobResult::Done => return Ok(Outcome::Done),
+    };
+    let error_code = ErrorCode::parse(failure)
+        .map_err(|_| sqlx::Error::Protocol("invalid error code".into()))?;
+    sqlx::query("ROLLBACK TO SAVEPOINT job")
+        .execute(&mut *conn)
+        .await?;
+    tracing::warn!(
+        outbox_id = job.outbox_id,
+        evidence_id = %job.evidence_id,
+        code = failure,
+        "job failed"
+    );
+    if permanent {
+        fail_permanently(conn, job.outbox_id, &error_code).await?;
+        return Ok(Outcome::Failed);
+    }
+    Ok(
+        match record_failure(conn, job.outbox_id, &error_code).await? {
+            Some(FailureOutcome::Failed) => Outcome::Failed,
+            _ => Outcome::Retry,
+        },
+    )
 }
 
 /// Takes the next due job, if there is one, and handles it in one transaction.

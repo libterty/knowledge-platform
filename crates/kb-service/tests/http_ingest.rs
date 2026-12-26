@@ -251,3 +251,32 @@ async fn a_check_dated_far_ahead_is_a_400_and_nothing_is_written() {
     assert_eq!(count(&w, "evidence").await, 0);
     w.db.finish().await;
 }
+
+/// `words` distinct 8-letter words, so the text can not be squeezed by the full-text index.
+fn unique_words(bytes: usize) -> String {
+    let mut text = String::with_capacity(bytes + 16);
+    let mut n: u64 = 0;
+    while text.len() < bytes {
+        text.push_str(&format!("{n:08x} "));
+        n += 1;
+    }
+    text.truncate(bytes);
+    text
+}
+
+#[tokio::test]
+async fn a_body_over_512_kib_is_refused_for_the_whole_batch_and_exactly_512_kib_is_not() {
+    let w = world().await;
+    let marker = unique_words(1_300_000);
+    let (status, body) = ingest(&w, &[ingest_item("1", "small"), ingest_item("2", &marker)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), ErrorCode::InvalidRequest);
+    assert!(!body.to_string().contains("00000010"));
+    assert_eq!(count(&w, "evidence").await, 0);
+    let (status, _) = ingest(&w, &[ingest_item("3", &unique_words(512 * 1024 + 1))]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = ingest(&w, &[ingest_item("4", &unique_words(512 * 1024))]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(count(&w, "evidence").await, 1);
+    w.db.finish().await;
+}

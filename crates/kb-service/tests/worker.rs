@@ -238,3 +238,27 @@ async fn the_loop_drains_the_queue_and_stops_when_told() {
         .unwrap();
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_body_too_long_to_index_fails_at_once_with_a_fixed_code() {
+    let w = world().await;
+    let id = ingest(&w, "42", "small").await;
+    // Bypass the ingest limit: the owner writes a body that PostgreSQL can not turn into a tsvector.
+    sqlx::query(
+        "UPDATE evidence SET body = (SELECT string_agg(md5(i::text), ' ') FROM generate_series(1, 40000) i) \
+         WHERE evidence_id = $1",
+    )
+    .bind(&id)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    // No retries: the same body fails the same way every time.
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Failed);
+    assert_eq!(
+        job(&w).await,
+        ("failed".to_owned(), 1, Some("body_too_large".to_owned()))
+    );
+    assert_eq!(count(&w, "evidence_search").await, 0);
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Idle);
+    w.db.finish().await;
+}

@@ -11,6 +11,10 @@ use crate::snapshot::SnapshotState;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+/// The most bytes of `content` one item may carry (512 KiB). A text longer than this can not be
+/// indexed for search, so it is refused at the door.
+pub const MAX_CONTENT_BYTES: usize = 512 * 1024;
+
 /// Most items one ingest request may carry.
 pub const MAX_INGEST_ITEMS: usize = 100;
 
@@ -69,6 +73,13 @@ impl Record for IngestRequest {
     fn validate(&self) -> Result<(), ContractError> {
         if self.items.is_empty() || self.items.len() > MAX_INGEST_ITEMS {
             return Err(invalid("items must hold 1 to 100 entries"));
+        }
+        if self
+            .items
+            .iter()
+            .any(|item| item.content.len() > MAX_CONTENT_BYTES)
+        {
+            return Err(invalid("content is longer than 524288 bytes"));
         }
         self.items.iter().try_for_each(|item| {
             check_evidence_parts(

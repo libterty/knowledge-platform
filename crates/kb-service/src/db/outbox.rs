@@ -153,6 +153,27 @@ pub async fn record_failure(
     }))
 }
 
+/// Fails a pending row for good at once, for a cause a retry can not change. Counts the attempt.
+/// Returns `false` when the row is not pending.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn fail_permanently(
+    conn: &mut PgConnection,
+    outbox_id: i64,
+    code: &ErrorCode,
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE outbox SET attempts = attempts + 1, state = 'failed', last_error_code = $2, \
+            updated_at = now() WHERE outbox_id = $1 AND state = 'pending'",
+    )
+    .bind(outbox_id)
+    .bind(code.as_str())
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
