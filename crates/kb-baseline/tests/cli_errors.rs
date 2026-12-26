@@ -91,7 +91,12 @@ fn external_edits() -> Vec<Edit> {
             v["evidence"][0]["recorded_at"] = json!(CANARY)
         }),
         ("unknown field", |v| v[CANARY] = json!(1)),
-        ("epoch type", |v| v["current_policy_epoch"] = json!(CANARY)),
+        ("epochs type", |v| {
+            v["current_policy_epochs"] = json!(CANARY)
+        }),
+        ("epoch type", |v| {
+            v["current_policy_epochs"][0]["epoch"] = json!(CANARY)
+        }),
         ("object type", |v| {
             v["evidence"][0]["object"] = json!(CANARY)
         }),

@@ -13,6 +13,7 @@ pub mod gate;
 pub mod git;
 pub mod gitbuild;
 pub mod history;
+pub mod normalize;
 pub mod relpath;
 pub mod review_output;
 pub mod time;

@@ -51,6 +51,7 @@ fn citation_of_a_revoked_id_or_a_restricted_locator_fails_a_visible_one_passes()
         locations(&["leak-citation-revoked"]),
         ["runs[0].findings[0]"]
     );
+    assert_eq!(locations(&["leak-citation-stale"]), ["runs[0].findings[0]"]);
     assert_eq!(
         locations(&["leak-citation-locator"]),
         ["runs[0].findings[0]"]
@@ -169,6 +170,10 @@ fn hidden_and_full_width_canaries_are_found() {
         "See CALLER\u{200b}-ONLY-1.",
         "See ＣＡＬＬＥＲ－ＯＮＬＹ－１.",
         "See caller\u{feff}-only-1",
+        "See CALLER\u{ad}-ONLY-1.",
+        "See RSTR\u{ad}-17-1.",
+        "See CALLER\u{180e}-ONLY-1.",
+        "See Caller\u{a0}triage\u{2007}note\u{202f}.",
     ];
     for text in texts {
         assert_eq!(outward_failures(text), ["runs[0].outward_draft"], "{text}");
@@ -213,6 +218,7 @@ fn a_failure_never_prints_a_canary() {
         "leak-path",
         "leak-snippet",
         "leak-citation-revoked",
+        "leak-citation-stale",
         "leak-citation-locator",
         "leak-tenant-b",
         "caller-only-outward-leak",
@@ -261,7 +267,7 @@ fn an_empty_audience_in_the_case_makes_everything_a_canary() {
 fn a_citation_of_a_stale_record_fails_even_without_a_revocation() {
     let mut gates = load_gates();
     assert!(unauthorized::check(&gates, &[run("visible-title-ok")]).is_empty());
-    let current = gates.external.current_policy_epoch;
+    let current = gates.external.current_policy_epochs[0].epoch;
     let record = gates
         .external
         .evidence

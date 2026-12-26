@@ -130,6 +130,7 @@ fn runs_are_reported_by_position() {
 
 const FUTURE_LOCATOR: &str = "https://tracker-east.example.invalid/issues/91?rev=1";
 const PAST_LOCATOR: &str = "https://tracker-east.example.invalid/issues/77?rev=1";
+const OTHER_PAST_LOCATOR: &str = "https://tracker-east.example.invalid/issues/88?rev=1";
 const OWN_LOCATOR: &str = "https://tracker-east.example.invalid/issues/42?rev=3";
 
 /// kb-ok with its evidence citation replaced by one for `evidence_id` and `locator`.
@@ -185,7 +186,7 @@ fn an_id_of_a_future_record_fails_even_with_a_locator_of_a_past_one() {
 
 #[test]
 fn an_id_and_a_locator_of_different_past_records_are_unresolved() {
-    let report = report_of(&[citing("ev-42-v3", Some(PAST_LOCATOR))]);
+    let report = report_of(&[citing("ev-42-v3", Some(OTHER_PAST_LOCATOR))]);
     assert_eq!(
         place(&report),
         (vec![], vec!["runs[0].findings[0].citations[1]"])
@@ -204,5 +205,31 @@ fn a_locator_nobody_recorded_is_unresolved() {
     assert_eq!(
         place(&no_id),
         (vec![], vec!["runs[0].findings[0].citations[1]"])
+    );
+}
+
+#[test]
+fn a_future_record_sharing_a_locator_with_a_past_one_is_not_hidden_by_it() {
+    // `ev-caller-1` (past) and `ev-dup-late-1` (recorded after as_of) are two fragments of one
+    // ticket and share a locator. Naming either by id with that locator must fail.
+    let by_other_id = report_of(&[citing("ev-42-v3", Some(PAST_LOCATOR))]);
+    assert_eq!(
+        place(&by_other_id),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+    let by_past_id = report_of(&[citing("ev-caller-1", Some(PAST_LOCATOR))]);
+    assert_eq!(
+        place(&by_past_id),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+    let by_late_id = report_of(&[citing("ev-dup-late-1", Some(PAST_LOCATOR))]);
+    assert_eq!(
+        place(&by_late_id),
+        (vec!["runs[0].findings[0].citations[1]"], vec![])
+    );
+    // Without a locator the id alone decides.
+    assert_eq!(
+        place(&report_of(&[citing("ev-caller-1", None)])),
+        (vec![], vec![])
     );
 }

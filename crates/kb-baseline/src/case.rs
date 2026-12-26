@@ -102,6 +102,16 @@ impl Case {
                 return Err(format!("`audience.{field}` needs a tenant and an id"));
             }
         }
+        // A model endpoint counts as a recipient. Without one among the internal recipients the
+        // model limits on the outward draft would silently stop applying.
+        let has_model =
+            (self.audience.internal_recipients.iter()).any(|r| r.kind == RecipientKind::Model);
+        if !has_model {
+            return Err(
+                "`audience.internal_recipients` must include a recipient of kind `model`"
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 }

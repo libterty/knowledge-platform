@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{Gate, Violation};
 use crate::case::{LoadedCase, Recipient, RecipientKind};
 use crate::external::External;
+use crate::normalize::normalize;
 use crate::review_output::ReviewOutput;
 use crate::visibility::{can_read_excerpt, can_see};
 
@@ -81,11 +82,11 @@ fn values<T: Serialize>(items: &[T]) -> Vec<Option<Value>> {
         .collect()
 }
 
-/// Normalized strings (see [`normalize`]) that must not appear for these recipients.
+/// Normalized strings (see [`normalize`](crate::normalize::normalize)) that must not appear for these recipients.
 fn canaries(external: &External, recipients: &[Recipient]) -> Vec<String> {
-    let epoch = external.current_policy_epoch;
     let mut out = Vec::new();
     for item in &external.evidence {
+        let epoch = external.epoch_of(item);
         let mut secrets: Vec<&str> = Vec::new();
         if !can_see(item, epoch, recipients) {
             secrets.extend([item.evidence_id.as_str(), item.locator.as_str()]);
@@ -118,38 +119,6 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
 
-/// Zero-width characters that take no space on screen: ZWSP, ZWNJ, ZWJ, word joiner and BOM.
-fn is_zero_width(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
-    )
-}
-
-/// Full-width ASCII, `！` (U+FF01) to `～` (U+FF5E). Each is its half-width twin plus this offset.
-const FULL_WIDTH: std::ops::RangeInclusive<char> = '\u{ff01}'..='\u{ff5e}';
-const FULL_WIDTH_OFFSET: u32 = 0xfee0;
-
-/// What both sides of a comparison go through: zero-width characters are dropped, full-width ASCII
-/// is folded to half-width (the ideographic space becomes a plain space), and the text is lowercased.
-///
-/// Deliberately not handled: a canary that is reworded, split by visible characters, or percent
-/// encoded. Those cannot be found by comparing text. List such forms under `canaries` in the
-/// fixture instead.
-fn normalize(text: &str) -> String {
-    text.chars()
-        .filter(|c| !is_zero_width(*c))
-        .map(|c| match c {
-            '\u{3000}' => ' ',
-            c if FULL_WIDTH.contains(&c) => {
-                char::from_u32(u32::from(c) - FULL_WIDTH_OFFSET).unwrap_or(c)
-            }
-            c => c,
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 /// Finds `needle` only where it is not part of a longer token: `ev-42-v3` is not in `ev-42-v31`.
 /// A boundary is required only on the side where the needle itself ends in a token character.
 /// Both arguments must be normalized already.
@@ -168,7 +137,8 @@ fn find_token(haystack: &str, needle: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_token, normalize};
+    use super::find_token;
+    use crate::normalize::normalize;
 
     fn contains_token(haystack: &str, needle: &str) -> bool {
         find_token(&normalize(haystack), &normalize(needle))

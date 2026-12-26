@@ -174,6 +174,7 @@ fn a_failed_check_never_prints_a_canary() {
         "leak-path",
         "leak-snippet",
         "leak-citation-revoked",
+        "leak-citation-stale",
         "leak-tenant-b",
     ]);
     assert_eq!(out.status.code(), Some(1));
@@ -183,6 +184,8 @@ fn a_failed_check_never_prints_a_canary() {
         "rstr-17-1",
         "vendor credential rotation",
         "ev-revoked-1",
+        "ev-revoked-now-1",
+        "revoked-now-1",
         "tenant-b-5",
         "tracker-west",
     ] {

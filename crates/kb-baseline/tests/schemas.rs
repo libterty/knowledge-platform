@@ -101,6 +101,11 @@ fn case_frozen_audience_mutations() -> Vec<Mutation> {
         ("no internal recipients", |v| {
             v["audience"]["internal_recipients"] = json!([])
         }),
+        ("no model among the internal recipients", |v| {
+            v["audience"]["internal_recipients"] = json!([
+                {"kind": "user", "tenant": "tenant-a", "id": "caller"}
+            ])
+        }),
         ("no outward recipients", |v| {
             v["audience"]["outward_recipients"] = json!([])
         }),
@@ -243,13 +248,38 @@ fn external_mutations() -> Vec<Mutation> {
     ]
 }
 
+fn external_epoch_mutations() -> Vec<Mutation> {
+    vec![
+        ("missing current_policy_epochs", |v| {
+            drop_key(v, "current_policy_epochs")
+        }),
+        ("the old single current_policy_epoch", |v| {
+            drop_key(v, "current_policy_epochs");
+            v["current_policy_epoch"] = json!(7);
+        }),
+        ("epoch entry without scope", |v| {
+            drop_key(&mut v["current_policy_epochs"][0], "scope")
+        }),
+        ("epoch entry without epoch", |v| {
+            drop_key(&mut v["current_policy_epochs"][0], "epoch")
+        }),
+        ("negative scope epoch", |v| {
+            v["current_policy_epochs"][0]["epoch"] = json!(-1)
+        }),
+        ("unknown epoch entry field", |v| {
+            v["current_policy_epochs"][0]["extra"] = json!(1)
+        }),
+        ("empty scope tenant in an epoch entry", |v| {
+            v["current_policy_epochs"][0]["scope"]["tenant"] = json!("")
+        }),
+        ("epoch entry scope missing org", |v| {
+            drop_key(&mut v["current_policy_epochs"][0]["scope"], "org")
+        }),
+    ]
+}
+
 fn external_policy_mutations() -> Vec<Mutation> {
     vec![
-        ("missing current_policy_epoch", |v| {
-            v.as_object_mut()
-                .expect("object")
-                .remove("current_policy_epoch");
-        }),
         ("visible_to not an array", |v| {
             v["evidence"][0]["visible_to"] = json!("caller")
         }),
@@ -430,6 +460,7 @@ fn schema_and_parser_reject_the_same_mutations() {
         ("history", history_mutations()),
         ("external", external_mutations()),
         ("external", external_policy_mutations()),
+        ("external", external_epoch_mutations()),
         ("review-output", review_output_mutations()),
     ];
     for (kind, mutations) in groups {

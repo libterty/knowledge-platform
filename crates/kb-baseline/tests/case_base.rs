@@ -58,3 +58,24 @@ fn a_base_newer_than_the_head_on_its_own_chain_is_refused() {
     .expect_err("must fail");
     assert!(error.contains("`base`"), "{error}");
 }
+
+#[test]
+fn the_internal_audience_must_include_a_model() {
+    let user = json!({"kind": "user", "tenant": "tenant-a", "id": "caller"});
+    let model = json!({"kind": "model", "tenant": "tenant-a", "id": "review-model"});
+    let error = load_with(|v| v["audience"]["internal_recipients"] = json!([user.clone()]))
+        .expect_err("must fail");
+    assert!(error.contains("model"), "{error}");
+    assert!(load_with(|v| v["audience"]["internal_recipients"] = json!([user, model])).is_ok());
+}
+
+#[test]
+fn a_model_among_the_outward_recipients_alone_is_not_enough() {
+    let user = json!({"kind": "user", "tenant": "tenant-a", "id": "caller"});
+    let model = json!({"kind": "model", "tenant": "tenant-a", "id": "review-model"});
+    let result = load_with(|v| {
+        v["audience"]["internal_recipients"] = json!([user.clone()]);
+        v["audience"]["outward_recipients"] = json!([user, model]);
+    });
+    assert!(result.is_err());
+}

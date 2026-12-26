@@ -28,7 +28,10 @@
       "additionalProperties": false,
       "required": ["internal_recipients", "outward_recipients"],
       "properties": {
-        "internal_recipients": {"$ref": "#/$defs/recipients"},
+        "internal_recipients": {
+          "$ref": "#/$defs/recipients",
+          "contains": {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "model"}}}
+        },
         "outward_recipients": {"$ref": "#/$defs/recipients"}
       }
     }

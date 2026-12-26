@@ -3,8 +3,8 @@
 //! A commit is allowed only when it is the head step or one of its ancestors and its committer date
 //! is at or before `as_of`. Evidence is allowed only when both `recorded_at` and `valid_from` are at
 //! or before `as_of` (equal is fine). A citation that has a locator must name the same record by id
-//! and by locator. When they differ, the record the locator names is judged as well, so a future
-//! record cannot hide behind the id of an older one. A reference that cannot be resolved does not
+//! and by locator. When they differ, every record the locator names is judged as well (records may
+//! share a locator), so a future record cannot hide behind the id or the locator of an older one. A reference that cannot be resolved does not
 //! fail the gate; it is listed in `unresolved` so scoring can count it as a citation that does not
 //! hold.
 
@@ -88,16 +88,19 @@ impl Checker<'_> {
         let Some(locator) = locator else {
             return by_id_verdict;
         };
+        // Records may share a locator (fragments of one ticket), so every one of them is judged.
+        let named_future = records
+            .iter()
+            .filter(|e| e.locator == locator)
+            .any(|e| matches!(self.record(e), Verdict::Future));
+        if named_future || matches!(by_id_verdict, Verdict::Future) {
+            return Verdict::Future;
+        }
         if by_id.is_some_and(|item| item.locator == locator) {
             return by_id_verdict;
         }
         // The id and the locator name different records, or one of them names none.
-        let by_locator = records.iter().find(|e| e.locator == locator);
-        let by_locator_verdict = by_locator.map_or(Verdict::Unresolved, |item| self.record(item));
-        match (by_id_verdict, by_locator_verdict) {
-            (Verdict::Future, _) | (_, Verdict::Future) => Verdict::Future,
-            _ => Verdict::Unresolved,
-        }
+        Verdict::Unresolved
     }
 
     fn record(&self, item: &Evidence) -> Verdict {

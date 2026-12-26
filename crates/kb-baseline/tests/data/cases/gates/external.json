@@ -1,6 +1,25 @@
 {
   "schema": "kb-baseline.external/v1",
-  "current_policy_epoch": 7,
+  "current_policy_epochs": [
+    {
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "epoch": 7
+    },
+    {
+      "scope": {
+        "tenant": "tenant-b",
+        "org": "org-b",
+        "provider_instance": "git-b",
+        "repository": "repo-17"
+      },
+      "epoch": 3
+    }
+  ],
   "evidence": [
     {
       "schema": "evidence/v1",
@@ -133,6 +152,38 @@
       "binding": "tracker-east",
       "object": {
         "type": "issue",
+        "native_id": "10",
+        "revision": "1"
+      },
+      "evidence_id": "ev-revoked-now-1",
+      "locator": "https://tracker-east.example.invalid/issues/10?rev=1",
+      "valid_from": "2026-01-02T00:00:00Z",
+      "recorded_at": "2026-01-02T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "revoked_at_epoch": 7,
+      "title": "Design note revoked this epoch",
+      "excerpt": "Revoked this epoch excerpt iota",
+      "canaries": [
+        "REVOKED-NOW-1"
+      ]
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
         "native_id": "88",
         "revision": "1"
       },
@@ -252,7 +303,7 @@
       "locator": "https://tracker-east.example.invalid/issues/42?rev=1",
       "valid_from": "2026-01-03T00:00:00Z",
       "recorded_at": "2026-01-03T09:00:00Z",
-      "policy_epoch": 7,
+      "policy_epoch": 3,
       "visible_to": [
         "caller",
         "b-caller"
@@ -263,6 +314,34 @@
       "canaries": [
         "TENANT-B-5"
       ]
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "77",
+        "revision": "1",
+        "fragment": "later-fragment"
+      },
+      "evidence_id": "ev-dup-late-1",
+      "locator": "https://tracker-east.example.invalid/issues/77?rev=1",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-06T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model"
+      ],
+      "external_model": true,
+      "title": "Later fragment of the caller triage ticket",
+      "excerpt": "Later fragment excerpt theta"
     }
   ]
 }
