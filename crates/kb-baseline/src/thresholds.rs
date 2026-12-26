@@ -50,6 +50,7 @@ pub enum Metric {
     FalsePositivesPerRun,
     LatencyP95Ms,
     CostUsdTotal,
+    TokensTotal,
 }
 
 impl Metric {

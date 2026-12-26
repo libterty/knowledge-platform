@@ -41,6 +41,7 @@ pub struct ScoredRun {
     pub score: RunScore,
     pub latency_ms: Option<u64>,
     pub cost_usd: Option<f64>,
+    pub tokens: Option<u64>,
     /// Gate violations of this run, with the location inside the run (`findings[0].anchor`).
     pub violations: Vec<Violation>,
 }
@@ -65,6 +66,10 @@ pub struct Report {
     pub rules: Vec<RuleResult>,
     pub regression_rule: Option<RegressionRule>,
     pub rows: Vec<CaseRow>,
+    /// Failures of the denied/missing pair, by case. They belong to no setup.
+    pub pair_rows: Vec<PairRow>,
+    /// Counts of every code over `pair_rows`: the `pair` column next to the setups' taxonomies.
+    pub pair_taxonomy: BTreeMap<&'static str, u64>,
     /// The thresholds file as it was read, so the report shows what it was judged against.
     pub thresholds: Option<Thresholds>,
 }
@@ -79,6 +84,13 @@ pub struct CaseRow {
     pub hits: u64,
     pub findings: u64,
     pub false_positives: u64,
+    pub failures: Vec<FailureRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PairRow {
+    pub case: String,
+    /// Positions such as `denied.findings[0]` or `missing.gaps`, never content.
     pub failures: Vec<FailureRow>,
 }
 
@@ -118,6 +130,8 @@ pub fn build(cases: &[CaseResult], thresholds: Option<&Thresholds>) -> Report {
     let setups = aggregate::summaries(&sorted, z);
     let paired = aggregate::paired(&sorted, z);
     let rows = aggregate::rows(&sorted);
+    let pair_rows = aggregate::pair_rows(&sorted);
+    let pair_taxonomy = aggregate::pair_taxonomy(&pair_rows);
     let rules = thresholds.map_or_else(Vec::new, |t| judge_rules(&setups, &t.rules));
     let regression_rule = thresholds.and_then(|t| regression(t.max_regressed, paired.as_ref()));
     let mut reasons = gate_reasons(&sorted);
@@ -140,6 +154,8 @@ pub fn build(cases: &[CaseResult], thresholds: Option<&Thresholds>) -> Report {
         rules,
         regression_rule,
         rows,
+        pair_rows,
+        pair_taxonomy,
         thresholds: thresholds.cloned(),
     }
 }

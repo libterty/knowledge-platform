@@ -39,6 +39,7 @@ fn run_of(setup: Setup, score: RunScore) -> ScoredRun {
         score,
         latency_ms: None,
         cost_usd: None,
+        tokens: None,
         violations: vec![],
     }
 }
@@ -208,7 +209,7 @@ fn any_gate_violation_fails_the_verdict_even_with_perfect_metrics() {
 #[test]
 fn a_pair_violation_without_a_setup_run_also_fails() {
     let mut cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
-    cases[0].pair_violations = vec![Violation::new(Gate::DeniedMissing, "runs[2].findings")];
+    cases[0].pair_violations = vec![Violation::new(Gate::DeniedMissing, "denied.findings")];
     let report = report::build(&cases, None);
     assert_eq!(report.verdict, Verdict::Fail);
     assert_eq!(report.reasons, ["gate.denied_missing"]);
@@ -410,4 +411,83 @@ fn a_cost_or_latency_missing_from_one_run_fails_its_rule_but_is_still_printed() 
         // The aggregate over the measured runs is still printed.
         assert!(kb.cost_usd_total.value.is_some() && kb.latency_p95_ms.value.is_some());
     }
+}
+
+#[test]
+fn tokens_are_summed_over_measured_runs_and_a_partial_total_fails_its_rule() {
+    let rule = json!([{"setup": "kb", "metric": "tokens_total", "at_most": 1000000}]);
+    let t = thresholds(rule, None);
+    let mut cases = three_kb_runs(|_| {});
+    for (c, tokens) in cases.iter_mut().zip([Some(100), Some(250), Some(50)]) {
+        c.runs[1].tokens = tokens;
+    }
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.tokens_total.value, kb.tokens_total.n_measured),
+        (Some(400), 3)
+    );
+    assert_eq!(report.verdict, Verdict::Pass);
+    assert_eq!(report.rules[0].observed, Some(400.0));
+
+    cases[2].runs[1].tokens = None;
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.tokens_total.value, kb.tokens_total.n_measured),
+        (Some(350), 2)
+    );
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.tokens_total"]);
+
+    cases[0].runs[1].tokens = None;
+    cases[1].runs[1].tokens = None;
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(
+        (kb.tokens_total.value, kb.tokens_total.n_measured),
+        (None, 0)
+    );
+}
+
+#[test]
+fn pair_failures_are_listed_by_case_and_counted_in_their_own_taxonomy_column() {
+    let mut cases = [
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+        case("b", score(1, 1, 0), score(1, 1, 0)),
+    ];
+    cases[1].pair_violations = vec![
+        Violation::new(Gate::Unauthorized, "denied.findings[0]"),
+        Violation::new(Gate::DeniedMissing, "denied.findings"),
+        Violation::new(Gate::DeniedMissing, "denied.gaps"),
+    ];
+    let report = report::build(&cases, None);
+    assert_eq!(report.reasons, ["gate.unauthorized", "gate.denied_missing"]);
+    assert_eq!(report.pair_rows.len(), 1);
+    let row = &report.pair_rows[0];
+    assert_eq!(row.case, "b");
+    let seen: Vec<(&str, &str)> = row
+        .failures
+        .iter()
+        .map(|f| (f.code, f.at.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("gate.unauthorized", "denied.findings[0]"),
+            ("gate.denied_missing", "denied.findings"),
+            ("gate.denied_missing", "denied.gaps"),
+        ]
+    );
+    assert_eq!(report.pair_taxonomy["gate.denied_missing"], 2);
+    assert_eq!(report.pair_taxonomy["gate.unauthorized"], 1);
+    assert_eq!(report.pair_taxonomy["missed_issue"], 0);
+    // The setup columns do not count them.
+    assert_eq!(report.setups[&Setup::Kb].taxonomy["gate.denied_missing"], 0);
+    let text = kb_baseline::report::markdown::render(&report);
+    assert!(text.contains("## Denied and missing pair"), "{text}");
+    assert!(
+        text.contains("`gate.denied_missing` at `denied.gaps`"),
+        "{text}"
+    );
+    assert!(text.contains("| pair |"), "{text}");
 }

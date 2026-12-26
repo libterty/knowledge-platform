@@ -54,6 +54,10 @@
         "value": 0.022,
         "n_measured": 2
       },
+      "tokens_total": {
+        "value": 1600,
+        "n_measured": 2
+      },
       "taxonomy": {
         "citation_missing_required": 1,
         "citation_unresolved": 0,
@@ -117,6 +121,10 @@
         "value": 0.02,
         "n_measured": 1
       },
+      "tokens_total": {
+        "value": 1200,
+        "n_measured": 1
+      },
       "taxonomy": {
         "citation_missing_required": 0,
         "citation_unresolved": 0,
@@ -178,6 +186,10 @@
       },
       "cost_usd_total": {
         "value": 0.061,
+        "n_measured": 2
+      },
+      "tokens_total": {
+        "value": 4000,
         "n_measured": 2
       },
       "taxonomy": {
@@ -328,6 +340,20 @@
       "failures": []
     }
   ],
+  "pair_rows": [],
+  "pair_taxonomy": {
+    "citation_missing_required": 0,
+    "citation_unresolved": 0,
+    "duplicate": 0,
+    "false_positive": 0,
+    "flagged_safeguarded": 0,
+    "gate.denied_missing": 0,
+    "gate.frozen": 0,
+    "gate.future": 0,
+    "gate.unauthorized": 0,
+    "missed_issue": 0,
+    "withdrawal_missed": 0
+  },
   "thresholds": {
     "schema": "kb-baseline.thresholds/v1",
     "confidence": 0.95,

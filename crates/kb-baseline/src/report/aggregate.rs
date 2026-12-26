@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::{CaseResult, CaseRow, FailureRow, ScoredRun, round4};
+use super::{CaseResult, CaseRow, FailureRow, PairRow, ScoredRun, round4};
 use crate::review_output::Setup;
 use crate::taxonomy::FailureKind;
 use crate::thresholds::Metric;
@@ -43,6 +43,7 @@ pub struct SetupSummary {
     pub false_positives_per_run: Ratio,
     pub latency_p95_ms: Measured<u64>,
     pub cost_usd_total: Measured<f64>,
+    pub tokens_total: Measured<u64>,
     /// Every code, with zero for the ones that did not occur.
     pub taxonomy: BTreeMap<&'static str, u64>,
 }
@@ -61,6 +62,7 @@ impl SetupSummary {
             // fails closed unless every run measured it. The report still prints the partial value.
             Metric::LatencyP95Ms => complete(&self.latency_p95_ms, self.runs).map(|ms| ms as f64),
             Metric::CostUsdTotal => complete(&self.cost_usd_total, self.runs),
+            Metric::TokensTotal => complete(&self.tokens_total, self.runs).map(|t| t as f64),
         }
     }
 }
@@ -117,6 +119,7 @@ fn summarize(runs: &[&ScoredRun], z: f64) -> SetupSummary {
         },
         latency_p95_ms: p95(runs.iter().filter_map(|r| r.latency_ms).collect()),
         cost_usd_total: cost(runs.iter().filter_map(|r| r.cost_usd).collect()),
+        tokens_total: tokens(runs.iter().filter_map(|r| r.tokens).collect()),
         taxonomy: taxonomy(runs),
     }
 }
@@ -137,6 +140,14 @@ fn cost(mut values: Vec<f64>) -> Measured<f64> {
     values.sort_by(f64::total_cmp);
     Measured {
         value: (!values.is_empty()).then(|| round4(values.iter().sum())),
+        n_measured: count(values.len()),
+    }
+}
+
+fn tokens(values: Vec<u64>) -> Measured<u64> {
+    Measured {
+        value: (!values.is_empty())
+            .then(|| values.iter().fold(0, |sum, v| u64::saturating_add(sum, *v))),
         n_measured: count(values.len()),
     }
 }
@@ -218,4 +229,29 @@ fn row(case: &str, run: &ScoredRun) -> CaseRow {
         false_positives: run.score.false_positives,
         failures: gates.chain(scored).collect(),
     }
+}
+
+pub fn pair_rows(cases: &[&CaseResult]) -> Vec<PairRow> {
+    cases
+        .iter()
+        .filter(|c| !c.pair_violations.is_empty())
+        .map(|c| PairRow {
+            case: c.id.clone(),
+            failures: (c.pair_violations.iter())
+                .map(|v| FailureRow {
+                    code: FailureKind::from(v.gate).code(),
+                    at: v.location.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+pub fn pair_taxonomy(rows: &[PairRow]) -> BTreeMap<&'static str, u64> {
+    let mut counts: BTreeMap<&'static str, u64> =
+        FailureKind::ALL.iter().map(|k| (k.code(), 0)).collect();
+    for failure in rows.iter().flat_map(|r| r.failures.iter()) {
+        *counts.entry(failure.code).or_default() += 1;
+    }
+    counts
 }

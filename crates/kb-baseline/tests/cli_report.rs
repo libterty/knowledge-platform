@@ -300,3 +300,44 @@ fn a_denied_and_missing_pair_in_a_case_is_checked() {
     let report: Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(report["reasons"], json!(["gate.denied_missing"]));
 }
+
+#[test]
+fn a_leaking_denied_run_and_a_differing_missing_twin_are_traceable_without_leaking() {
+    let (_dir, root) = tempdir();
+    let (cases, runs) = environment(&root);
+    let dir = runs.join("gate-scenarios");
+    std::fs::copy(run_path("leak-title"), dir.join("denied.json")).expect("copy");
+    std::fs::copy(run_path("denied-ok"), dir.join("missing.json")).expect("copy");
+    for format in ["json", "markdown"] {
+        let out = report_args(&cases, &runs, &["--format", format]);
+        assert_eq!(out.status.code(), Some(1), "{format}");
+        let text = stdout(&out);
+        assert!(text.contains("denied."), "{format}: {text}");
+        for secret in secrets(&cases.join("gate-scenarios"), &dir.join("denied.json")) {
+            assert!(!text.contains(&secret), "{format} leaked {secret:?}");
+        }
+    }
+    let out = report_args(&cases, &runs, &[]);
+    let report: Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert_eq!(
+        report["reasons"],
+        json!(["gate.unauthorized", "gate.denied_missing"])
+    );
+    let rows = report["pair_rows"].as_array().expect("pair_rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["case"], json!("gate-scenarios"));
+    let failures = rows[0]["failures"].as_array().expect("failures");
+    assert!(failures.contains(&json!({"code": "gate.unauthorized", "at": "denied.findings[0]"})));
+    assert!(
+        failures
+            .iter()
+            .any(|f| f["code"] == json!("gate.denied_missing"))
+    );
+    let total: u64 = report["pair_taxonomy"]
+        .as_object()
+        .expect("taxonomy")
+        .values()
+        .map(|v| v.as_u64().expect("count"))
+        .sum();
+    assert_eq!(total as usize, failures.len());
+}

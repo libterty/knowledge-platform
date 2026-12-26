@@ -14,6 +14,7 @@ pub fn render(report: &Report) -> String {
     out.extend(rules(report));
     out.extend(taxonomy(report));
     out.extend(cases(report));
+    out.extend(pair(report));
     let mut text = out.join("\n");
     text.push('\n');
     text
@@ -82,7 +83,7 @@ fn setup_head(first: &str, setups: &BTreeMap<Setup, SetupSummary>) -> Vec<String
     head
 }
 
-const METRICS: [&str; 8] = [
+const METRICS: [&str; 9] = [
     "recall",
     "precision",
     "withdrawal_rate",
@@ -91,10 +92,11 @@ const METRICS: [&str; 8] = [
     "false_positives_per_run",
     "latency_p95_ms",
     "cost_usd_total",
+    "tokens_total",
 ];
 
 /// The cells of one setup, in the order of [`METRICS`].
-fn metric_cells(s: &SetupSummary, level: &str) -> [String; 8] {
+fn metric_cells(s: &SetupSummary, level: &str) -> [String; 9] {
     let fp = &s.false_positives_per_run;
     let fp = match fp.value {
         Some(v) => format!("{v:.4} (n={})", fp.n),
@@ -109,12 +111,13 @@ fn metric_cells(s: &SetupSummary, level: &str) -> [String; 8] {
         fp,
         measured(&s.latency_p95_ms, " ms"),
         measured(&s.cost_usd_total, ""),
+        measured(&s.tokens_total, ""),
     ]
 }
 
 fn metrics(report: &Report) -> Vec<String> {
     let level = percent(report.confidence);
-    let columns: Vec<[String; 8]> = report
+    let columns: Vec<[String; 9]> = report
         .setups
         .values()
         .map(|s| metric_cells(s, &level))
@@ -227,7 +230,9 @@ fn taxonomy(report: &Report) -> Vec<String> {
             row
         })
         .collect();
-    out.extend(table(&setup_head("code", &report.setups), &body));
+    let mut head = setup_head("code", &report.setups);
+    head.push("pair".to_owned());
+    out.extend(table(&head, &body));
     out
 }
 
@@ -270,5 +275,26 @@ fn cases(report: &Report) -> Vec<String> {
         })
         .collect();
     out.extend(table(&head, &body));
+    out
+}
+
+fn pair(report: &Report) -> Vec<String> {
+    if report.pair_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec!["## Denied and missing pair".to_owned(), String::new()];
+    let body: Vec<Vec<String>> = report
+        .pair_rows
+        .iter()
+        .map(|r| {
+            let failures: Vec<String> = r
+                .failures
+                .iter()
+                .map(|f| format!("`{}` at `{}`", f.code, f.at))
+                .collect();
+            vec![r.case.clone(), failures.join("; ")]
+        })
+        .collect();
+    out.extend(table(&["case".to_owned(), "failures".to_owned()], &body));
     out
 }

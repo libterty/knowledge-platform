@@ -86,19 +86,43 @@ fn load_case(dir: &Path, runs_dir: &Path) -> Result<CaseResult, Error> {
             ),
             latency_ms: output.measurements.latency_ms,
             cost_usd: output.measurements.cost_usd,
+            tokens: output.measurements.tokens,
             violations: in_run(&evaluation.violations, index),
         });
     }
-    let pair_violations = evaluation
-        .violations
-        .into_iter()
-        .filter(|v| v.in_run().is_none_or(|(index, _)| index >= setups.len()))
-        .collect();
+    let pair_violations = pair_violations(&evaluation.violations, setups.len(), pair);
     Ok(CaseResult {
         id: case.case.id,
         runs: scored,
         pair_violations,
     })
+}
+
+/// Violations of the denied and missing runs, with locations such as `denied.gaps`.
+fn pair_violations(
+    violations: &[Violation],
+    setups: usize,
+    pair: Option<(usize, usize)>,
+) -> Vec<Violation> {
+    violations
+        .iter()
+        .filter_map(|v| match v.in_run() {
+            Some((index, _)) if index < setups => None,
+            Some((index, within)) => {
+                let name = match pair {
+                    Some((denied, _)) if index == denied => "denied",
+                    _ => "missing",
+                };
+                let rest = if within.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{within}")
+                };
+                Some(Violation::new(v.gate, format!("{name}{rest}")))
+            }
+            None => Some(v.clone()),
+        })
+        .collect()
 }
 
 /// The violations of run `index`, with locations inside the run.
