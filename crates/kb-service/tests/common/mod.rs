@@ -3,6 +3,8 @@
 #![allow(dead_code)] // every test file uses a different part
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod http;
+
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use std::str::FromStr;
@@ -156,4 +158,45 @@ pub fn sqlstate(error: &sqlx::Error) -> Option<String> {
         .as_database_error()
         .and_then(|e| e.code())
         .map(|code| code.into_owned())
+}
+
+impl TestDb {
+    /// A reader client of `repository`. Returns its token.
+    pub async fn reader(
+        &self,
+        tenant: &str,
+        repository: i64,
+        purposes: &[&str],
+        audiences: &[&str],
+    ) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, repository_id, token_sha256, purposes, audiences) \
+             VALUES ($1, 'reader', $2, $3, $4, $5)",
+        )
+        .bind(tenant)
+        .bind(repository)
+        .bind(hash)
+        .bind(purposes)
+        .bind(audiences)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
+
+    /// A connector client of `binding`. Returns its token.
+    pub async fn connector(&self, tenant: &str, binding: i64) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, binding_id, token_sha256) VALUES ($1, 'connector', $2, $3)",
+        )
+        .bind(tenant)
+        .bind(binding)
+        .bind(hash)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
 }

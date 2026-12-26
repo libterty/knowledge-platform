@@ -304,3 +304,38 @@ pub async fn recheck(
         .fetch_all(conn)
         .await
 }
+
+/// The repository of `repo` in the caller's tenant, if there is one. The tenant is part of the
+/// condition: another tenant's repository of the same name is not found.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn repository_id(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT r.repository_id FROM repositories r WHERE r.tenant_key = $1 AND r.org_key = $2 \
+         AND r.provider_instance = $3 AND r.provider_repo_id = $4",
+    )
+    .bind(scope.tenant_key())
+    .bind(repo.org.as_str())
+    .bind(repo.provider_instance.as_str())
+    .bind(repo.repository.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
+/// The database clock, cut to the second like `recorded_at`. Reads and writes share this clock, so
+/// a reader never asks "as of" a moment before the database wrote something it already stored.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn database_now(conn: &mut PgConnection) -> Result<Timestamp, sqlx::Error> {
+    let seconds: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(conn)
+            .await?;
+    Ok(Timestamp::from_unix(seconds))
+}

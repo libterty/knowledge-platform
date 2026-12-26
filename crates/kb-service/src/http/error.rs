@@ -1,0 +1,137 @@
+//! What the API answers when it refuses or fails.
+//!
+//! Every message is a fixed text chosen here. Nothing from the request, the database or a source
+//! goes into one: a serde or sqlx message can repeat input, a token or a SQL fragment. The same
+//! failure gives the same bytes, so two refusals that must look alike (an unknown token and a
+//! missing one, a repository of another tenant and one that does not exist) cannot be told apart.
+
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use kb_contract::ErrorCode;
+use serde_json::json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiError {
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    InvalidRequest,
+    UnsupportedSchemaVersion,
+    Conflict,
+    PayloadTooLarge,
+    UnsupportedAudience,
+    /// A failure on our side. The contract has no code for it, so the body is not an error/v1 record.
+    Internal,
+}
+
+impl ApiError {
+    #[must_use]
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden | Self::UnsupportedAudience => StatusCode::FORBIDDEN,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::InvalidRequest | Self::UnsupportedSchemaVersion => StatusCode::BAD_REQUEST,
+            Self::Conflict => StatusCode::CONFLICT,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    const fn contract(self) -> Option<(ErrorCode, &'static str)> {
+        Some(match self {
+            Self::Unauthorized => (ErrorCode::Unauthorized, "authentication is required"),
+            Self::Forbidden => (ErrorCode::Forbidden, "this client may not do that"),
+            Self::NotFound => (ErrorCode::NotFound, "not found"),
+            Self::InvalidRequest => (ErrorCode::InvalidRequest, "the request is not valid"),
+            Self::UnsupportedSchemaVersion => (
+                ErrorCode::UnsupportedSchemaVersion,
+                "this schema version is not supported",
+            ),
+            Self::Conflict => (
+                ErrorCode::Conflict,
+                "an item conflicts with stored evidence; nothing was written",
+            ),
+            Self::PayloadTooLarge => (ErrorCode::PayloadTooLarge, "the request body is too large"),
+            Self::UnsupportedAudience => (
+                ErrorCode::UnsupportedAudience,
+                "this client may not use that purpose or audience",
+            ),
+            Self::Internal => return None,
+        })
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = match self.contract() {
+            Some((code, message)) => json!({
+                "schema": "error/v1",
+                "error": {"code": code, "message": message}
+            }),
+            None => json!({"error": "internal_error"}),
+        };
+        (
+            self.status(),
+            [(header::CONTENT_TYPE, "application/json")],
+            body.to_string(),
+        )
+            .into_response()
+    }
+}
+
+/// Logs a database failure by code only and answers 500. The error itself is dropped: its text can
+/// carry SQL, a host name or values.
+pub(crate) fn internal(code: &'static str) -> ApiError {
+    tracing::error!(code, status = 500, "request failed");
+    ApiError::Internal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_contract::ErrorResponse;
+    use kb_contract::schema_tag::decode_str;
+
+    const ALL: [ApiError; 9] = [
+        ApiError::Unauthorized,
+        ApiError::Forbidden,
+        ApiError::NotFound,
+        ApiError::InvalidRequest,
+        ApiError::UnsupportedSchemaVersion,
+        ApiError::Conflict,
+        ApiError::PayloadTooLarge,
+        ApiError::UnsupportedAudience,
+        ApiError::Internal,
+    ];
+
+    #[tokio::test]
+    async fn every_contract_error_is_a_valid_error_record_with_its_status() {
+        for error in ALL {
+            let response = error.into_response();
+            assert_eq!(response.status(), error.status());
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            if error == ApiError::Internal {
+                assert_eq!(text, r#"{"error":"internal_error"}"#);
+            } else {
+                assert!(decode_str::<ErrorResponse>(&text).is_ok(), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_statuses_follow_the_contract() {
+        assert_eq!(ApiError::Unauthorized.status(), 401);
+        assert_eq!(ApiError::Forbidden.status(), 403);
+        assert_eq!(ApiError::UnsupportedAudience.status(), 403);
+        assert_eq!(ApiError::NotFound.status(), 404);
+        assert_eq!(ApiError::InvalidRequest.status(), 400);
+        assert_eq!(ApiError::UnsupportedSchemaVersion.status(), 400);
+        assert_eq!(ApiError::Conflict.status(), 409);
+        assert_eq!(ApiError::PayloadTooLarge.status(), 413);
+        assert_eq!(ApiError::Internal.status(), 500);
+    }
+}

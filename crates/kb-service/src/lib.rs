@@ -4,6 +4,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod evidence_id;
+pub mod http;
 pub mod scope;
 pub mod share;
 
