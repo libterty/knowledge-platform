@@ -20,6 +20,7 @@
 //! use kb_service::db::evidence::write_evidence;
 //! ```
 
+use super::revoke::{KIND_PURGE, lock_repository};
 use crate::TenantScope;
 use crate::evidence_id::evidence_id;
 use kb_contract::{IngestItem, Object, Scope, Sensitivity, Source, Timestamp};
@@ -60,6 +61,11 @@ pub enum WriteError {
     UnknownBinding,
     /// The item names another binding or source than the one the client is bound to.
     BindingMismatch,
+    /// The binding has been revoked: nothing more is accepted under it.
+    BindingRevoked,
+    /// An item names a basis that is not evidence of this repository. A basis that does not exist
+    /// and one in another repository are the same.
+    UnknownBasis,
     /// A value does not fit the database (a timestamp or epoch out of range).
     Invalid(&'static str),
     Db(sqlx::Error),
@@ -70,6 +76,8 @@ impl fmt::Display for WriteError {
         match self {
             Self::UnknownBinding => f.write_str("unknown binding"),
             Self::BindingMismatch => f.write_str("the item does not match the client's binding"),
+            Self::BindingRevoked => f.write_str("the binding is revoked"),
+            Self::UnknownBasis => f.write_str("a basis is not evidence of this repository"),
             Self::Invalid(why) => write!(f, "invalid value: {why}"),
             Self::Db(error) => write!(f, "database error: {error}"),
         }
@@ -108,6 +116,11 @@ pub struct EvidenceRow {
     pub body: Option<String>,
     /// Whether the stored body is there and not empty. Read without reading the body.
     pub has_body: bool,
+    /// Whether the excerpt step asked the source for this row's body. Not a column: it is set by
+    /// `share::attach_bodies`, so that `share` can tell a row whose body was asked for and did not
+    /// come back from one that was never asked for because the budget ran out.
+    #[sqlx(skip)]
+    pub body_fetched: bool,
     pub retrieved_at: OffsetDateTime,
     pub event_time: Option<OffsetDateTime>,
     pub recorded_at: OffsetDateTime,
@@ -310,6 +323,105 @@ async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Resul
     Ok(())
 }
 
+/// The epoch the repository is at. The caller holds the repository lock (see `revoke`), so no
+/// revocation can change it before the transaction ends.
+async fn current_epoch(conn: &mut PgConnection, repository_id: i64) -> Result<i64, WriteError> {
+    Ok(
+        sqlx::query_scalar("SELECT policy_epoch FROM repositories WHERE repository_id = $1")
+            .bind(repository_id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+async fn binding_is_revoked(conn: &mut PgConnection, binding_id: i64) -> Result<bool, WriteError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM revocations WHERE binding_id = $1 AND target = 'binding')",
+    )
+    .bind(binding_id)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Records what the item was derived from, so a later revocation of the basis reaches it. Every
+/// basis must be evidence of the connector's own binding (so a connector can not use a citation to
+/// find out what another binding holds, and the cause is never told): one that is not there would never be walked.
+async fn insert_basis(
+    conn: &mut PgConnection,
+    id: &str,
+    binding_id: i64,
+    repository_id: i64,
+    item: &IngestItem,
+) -> Result<(), WriteError> {
+    let Some(derivation) = &item.derivation else {
+        return Ok(());
+    };
+    let basis: Vec<&str> = derivation
+        .basis
+        .iter()
+        .map(kb_contract::EvidenceId::as_str)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let written = sqlx::query(
+        "INSERT INTO evidence_basis (evidence_id, basis_id, repository_id) \
+         SELECT $1, e.evidence_id, e.repository_id FROM evidence e \
+         WHERE e.repository_id = $2 AND e.binding_id = $4 AND e.evidence_id = ANY($3::text[]) \
+           AND e.evidence_id <> $1",
+    )
+    .bind(id)
+    .bind(repository_id)
+    .bind(&basis)
+    .bind(binding_id)
+    .execute(conn)
+    .await?;
+    if usize::try_from(written.rows_affected()).ok() == Some(basis.len()) {
+        Ok(())
+    } else {
+        Err(WriteError::UnknownBasis)
+    }
+}
+
+/// Revokes the new evidence at once when an earlier revocation covers it: its object was revoked
+/// (every revision, also later ones) or something in its basis is revoked. Queues the purge.
+async fn revoke_if_covered(
+    conn: &mut PgConnection,
+    id: &str,
+    binding_id: i64,
+    binding: &BindingRow,
+    item: &IngestItem,
+) -> Result<(), WriteError> {
+    let revoked = sqlx::query(
+        "INSERT INTO revoked_evidence (evidence_id, repository_id, revocation_id) \
+         SELECT $1, $2, x.revocation_id FROM ( \
+             SELECT rv.revocation_id FROM revocations rv \
+             WHERE rv.repository_id = $2 AND rv.target = 'object' AND rv.binding_id = $3 \
+               AND rv.object_type = $4 AND rv.native_id = $5 \
+               AND (rv.fragment IS NULL OR rv.fragment = $6) \
+             UNION ALL \
+             SELECT re.revocation_id FROM evidence_basis eb \
+             JOIN revoked_evidence re ON re.evidence_id = eb.basis_id WHERE eb.evidence_id = $1 \
+         ) x ORDER BY x.revocation_id LIMIT 1",
+    )
+    .bind(id)
+    .bind(binding.repository_id)
+    .bind(binding_id)
+    .bind(item.object.object_type.as_str())
+    .bind(item.object.native_id.as_str())
+    .bind(item.object.fragment.as_ref().map_or("", |f| f.as_str()))
+    .execute(&mut *conn)
+    .await?;
+    if revoked.rows_affected() == 1 {
+        sqlx::query("INSERT INTO outbox (repository_id, kind, evidence_id) VALUES ($1, $2, $3)")
+            .bind(binding.repository_id)
+            .bind(KIND_PURGE)
+            .bind(id)
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Appends one piece of evidence to the binding of the authenticated client, and queues it for indexing.
 ///
 /// The repository, the source and the evidence ID come from the binding row, not from the item.
@@ -322,9 +434,15 @@ async fn enqueue(conn: &mut PgConnection, repository_id: i64, id: &str) -> Resul
 /// it cannot loosen it (see `acl_checks` in the migration). A check dated up to 60 seconds ahead of
 /// the database clock is stored as dated at the clock.
 ///
+/// New evidence records the policy epoch its repository is at. When a revocation already covers it
+/// (its object was revoked, or something in its basis was) it is written and revoked at once.
+/// Writing and revoking exclude each other per repository (see `revoke`).
+///
 /// # Errors
 /// [`WriteError::UnknownBinding`] when the binding is not in the caller's tenant,
 /// [`WriteError::BindingMismatch`] when the item names another binding or source,
+/// [`WriteError::BindingRevoked`] when the binding has been revoked,
+/// [`WriteError::UnknownBasis`] when a basis of the derivation is not evidence of the repository,
 /// [`WriteError::Invalid`] when the check is dated more than 60 seconds ahead of the database
 /// clock or the keys in the evidence ID changed since the evidence was written, and
 /// [`WriteError::Db`] when the database refuses a statement. Nothing is written in any of these cases.
@@ -333,17 +451,8 @@ pub async fn write_evidence(
     pool: &PgPool,
     binding_id: i64,
     item: &IngestItem,
-    policy_epoch: u64,
 ) -> Result<WriteResult, WriteError> {
-    match write_batch(
-        scope,
-        pool,
-        binding_id,
-        std::slice::from_ref(item),
-        policy_epoch,
-    )
-    .await?
-    {
+    match write_batch(scope, pool, binding_id, std::slice::from_ref(item)).await? {
         BatchOutcome::Written(mut results) => results
             .pop()
             .ok_or(WriteError::Invalid("no result for the item")),
@@ -375,11 +484,16 @@ pub async fn write_batch(
     pool: &PgPool,
     binding_id: i64,
     items: &[IngestItem],
-    policy_epoch: u64,
 ) -> Result<BatchOutcome, WriteError> {
-    let epoch = i64::try_from(policy_epoch).map_err(|_| WriteError::Invalid("policy_epoch"))?;
     let mut tx = pool.begin().await?;
     let binding = load_binding(scope, &mut tx, binding_id).await?;
+    // From here on no revocation of this repository can commit until this transaction ends: it
+    // waits for us, and a revocation that came first is seen by the statements below.
+    lock_repository(&mut tx, binding.repository_id).await?;
+    if binding_is_revoked(&mut tx, binding_id).await? {
+        return Err(WriteError::BindingRevoked);
+    }
+    let epoch = current_epoch(&mut tx, binding.repository_id).await?;
     let mut results = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let result = write_item(scope, &mut tx, binding_id, &binding, item, epoch).await?;
@@ -418,6 +532,8 @@ async fn write_item(
     {
         insert_acl_check(tx, &id, binding.repository_id, item, checked_at).await?;
         enqueue(tx, binding.repository_id, &id).await?;
+        insert_basis(tx, &id, binding_id, binding.repository_id, item).await?;
+        revoke_if_covered(tx, &id, binding_id, binding, item).await?;
         WriteOutcome::Created
     } else {
         let stored = find_by_identity(scope, tx, binding_id, &item.source, &item.object)
@@ -563,7 +679,7 @@ mod db_tests {
             .await;
         let scope = TenantScope::new("tenant-a");
         let it = item("tracker-east.example.invalid", "42");
-        let written = write_evidence(&scope, &db.api, east, &it, 1).await.unwrap();
+        let written = write_evidence(&scope, &db.api, east, &it).await.unwrap();
         let mut conn = db.api.acquire().await.unwrap();
 
         let found = find_by_identity(&scope, &mut conn, east, &it.source, &it.object)

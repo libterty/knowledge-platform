@@ -5,11 +5,14 @@
 //! the edge too.
 
 use super::query::{
-    ScopeParams, Window, acl_join, bind_scope, scope_where, stale_expr, window_where,
+    ScopeParams, Window, acl_join, bind_scope, not_revoked, repository_id, scope_where, stale_expr,
+    window_where,
 };
+use super::revoke::lock_repository;
 use crate::TenantScope;
 use kb_contract::{EvidenceId, Location, NodeRef, NonEmpty, RepoRef, Resolution};
-use sqlx::postgres::PgConnection;
+use sqlx::Transaction;
+use sqlx::postgres::{PgConnection, Postgres};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewRelation {
@@ -69,7 +72,7 @@ macro_rules! neighbors_sql {
              JOIN repositories r ON r.repository_id = rel.repository_id \
              JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
              JOIN source_bindings b ON b.binding_id = e.binding_id ", acl_join!(), " \
-             WHERE ", scope_where!(), " AND ", window_where!(), " AND NOT ", stale_expr!("$6"),
+             WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(), " AND NOT ", stale_expr!("$6"),
             " AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
              ORDER BY rel.relation_pk LIMIT 1000"
         )
@@ -103,38 +106,51 @@ macro_rules! bind_identity {
     };
 }
 
-/// The row of a relation that is already there. `$15` is the evidence.
+/// The row of a relation that is already there. `$15` is the evidence. Not when that is revoked.
 const SELECT_EXISTING_SQL: &str = "SELECT rel.relation_pk FROM relations rel \
      JOIN repositories r ON r.repository_id = rel.repository_id \
-     WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
+     WHERE NOT EXISTS (SELECT 1 FROM revoked_evidence rv WHERE rv.evidence_id = rel.evidence_id) \
+       AND r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
        AND rel.generation = $5 AND rel.from_kind = $6 AND rel.from_id = $7 AND rel.to_kind = $8 \
        AND rel.to_id = $9 AND rel.rel_type = $10 AND rel.path = $11 AND rel.line_start = $12 \
        AND rel.line_end = $13 AND rel.revision = $14 AND rel.evidence_id = $15";
+
+/// The first and last line of the relation, as the database stores them.
+fn line_numbers(relation: &NewRelation) -> Result<(i32, i32), sqlx::Error> {
+    let to_i32 = |n: u32| i32::try_from(n).map_err(|e| sqlx::Error::Encode(Box::new(e)));
+    Ok((
+        to_i32(relation.location.line_start.get())?,
+        to_i32(relation.location.line_end.get())?,
+    ))
+}
 
 /// Adds an edge to a repository of the caller's tenant.
 ///
 /// Returns the new row's key, or the key of the row that is already there: the same edge written
 /// twice (same repository, generation, ends, type, location and evidence) is one row, so a retried
 /// job does not double an edge. `resolution` and `confidence` are not part of that identity: when
-/// the same edge is sent again, the values of the first write stay. Returns `None` when the repository is not in the caller's tenant
-/// or the cited evidence is not evidence of that repository. Nothing is written then.
+/// the same edge is sent again, the values of the first write stay. Returns `None` when the repository is not in the caller's tenant,
+/// the cited evidence is not evidence of that repository, or it is revoked. Nothing is written then.
+/// A revocation waits for a write in progress (see `revoke`), which is why this takes a transaction:
+/// the lock lasts until the caller commits.
 ///
 /// # Errors
 /// Fails when the database refuses the statement, for example a line range or confidence that
 /// breaks a column check, or a generation above `i64::MAX`.
 pub async fn insert_relation(
     scope: &TenantScope,
-    conn: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     repo: &RepoRef,
     relation: &NewRelation,
 ) -> Result<Option<i64>, sqlx::Error> {
     let generation =
         i64::try_from(relation.generation).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let line_start = i32::try_from(relation.location.line_start.get())
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let line_end = i32::try_from(relation.location.line_end.get())
-        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
-    let lines = (line_start, line_end);
+    let lines = line_numbers(relation)?;
+    let Some(repository) = repository_id(scope, tx, repo).await? else {
+        return Ok(None);
+    };
+    lock_repository(tx, repository).await?;
+    let conn: &mut PgConnection = tx;
     let inserted = bind_identity!(
         sqlx::query_scalar(
             "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
@@ -143,6 +159,7 @@ pub async fn insert_relation(
              FROM repositories r JOIN evidence e ON e.repository_id = r.repository_id \
              WHERE r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4 \
                AND e.evidence_id = $17 \
+               AND NOT EXISTS (SELECT 1 FROM revoked_evidence rv WHERE rv.evidence_id = e.evidence_id) \
              ON CONFLICT ON CONSTRAINT relations_identity_key DO NOTHING \
              RETURNING relation_pk",
         ),

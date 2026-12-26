@@ -54,7 +54,7 @@ async fn queue(n: usize) -> (TestDb, Vec<String>) {
     let scope = TenantScope::for_tests("tenant-a");
     let mut ids = Vec::new();
     for i in 0..n {
-        let written = write_evidence(&scope, &db.api, binding, &item(&format!("issue-{i}")), 1)
+        let written = write_evidence(&scope, &db.api, binding, &item(&format!("issue-{i}")))
             .await
             .unwrap();
         ids.push(written.evidence_id);

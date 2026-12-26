@@ -112,7 +112,7 @@ fn item(base: i64, digest: &str, c: &Check) -> IngestItem {
 }
 
 async fn try_send(w: &World, c: &Check) -> Result<WriteOutcome, WriteError> {
-    write_evidence(&w.scope, &w.db.api, w.binding, &item(w.base, DIGEST, c), 1)
+    write_evidence(&w.scope, &w.db.api, w.binding, &item(w.base, DIGEST, c))
         .await
         .map(|result| result.outcome)
 }
@@ -357,7 +357,6 @@ async fn a_conflicting_digest_records_no_check() {
         &w.db.api,
         w.binding,
         &item(w.base, other, &check("acl-2", 4000)),
-        1,
     )
     .await
     .unwrap();
@@ -589,7 +588,6 @@ async fn a_refused_or_conflicting_write_leaves_the_state_alone() {
         &w.db.api,
         w.binding,
         &item(w.base, other, &check("acl-3", 4000)),
-        1,
     )
     .await
     .unwrap();

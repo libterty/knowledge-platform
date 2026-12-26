@@ -67,6 +67,23 @@ impl TestDb {
         db
     }
 
+    /// A schema with only the migrations numbered below `version` applied, for a test of what a
+    /// later migration does to data that already exists. `kb_service::db::migrate` applies the rest.
+    pub async fn migrated_before(version: i64) -> Self {
+        let db = Self::empty().await;
+        let kept: Vec<_> = kb_service::db::MIGRATOR
+            .iter()
+            .filter(|m| m.version < version)
+            .cloned()
+            .collect();
+        let migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(kept),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        migrator.run(&db.owner).await.unwrap();
+        db
+    }
+
     pub async fn finish(self) {
         // A test that still holds a transaction would make DROP SCHEMA wait forever. Fail instead.
         let mut conn = self.owner.acquire().await.unwrap();
@@ -208,5 +225,70 @@ impl TestDb {
         .await
         .unwrap();
         token
+    }
+}
+
+impl TestDb {
+    /// A policy client of `repository`. Returns its token.
+    pub async fn policy(&self, tenant: &str, repository: i64) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, repository_id, token_sha256) \
+             VALUES ($1, 'policy', $2, $3)",
+        )
+        .bind(tenant)
+        .bind(repository)
+        .bind(hash)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
+
+    /// Inserts a visible piece of evidence (`issue`, revision `1`, checked a minute ago, with a
+    /// body and its first permission check) by hand, and returns its ID. `native_id` is unique per
+    /// binding, which also makes the ID unique.
+    pub async fn put_evidence(&self, binding: i64, native_id: &str, body: &str) -> String {
+        let digest = Sha256::digest(format!("{binding}/{native_id}").as_bytes());
+        let id = format!(
+            "ev-{}",
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        sqlx::query(
+            "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, \
+                 source_instance, object_type, native_id, revision, locator, content_digest, body, \
+                 retrieved_at, event_time, valid_from, sensitivity, acl_version, acl_checked_at, \
+                 policy_epoch, retention_policy) \
+             SELECT $2, b.repository_id, b.binding_id, b.provider, b.source_instance, 'issue', $3, '1', \
+                 'https://tracker.example.invalid/' || $3, 'sha256:' || repeat('b', 64), $4, \
+                 now() - interval '2 hours', now() - interval '3 hours', now() - interval '1 hour', 'internal', 'acl-1', \
+                 now() - interval '1 minute', 0, 'standard' \
+             FROM source_bindings b WHERE b.binding_id = $1",
+        )
+        .bind(binding)
+        .bind(&id)
+        .bind(native_id)
+        .bind(body)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        self.first_acl_check(&id).await;
+        id
+    }
+
+    /// Records `derived` as built from `basis`, as ingest does.
+    pub async fn derive(&self, derived: &str, basis: &str) {
+        sqlx::query(
+            "INSERT INTO evidence_basis (evidence_id, basis_id, repository_id) \
+             SELECT $1, $2, repository_id FROM evidence WHERE evidence_id = $1",
+        )
+        .bind(derived)
+        .bind(basis)
+        .execute(&self.owner)
+        .await
+        .unwrap();
     }
 }

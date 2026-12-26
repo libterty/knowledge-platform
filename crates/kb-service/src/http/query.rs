@@ -3,7 +3,9 @@
 //! Permission is checked twice: before retrieval (tenant, repository, purpose and audience here,
 //! then the time, retention and permission-age rules inside the SQL of `db::query::find_rows`) and
 //! again just before sharing (`db::query::recheck`, then the sensitivity and recipient rules in
-//! `share`). An answer only ever loses items between the two checks.
+//! `share`). An answer only ever loses items between the two checks. A revocation that commits
+//! between the first read and the end of the excerpt reads drops every item and gives the gap
+//! `policy_changed` (see `read_guarded`).
 //!
 //! One deadline covers the whole request: waiting for a connection, authentication, authorization
 //! and both reads. It starts when the handler starts. See [`Budget`].
@@ -23,7 +25,7 @@ use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
     Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, as_of_is_future, database_now,
-    excerpt, find_gaps, find_rows, recheck, repository_id,
+    excerpt, find_gaps, find_rows, policy_epoch, recheck, repository_id,
 };
 use crate::share::{BodySource, ShareContext, attach_bodies, share};
 use axum::body::Body;
@@ -44,6 +46,9 @@ const STATEMENT_TIMEOUT_SQLSTATE: &str = "57014";
 const OUTER_GRACE: Duration = Duration::from_millis(100);
 const GAP_DEADLINE_EXCEEDED: &str = "deadline_exceeded";
 const GAP_SNAPSHOT_UNAVAILABLE: &str = "snapshot_unavailable";
+/// A revocation of the repository was committed while the query ran. What was read under the old
+/// policy is dropped, so the answer holds nothing a revocation might have withdrawn.
+const GAP_POLICY_CHANGED: &str = "policy_changed";
 
 pub(super) async fn handle(
     State(state): State<AppState>,
@@ -185,26 +190,30 @@ async fn answer(
         .await?
         .ok_or(ApiError::Unauthorized)?;
     let request: QueryRequest = decode_request(bytes)?;
-    authorize(&mut tx, budget, &principal, &request).await?;
+    let repository = authorize(&mut tx, budget, &principal, &request).await?;
     authorized.store(true, Ordering::Relaxed);
     if request.snapshot.is_some() || request.revision.is_some() {
         // No snapshot exists yet, and a revision is never answered from the default branch.
         return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));
     }
-    let (mut rows, gaps) = read_twice(&principal.scope, &mut tx, budget, &request).await?;
-    fetch_excerpts(&principal.scope, &mut tx, budget, &request, &mut rows).await?;
+    let Some((rows, gaps)) =
+        read_guarded(&principal.scope, &mut tx, budget, &request, repository).await?
+    else {
+        return Ok(reply(Vec::new(), vec![GAP_POLICY_CHANGED]));
+    };
     tx.commit().await?;
     Ok(share_rows(&principal.scope, &request, rows, gaps))
 }
 
 /// The first check: the role, the repository and the purpose and audience. A repository of another
 /// tenant, one the client is not bound to and one that does not exist all give the same `NotFound`.
+/// Returns the ID of the repository.
 async fn authorize(
     conn: &mut PgConnection,
     budget: Budget,
     principal: &Principal,
     request: &QueryRequest,
-) -> Result<(), Stop> {
+) -> Result<i64, Stop> {
     let Role::Reader {
         repository_id: bound,
         purposes,
@@ -220,7 +229,7 @@ async fn authorize(
     }
     let allowed = |list: &[String], wanted: &NonEmpty| list.iter().any(|v| v == wanted.as_str());
     if allowed(purposes, &request.purpose) && allowed(audiences, &request.audience) {
-        Ok(())
+        Ok(*bound)
     } else {
         Err(ApiError::UnsupportedAudience.into())
     }
@@ -241,10 +250,35 @@ fn reply(items: Vec<kb_contract::QueryItem>, gaps: Vec<&'static str>) -> QueryRe
     }
 }
 
+/// Everything the answer is built from: [`read_permissions`], then the excerpts, guarded by the
+/// policy epoch of the repository, read before the first read and again as the very last statement
+/// of the transaction. A revocation commits its epoch together with everything it revoked, so if
+/// the two differ one was committed in between, and what was read, an excerpt included, may be
+/// what it withdrew. Then `None`: the caller drops every item and the one gap says why. A
+/// revocation that committed before the first read is seen by every read, and one that commits
+/// after the last is after the answer: neither changes the epoch between them.
+async fn read_guarded(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    repository: i64,
+) -> Result<Option<(Vec<EvidenceRow>, Vec<&'static str>)>, Stop> {
+    budget.arm(conn).await?;
+    let before = policy_epoch(scope, conn, repository).await?;
+    let (mut rows, gaps) = read_permissions(scope, conn, budget, request).await?;
+    fetch_excerpts(scope, conn, budget, request, &mut rows).await?;
+    budget.arm(conn).await?;
+    if policy_epoch(scope, conn, repository).await? != before {
+        return Ok(None);
+    }
+    Ok(Some((rows, gaps)))
+}
+
 /// Both reads of permission: `find`, then `recheck` with a fresh clock. Returns the rows that
 /// passed both, with the binding settings and sensitivity the second read saw, and the gaps found
 /// on the way. Each statement gets what is left of the deadline.
-async fn read_twice(
+async fn read_permissions(
     scope: &TenantScope,
     conn: &mut PgConnection,
     budget: Budget,

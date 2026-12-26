@@ -101,6 +101,21 @@ async fn a_connector_token_gives_the_connector_principal() {
 }
 
 #[tokio::test]
+async fn a_policy_token_gives_the_policy_principal_of_its_repository() {
+    let w = world().await;
+    let token = w.db.policy("tenant-a", w.repository).await;
+    let principal = auth(&w, Some(&bearer(&token))).await.unwrap();
+    assert_eq!(principal.scope, TenantScope::for_tests("tenant-a"));
+    assert_eq!(
+        principal.role,
+        Role::Policy {
+            repository_id: w.repository
+        }
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
 async fn the_scheme_is_case_insensitive() {
     let w = world().await;
     let header = format!("bearer {}", w.reader_token);
@@ -179,6 +194,9 @@ async fn a_client_whose_target_is_in_another_tenant_is_not_authenticated() {
         .execute(&w.db.owner)
         .await
         .unwrap();
+    assert!(auth(&w, Some(&bearer(&token))).await.is_none());
+    // A policy client of tenant-b pointed at tenant-a's repository can not revoke there either.
+    let token = w.db.policy("tenant-b", w.repository).await;
     assert!(auth(&w, Some(&bearer(&token))).await.is_none());
     w.db.finish().await;
 }

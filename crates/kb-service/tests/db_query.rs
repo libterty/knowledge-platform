@@ -459,14 +459,14 @@ async fn full_text_search_finds_indexed_evidence_only() {
     )
     .await;
     let scope = TenantScope::for_tests("tenant-a");
-    let mut worker = w.db.worker.acquire().await.unwrap();
+    let mut worker = w.db.worker.begin().await.unwrap();
     assert!(index_evidence(&scope, &mut worker, &indexed).await.unwrap());
     assert!(
         !index_evidence(&TenantScope::for_tests("tenant-b"), &mut worker, &indexed)
             .await
             .unwrap()
     );
-    drop(worker);
+    worker.commit().await.unwrap();
 
     let r = repo("scm.example.invalid", "repo-17");
     let window = at_now();
@@ -527,9 +527,9 @@ async fn a_hostile_search_string_is_data_and_the_table_survives() {
     )
     .await;
     let scope = TenantScope::for_tests("tenant-a");
-    index_evidence(&scope, &mut w.db.worker.acquire().await.unwrap(), &id)
-        .await
-        .unwrap();
+    let mut tx = w.db.worker.begin().await.unwrap();
+    index_evidence(&scope, &mut tx, &id).await.unwrap();
+    tx.commit().await.unwrap();
     let r = repo("scm.example.invalid", "repo-17");
     let window = at_now();
     for text in [
@@ -612,10 +612,10 @@ async fn world_with_a_stale_secret() -> World {
     )
     .await;
     let scope = TenantScope::for_tests("tenant-a");
-    let mut worker = w.db.worker.acquire().await.unwrap();
+    let mut worker = w.db.worker.begin().await.unwrap();
     index_evidence(&scope, &mut worker, &stale).await.unwrap();
     index_evidence(&scope, &mut worker, &fresh).await.unwrap();
-    drop(worker);
+    worker.commit().await.unwrap();
     w
 }
 

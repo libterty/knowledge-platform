@@ -7,7 +7,8 @@
 //!   (`valid_to` is exclusive); `as_of` defaults to now;
 //! - retention: evidence past `expires_at` is gone, also for a replay;
 //! - permission age: a check older than the binding's `max_permission_age_seconds` excludes the
-//!   evidence, also for a replay.
+//!   evidence, also for a replay;
+//! - revocation: revoked evidence is never returned, whatever `as_of` says (see `revoke`).
 //!
 //! Permissions are read from `acl_state`, not from the evidence row (see the migration). It holds,
 //! per piece of evidence, what all its `acl_checks` rows add up to: the latest check gives the
@@ -75,7 +76,14 @@ macro_rules! acl_join {
         "JOIN acl_state a ON a.evidence_id = e.evidence_id AND a.repository_id = e.repository_id"
     };
 }
-pub(crate) use {acl_join, scope_where, stale_expr, window_where};
+/// The evidence `e` is not revoked. The one rule every read of evidence applies, whatever the time
+/// window: a replay with `as_of` does not bring revoked evidence back.
+macro_rules! not_revoked {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM revoked_evidence rv WHERE rv.evidence_id = e.evidence_id)"
+    };
+}
+pub(crate) use {acl_join, not_revoked, scope_where, stale_expr, window_where};
 
 /// Binds `$1` to `$6` of the shared predicates.
 macro_rules! bind_scope {
@@ -175,6 +183,8 @@ const FRESH_SQL: &str = concat!(
     scope_where!(),
     " AND ",
     window_where!(),
+    " AND ",
+    not_revoked!(),
     " AND NOT ",
     stale_expr!("$6"),
     " AND $7 = ANY(b.purposes) \
@@ -200,6 +210,8 @@ const STALE_SQL: &str = concat!(
     scope_where!(),
     " AND $6 = ANY(b.purposes) AND e.valid_from <= $5 AND (a.expires_at IS NULL OR a.expires_at > $5) \
      AND (a.valid_to IS NULL OR a.valid_to > $5) AND ",
+    not_revoked!(),
+    " AND ",
     stale_expr!("$5"),
     ")"
 );
@@ -304,6 +316,8 @@ const RECHECK_SQL: &str = concat!(
     scope_where!(),
     " AND ",
     window_where!(),
+    " AND ",
+    not_revoked!(),
     " AND NOT ",
     stale_expr!("$6"),
     " AND $7 = ANY(b.purposes) AND e.evidence_id = ANY($8::text[])"
@@ -407,7 +421,8 @@ pub fn as_of_is_future(as_of: Timestamp, now: Timestamp) -> bool {
 }
 
 /// The first `max_chars` characters of one piece of evidence's body, cut in the database so a long
-/// body never travels. `None` when the evidence is not in the caller's tenant or has no body. The
+/// body never travels. `None` when the evidence is not in the caller's tenant, has no body, or is
+/// revoked (its body may still be stored until the purge runs). The
 /// caller has already decided that this evidence may be shared: this applies the tenant, nothing else.
 ///
 /// # Errors
@@ -421,7 +436,8 @@ pub async fn excerpt(
     let max = i32::try_from(max_chars).unwrap_or(i32::MAX);
     let body: Option<Option<String>> = sqlx::query_scalar(
         "SELECT left(e.body, $3) FROM evidence e JOIN repositories r ON r.repository_id = e.repository_id \
-         WHERE r.tenant_key = $1 AND e.evidence_id = $2",
+         WHERE r.tenant_key = $1 AND e.evidence_id = $2 \
+           AND NOT EXISTS (SELECT 1 FROM revoked_evidence rv WHERE rv.evidence_id = e.evidence_id)",
     )
     .bind(scope.tenant_key())
     .bind(evidence_id)
@@ -429,6 +445,25 @@ pub async fn excerpt(
     .fetch_optional(conn)
     .await?;
     Ok(body.flatten())
+}
+
+/// The number of revocations of the repository so far, or `None` when the repository is not in the
+/// caller's tenant.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn policy_epoch(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repository_id: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT r.policy_epoch FROM repositories r WHERE r.tenant_key = $1 AND r.repository_id = $2",
+    )
+    .bind(scope.tenant_key())
+    .bind(repository_id)
+    .fetch_optional(conn)
+    .await
 }
 
 #[cfg(test)]

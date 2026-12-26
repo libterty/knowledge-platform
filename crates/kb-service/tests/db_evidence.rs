@@ -90,7 +90,6 @@ async fn the_same_object_in_two_bindings_makes_two_rows() {
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-        7,
     )
     .await
     .unwrap();
@@ -99,7 +98,6 @@ async fn the_same_object_in_two_bindings_makes_two_rows() {
         &f.db.api,
         f.west,
         &item("tracker-west", "tracker-west.example.invalid", DIGEST_A),
-        7,
     )
     .await
     .unwrap();
@@ -123,10 +121,10 @@ async fn the_same_object_in_two_bindings_makes_two_rows() {
 async fn the_same_identity_and_digest_is_unchanged_and_queues_nothing_more() {
     let f = fixture().await;
     let it = item("tracker-east", "tracker-east.example.invalid", DIGEST_A);
-    let first = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+    let first = write_evidence(&f.scope, &f.db.api, f.east, &it)
         .await
         .unwrap();
-    let second = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+    let second = write_evidence(&f.scope, &f.db.api, f.east, &it)
         .await
         .unwrap();
     assert_eq!(first.outcome, WriteOutcome::Created);
@@ -147,7 +145,6 @@ async fn the_same_identity_with_another_digest_is_a_conflict_and_changes_nothing
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-        7,
     )
     .await
     .unwrap();
@@ -156,7 +153,6 @@ async fn the_same_identity_with_another_digest_is_a_conflict_and_changes_nothing
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_B),
-        8,
     )
     .await
     .unwrap();
@@ -166,7 +162,7 @@ async fn the_same_identity_with_another_digest_is_a_conflict_and_changes_nothing
             .fetch_one(&f.db.owner)
             .await
             .unwrap();
-    assert_eq!((digest.as_str(), epoch), (DIGEST_A, 7));
+    assert_eq!((digest.as_str(), epoch), (DIGEST_A, 0));
     assert_eq!(count(&f.db, "outbox").await, 1);
     f.db.finish().await;
 }
@@ -183,7 +179,6 @@ async fn a_failed_outbox_write_leaves_no_evidence() {
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-        7,
     )
     .await;
     assert!(matches!(result, Err(WriteError::Db(_))), "{result:?}");
@@ -201,7 +196,6 @@ async fn a_binding_of_another_tenant_is_unknown_and_writes_nothing() {
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-        7,
     )
     .await;
     assert!(
@@ -219,7 +213,7 @@ async fn an_item_that_names_another_binding_or_source_is_refused() {
         item("tracker-west", "tracker-east.example.invalid", DIGEST_A),
         item("tracker-east", "tracker-west.example.invalid", DIGEST_A),
     ] {
-        let result = write_evidence(&f.scope, &f.db.api, f.east, &it, 7).await;
+        let result = write_evidence(&f.scope, &f.db.api, f.east, &it).await;
         assert!(
             matches!(result, Err(WriteError::BindingMismatch)),
             "{result:?}"
@@ -237,7 +231,6 @@ async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_
         &f.db.api,
         f.east,
         &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-        7,
     )
     .await
     .unwrap();
@@ -247,7 +240,7 @@ async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_
         .await
         .unwrap();
     let moved = item("tracker-east", "tracker-east-2.example.invalid", DIGEST_A);
-    let after = write_evidence(&f.scope, &f.db.api, f.east, &moved, 7)
+    let after = write_evidence(&f.scope, &f.db.api, f.east, &moved)
         .await
         .unwrap();
     assert_eq!(after.outcome, WriteOutcome::Created);
@@ -280,13 +273,13 @@ async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_
     );
 
     // Sending it again is unchanged, and a changed digest is a conflict, on the new source too.
-    let again = write_evidence(&f.scope, &f.db.api, f.east, &moved, 7)
+    let again = write_evidence(&f.scope, &f.db.api, f.east, &moved)
         .await
         .unwrap();
     assert_eq!(again.outcome, WriteOutcome::Unchanged);
     assert_eq!(again.evidence_id, after.evidence_id);
     let changed = item("tracker-east", "tracker-east-2.example.invalid", DIGEST_B);
-    let conflict = write_evidence(&f.scope, &f.db.api, f.east, &changed, 7)
+    let conflict = write_evidence(&f.scope, &f.db.api, f.east, &changed)
         .await
         .unwrap();
     assert_eq!(conflict.outcome, WriteOutcome::Conflict);
@@ -297,10 +290,10 @@ async fn a_binding_that_moves_to_another_source_writes_the_same_object_as_a_new_
 async fn a_resend_records_its_check_under_the_stored_evidence_id() {
     let f = fixture().await;
     let it = item("tracker-east", "tracker-east.example.invalid", DIGEST_A);
-    let first = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+    let first = write_evidence(&f.scope, &f.db.api, f.east, &it)
         .await
         .unwrap();
-    let second = write_evidence(&f.scope, &f.db.api, f.east, &it, 7)
+    let second = write_evidence(&f.scope, &f.db.api, f.east, &it)
         .await
         .unwrap();
     assert_eq!(second.outcome, WriteOutcome::Unchanged);
@@ -323,7 +316,6 @@ async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
             &f.db.api,
             f.east,
             &item("tracker-east", "tracker-east.example.invalid", DIGEST_A),
-            7,
         )
         .await
         .unwrap();
@@ -345,7 +337,6 @@ async fn a_changed_binding_key_makes_a_resend_fail_and_write_nothing() {
             &f.db.api,
             f.east,
             &item("tracker-renamed", "tracker-east.example.invalid", digest),
-            7,
         )
         .await
         .unwrap_err();
@@ -373,7 +364,7 @@ async fn a_batch_writes_every_item_and_queues_each_for_indexing() {
         numbered("2", DIGEST_A),
         numbered("3", DIGEST_A),
     ];
-    let BatchOutcome::Written(results) = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+    let BatchOutcome::Written(results) = write_batch(&f.scope, &f.db.api, f.east, &items)
         .await
         .unwrap()
     else {
@@ -389,7 +380,7 @@ async fn a_batch_writes_every_item_and_queues_each_for_indexing() {
 #[tokio::test]
 async fn a_conflict_in_the_third_item_writes_nothing_of_the_first_two() {
     let f = fixture().await;
-    write_evidence(&f.scope, &f.db.api, f.east, &numbered("3", DIGEST_A), 0)
+    write_evidence(&f.scope, &f.db.api, f.east, &numbered("3", DIGEST_A))
         .await
         .unwrap();
     let items = [
@@ -397,7 +388,7 @@ async fn a_conflict_in_the_third_item_writes_nothing_of_the_first_two() {
         numbered("2", DIGEST_A),
         numbered("3", DIGEST_B),
     ];
-    let outcome = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+    let outcome = write_batch(&f.scope, &f.db.api, f.east, &items)
         .await
         .unwrap();
     assert!(matches!(outcome, BatchOutcome::Conflict { index: 2, .. }));
@@ -412,7 +403,7 @@ async fn an_error_in_a_later_item_writes_nothing_of_the_earlier_ones() {
     let f = fixture().await;
     let stranger = item("tracker-west", "tracker-west.example.invalid", DIGEST_A);
     let items = [numbered("1", DIGEST_A), stranger];
-    let error = write_batch(&f.scope, &f.db.api, f.east, &items, 0)
+    let error = write_batch(&f.scope, &f.db.api, f.east, &items)
         .await
         .unwrap_err();
     assert!(matches!(error, WriteError::BindingMismatch));

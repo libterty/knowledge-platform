@@ -14,9 +14,6 @@ use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
 use kb_contract::{EvidenceId, IngestRequest, IngestResponse, IngestResult, IngestStatus};
 
-/// The policy epoch written with new evidence until revocation exists, which is what changes it.
-const POLICY_EPOCH: u64 = 0;
-
 pub(super) async fn handle(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -40,15 +37,9 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     };
     let bytes = read_body(headers, body, INGEST_BODY_LIMIT, state.body_read_timeout).await?;
     let request: IngestRequest = decode_request(&bytes)?;
-    let outcome = write_batch(
-        &principal.scope,
-        &state.pool,
-        binding_id,
-        &request.items,
-        POLICY_EPOCH,
-    )
-    .await
-    .map_err(write_error)?;
+    let outcome = write_batch(&principal.scope, &state.pool, binding_id, &request.items)
+        .await
+        .map_err(write_error)?;
     let results = match outcome {
         BatchOutcome::Written(results) => results,
         BatchOutcome::Conflict { .. } => return Err(ApiError::Conflict),
@@ -76,8 +67,10 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
 
 fn write_error(error: WriteError) -> ApiError {
     match error {
-        WriteError::UnknownBinding | WriteError::BindingMismatch => ApiError::Forbidden,
-        WriteError::Invalid(_) => ApiError::InvalidRequest,
+        WriteError::UnknownBinding | WriteError::BindingMismatch | WriteError::BindingRevoked => {
+            ApiError::Forbidden
+        }
+        WriteError::Invalid(_) | WriteError::UnknownBasis => ApiError::InvalidRequest,
         WriteError::Db(_) => internal("ingest_db_error"),
     }
 }

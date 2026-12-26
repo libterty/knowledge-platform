@@ -4,6 +4,7 @@ pub mod evidence;
 pub mod outbox;
 pub mod query;
 pub mod relations;
+pub mod revoke;
 pub mod search;
 
 use sqlx::migrate::{MigrateError, Migrator};
