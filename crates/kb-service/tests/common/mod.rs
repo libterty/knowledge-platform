@@ -243,11 +243,11 @@ impl TestDb {
         sqlx::query(
             "INSERT INTO evidence (evidence_id, repository_id, binding_id, source_provider, \
                  source_instance, object_type, native_id, revision, locator, content_digest, body, \
-                 retrieved_at, valid_from, sensitivity, acl_version, acl_checked_at, policy_epoch, \
-                 retention_policy) \
+                 retrieved_at, event_time, valid_from, sensitivity, acl_version, acl_checked_at, \
+                 policy_epoch, retention_policy) \
              SELECT $2, b.repository_id, b.binding_id, b.provider, b.source_instance, 'issue', $3, '1', \
                  'https://tracker.example.invalid/' || $3, 'sha256:' || repeat('b', 64), $4, \
-                 now() - interval '2 hours', now() - interval '1 hour', 'internal', 'acl-1', \
+                 now() - interval '2 hours', now() - interval '3 hours', now() - interval '1 hour', 'internal', 'acl-1', \
                  now() - interval '1 minute', 0, 'standard' \
              FROM source_bindings b WHERE b.binding_id = $1",
         )
