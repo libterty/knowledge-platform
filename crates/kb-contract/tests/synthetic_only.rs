@@ -82,7 +82,7 @@ fn looks_like_host(rest: &str) -> bool {
 
 /// `(host, path)` of every URL inside `text`: `http:` or `https:` followed by any run of `/` and
 /// `\` (a browser accepts `https:/x`, `https:\\x` and `https:x` too), and a protocol-relative
-/// `//host`.
+/// host after any two slashes or backslashes (`//host`, `\\host`, `/\host`, `\/host`).
 ///
 /// The scheme is matched without regard to case.
 fn urls(text: &str) -> Vec<(String, String)> {
@@ -102,10 +102,17 @@ fn urls(text: &str) -> Vec<(String, String)> {
         }
         found.push(split_url(rest));
     }
-    for (at, _) in text.match_indices("//") {
+    let bytes = text.as_bytes();
+    for at in 0..bytes.len().saturating_sub(1) {
+        let pair = bytes.get(at..at + 2).unwrap_or_default();
+        if !pair.iter().all(|b| matches!(b, b'/' | b'\\')) {
+            continue;
+        }
         let before = text[..at].chars().next_back();
-        // `https://` is the case above, `a//b` and `///` are paths, not a new authority.
-        if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, ':' | '/' | '\\' | '.')) {
+        // `https://` is the case above, `a//b` and `///` are paths, not a new authority. Only an
+        // ASCII letter or digit before the slashes makes a path: after `請看` they start a host.
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '\\' | '.'))
+        {
             continue;
         }
         let rest = &text[at + 2..];
@@ -173,6 +180,20 @@ fn allowed(host: &str, path: &str) -> bool {
         || (host == "github.com"
             && path.to_ascii_lowercase().starts_with("/example-org/")
             && !climbs_out(path))
+}
+
+#[test]
+fn the_scanner_flags_a_host_after_any_pair_of_slashes() {
+    // A browser reads `\\host`, `/\host` and `\/host` as `//host` on an http(s) page, and a
+    // non-ASCII letter before `//` does not make it a path.
+    for bad in [
+        r"\\real-customer.com\x",
+        r"/\real-customer.com/x",
+        r"\/real-customer.com/x",
+        "請看//real-customer.com/x",
+    ] {
+        assert!(urls(bad).iter().any(|(h, p)| !allowed(h, p)), "{bad}");
+    }
 }
 
 #[test]

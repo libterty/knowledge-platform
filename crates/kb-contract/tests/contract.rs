@@ -812,7 +812,6 @@ fn leaf_pointers(value: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Every `(example, pointer)` whose leaf passes `keep`, with the document and the leaf.
 /// Documents built from an example plus a vector, for what no example file carries.
 fn variants() -> Vec<(String, Value)> {
     vec![(
@@ -860,6 +859,7 @@ fn the_empty_string_walk_reaches_the_object_fragment() {
     );
 }
 
+/// Every `(example, pointer)` whose leaf passes `keep`, with the document and the leaf.
 fn leaves_where(keep: fn(&Value) -> bool) -> Vec<(String, String, Value)> {
     let mut found = Vec::new();
     for (name, doc) in valid_examples().into_iter().chain(variants()) {
