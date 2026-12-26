@@ -38,7 +38,7 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     let Role::Connector { binding_id } = principal.role else {
         return Err(ApiError::Forbidden);
     };
-    let bytes = read_body(headers, body, INGEST_BODY_LIMIT).await?;
+    let bytes = read_body(headers, body, INGEST_BODY_LIMIT, state.body_read_timeout).await?;
     let request: IngestRequest = decode_request(&bytes)?;
     let outcome = write_batch(
         &principal.scope,

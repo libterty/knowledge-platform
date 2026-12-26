@@ -219,15 +219,15 @@ fn object_columns(objects: &[Object]) -> ObjectColumns {
     }
 }
 
-/// Finds the evidence of one repository that the caller may see.
+/// The rows of [`find`]: the evidence of one repository that the caller may see.
 ///
 /// # Errors
 /// Fails when the database refuses the statement or a timestamp is out of range.
-pub async fn find(
+pub async fn find_rows(
     scope: &TenantScope,
     conn: &mut PgConnection,
     filter: &Filter<'_>,
-) -> Result<Found, sqlx::Error> {
+) -> Result<Vec<EvidenceRow>, sqlx::Error> {
     let params = ScopeParams::new(scope, filter.repo, filter.window)?;
     let objects = filter.objects.map(object_columns);
     let (types, ids, revisions, fragments) = objects.map_or((None, None, None, None), |o| {
@@ -239,8 +239,7 @@ pub async fn find(
         )
     });
     let limit = i64::from(filter.limit.min(MAX_LIMIT));
-
-    let items = bind_scope!(sqlx::query_as::<_, EvidenceRow>(FRESH_SQL), params)
+    bind_scope!(sqlx::query_as::<_, EvidenceRow>(FRESH_SQL), params)
         .bind(filter.purpose)
         .bind(&types)
         .bind(&ids)
@@ -248,8 +247,22 @@ pub async fn find(
         .bind(&fragments)
         .bind(filter.text)
         .bind(limit)
-        .fetch_all(&mut *conn)
-        .await?;
+        .fetch_all(conn)
+        .await
+}
+
+/// The gaps of [`find`]: [`GAP_PERMISSION_UNVERIFIED`] when the repository holds evidence whose
+/// permission check is too old. A separate statement, so a caller with a time budget can limit each
+/// statement on its own.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find_gaps(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+) -> Result<Vec<&'static str>, sqlx::Error> {
+    let params = ScopeParams::new(scope, filter.repo, filter.window)?;
     let stale_exists: bool = sqlx::query_scalar(STALE_SQL)
         .bind(&params.tenant)
         .bind(&params.org)
@@ -259,11 +272,24 @@ pub async fn find(
         .bind(filter.purpose)
         .fetch_one(conn)
         .await?;
-    let gaps = if stale_exists {
+    Ok(if stale_exists {
         vec![GAP_PERMISSION_UNVERIFIED]
     } else {
         Vec::new()
-    };
+    })
+}
+
+/// Finds the evidence of one repository that the caller may see, and the gaps.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+) -> Result<Found, sqlx::Error> {
+    let items = find_rows(scope, conn, filter).await?;
+    let gaps = find_gaps(scope, conn, filter).await?;
     Ok(Found { items, gaps })
 }
 
@@ -369,4 +395,24 @@ pub async fn database_now(conn: &mut PgConnection) -> Result<Timestamp, sqlx::Er
             .fetch_one(conn)
             .await?;
     Ok(Timestamp::from_unix(seconds))
+}
+
+/// Whether `as_of` is later than `now`. A replay can only look at the past: a cutoff in the
+/// future would answer with whatever is written next.
+#[must_use]
+pub fn as_of_is_future(as_of: Timestamp, now: Timestamp) -> bool {
+    as_of > now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cutoff_strictly_after_now_is_in_the_future() {
+        let now = Timestamp::from_unix(1_000);
+        assert!(!as_of_is_future(Timestamp::from_unix(999), now));
+        assert!(!as_of_is_future(Timestamp::from_unix(1_000), now));
+        assert!(as_of_is_future(Timestamp::from_unix(1_001), now));
+    }
 }

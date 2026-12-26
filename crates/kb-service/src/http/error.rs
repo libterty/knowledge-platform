@@ -20,6 +20,8 @@ pub enum ApiError {
     Conflict,
     PayloadTooLarge,
     UnsupportedAudience,
+    /// The body did not arrive in time. The contract has no code for it; the body says `invalid_request`.
+    RequestTimeout,
     /// A failure on our side. The contract has no code for it, so the body is not an error/v1 record.
     Internal,
 }
@@ -34,6 +36,7 @@ impl ApiError {
             Self::InvalidRequest | Self::UnsupportedSchemaVersion => StatusCode::BAD_REQUEST,
             Self::Conflict => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -56,6 +59,10 @@ impl ApiError {
             Self::UnsupportedAudience => (
                 ErrorCode::UnsupportedAudience,
                 "this client may not use that purpose or audience",
+            ),
+            Self::RequestTimeout => (
+                ErrorCode::InvalidRequest,
+                "the request body was not received in time",
             ),
             Self::Internal => return None,
         })
@@ -93,7 +100,7 @@ mod tests {
     use kb_contract::ErrorResponse;
     use kb_contract::schema_tag::decode_str;
 
-    const ALL: [ApiError; 9] = [
+    const ALL: [ApiError; 10] = [
         ApiError::Unauthorized,
         ApiError::Forbidden,
         ApiError::NotFound,
@@ -102,6 +109,7 @@ mod tests {
         ApiError::Conflict,
         ApiError::PayloadTooLarge,
         ApiError::UnsupportedAudience,
+        ApiError::RequestTimeout,
         ApiError::Internal,
     ];
 
@@ -132,6 +140,7 @@ mod tests {
         assert_eq!(ApiError::UnsupportedSchemaVersion.status(), 400);
         assert_eq!(ApiError::Conflict.status(), 409);
         assert_eq!(ApiError::PayloadTooLarge.status(), 413);
+        assert_eq!(ApiError::RequestTimeout.status(), 408);
         assert_eq!(ApiError::Internal.status(), 500);
     }
 }

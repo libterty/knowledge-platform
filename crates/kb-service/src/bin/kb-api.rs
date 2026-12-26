@@ -4,6 +4,11 @@
 //! `deadline_ms` and is the deadline of a query that names none. The database enforces it with
 //! `statement_timeout`, and a query that runs out of time is answered with an empty result and the
 //! gap `deadline_exceeded`.
+//!
+//! Run it behind a reverse proxy. The service reads a request body for at most 10 seconds, but it
+//! sets no timeout on reading headers and no limit on connections or on requests per client, and
+//! it does not terminate TLS. The proxy MUST terminate TLS, enforce a header read timeout, cap
+//! connections and rate-limit per client. That is why it listens on loopback by default.
 
 use kb_service::config::{ApiSettings, DatabaseUrl};
 use kb_service::http::{AppState, router};
@@ -45,10 +50,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|_| "could not listen on KB_API_LISTEN")?;
     tracing::info!(listen = %settings.listen, "kb-api is listening");
-    let state = AppState {
-        pool: pool.clone(),
-        query_max_ms: settings.query_max_ms,
-    };
+    let state = AppState::new(pool.clone(), settings.query_max_ms);
     axum::serve(listener, router(state))
         .with_graceful_shutdown(kb_service::shutdown::requested())
         .await

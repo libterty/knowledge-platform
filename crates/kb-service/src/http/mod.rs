@@ -1,10 +1,16 @@
 //! The HTTP API: `POST /v1/query` and `POST /v1/ingest`.
 //!
 //! Each request is handled in the same order: authenticate from the header alone, then read the
-//! body up to a limit, then decode and validate it, then authorize, then touch the data. A caller
-//! that is not known never gets a body buffered or parsed.
+//! body up to a limit and a time, then decode and validate it, then authorize, then touch the data.
+//! A caller that is not known never gets a body buffered or parsed. (A query reads its body just
+//! before it authenticates, because the body carries its deadline; a request with no usable bearer
+//! token is still refused before that.)
 //!
-//! TLS is the job of a reverse proxy in front of this service; it listens on loopback by default.
+//! What the proxy in front must do. This service reads a body for at most [`BODY_READ_TIMEOUT`],
+//! but it sets no timeout on reading the request headers and no limit on connections or on requests
+//! per client, so a reverse proxy MUST: terminate TLS, enforce a header read timeout, cap the number
+//! of connections, and rate-limit per client. The service listens on loopback by default for that
+//! reason.
 
 mod error;
 mod ingest;
@@ -19,6 +25,7 @@ use kb_contract::error::ContractError;
 use kb_contract::schema_tag::{Record, decode};
 use serde::de::DeserializeOwned;
 use sqlx::postgres::PgPool;
+use std::time::Duration;
 
 pub use error::ApiError;
 
@@ -27,6 +34,10 @@ const QUERY_BODY_LIMIT: usize = 64 * 1024;
 /// The largest ingest body: 100 items (the contract's maximum) of up to about 80 KiB of content each.
 const INGEST_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
+/// How long a request body may take to arrive, from the first byte the handler waits for to the
+/// last. A client that sends the headers and then stalls is answered with 408 and freed.
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 pub struct AppState {
     /// A pool connected as `kb_api`.
@@ -34,6 +45,19 @@ pub struct AppState {
     /// The longest a query may run, in milliseconds: the cap on `deadline_ms` and the deadline of a
     /// query that names none.
     pub query_max_ms: u64,
+    /// How long a request body may take to arrive; [`BODY_READ_TIMEOUT`] unless a test says otherwise.
+    pub body_read_timeout: Duration,
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new(pool: PgPool, query_max_ms: u64) -> Self {
+        Self {
+            pool,
+            query_max_ms,
+            body_read_timeout: BODY_READ_TIMEOUT,
+        }
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -43,20 +67,30 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// The `Authorization` header as text, if there is one and it is text.
+fn authorization(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+}
+
 /// The principal behind the `Authorization` header. A missing, unreadable or unknown header is the
 /// same `Unauthorized`.
 async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
-    let header = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    authenticate(&state.pool, header)
+    authenticate(&state.pool, authorization(headers))
         .await
         .map_err(|_| error::internal("auth_db_error"))?
         .ok_or(ApiError::Unauthorized)
 }
 
-/// The body, if it is no longer than `limit` bytes. A stream that breaks counts as too large too.
-async fn read_body(headers: &HeaderMap, body: Body, limit: usize) -> Result<Bytes, ApiError> {
+/// The body, if it is no longer than `limit` bytes and arrives within `timeout`. A stream that
+/// breaks counts as too large.
+async fn read_body(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Bytes, ApiError> {
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -64,8 +98,9 @@ async fn read_body(headers: &HeaderMap, body: Body, limit: usize) -> Result<Byte
     if declared.is_some_and(|length| length > limit) {
         return Err(ApiError::PayloadTooLarge);
     }
-    axum::body::to_bytes(body, limit)
+    tokio::time::timeout(timeout, axum::body::to_bytes(body, limit))
         .await
+        .map_err(|_| ApiError::RequestTimeout)?
         .map_err(|_| ApiError::PayloadTooLarge)
 }
 

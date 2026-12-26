@@ -12,7 +12,7 @@
 
 use crate::TenantScope;
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgPool;
+use sqlx::PgExecutor;
 
 /// A longer token is refused without a query: no token this service issues is that long.
 pub const MAX_TOKEN_BYTES: usize = 512;
@@ -86,8 +86,8 @@ fn principal_of(row: ClientRow) -> Option<Principal> {
 /// # Errors
 /// Fails when the database refuses the query. The error does not contain the token: only its hash
 /// is sent.
-pub async fn authenticate(
-    pool: &PgPool,
+pub async fn authenticate<'e, E: PgExecutor<'e>>(
+    executor: E,
     authorization: Option<&str>,
 ) -> Result<Option<Principal>, sqlx::Error> {
     let Some(token) = authorization.and_then(bearer_token) else {
@@ -96,7 +96,7 @@ pub async fn authenticate(
     let hash = Sha256::digest(token.as_bytes()).to_vec();
     let row: Option<ClientRow> = sqlx::query_as(CLIENT_SQL)
         .bind(hash)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await?;
     Ok(row.and_then(principal_of))
 }

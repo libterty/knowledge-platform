@@ -13,14 +13,11 @@ use tower::ServiceExt;
 use super::TestDb;
 
 pub fn app(db: &TestDb, query_max_ms: u64) -> Router {
-    router(AppState {
-        pool: db.api.clone(),
-        query_max_ms,
-    })
+    router(AppState::new(db.api.clone(), query_max_ms))
 }
 
 pub fn app_with_pool(pool: sqlx::PgPool, query_max_ms: u64) -> Router {
-    router(AppState { pool, query_max_ms })
+    router(AppState::new(pool, query_max_ms))
 }
 
 /// POSTs `body` to `path`, with a bearer token when there is one. Returns the status and the raw body.

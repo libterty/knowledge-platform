@@ -568,3 +568,126 @@ async fn max_excerpt_chars_is_the_total_for_the_whole_response() {
     assert!(!response.complete);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_full_pool_ends_at_the_deadline_with_an_empty_answer_not_a_500() {
+    let w = world().await;
+    ingest(&w, "42", "text").await;
+    let pool = w.db.api_pool(1);
+    let router = common::http::app_with_pool(pool.clone(), 5000);
+    let held = pool.acquire().await.unwrap();
+    let started = std::time::Instant::now();
+    let (status, body) = post_json(
+        &router,
+        "/v1/query",
+        Some(&w.token),
+        &query_request("repo-17", &json!({"deadline_ms": 200})),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: QueryResponse = decode(&body).unwrap();
+    assert!(response.items.is_empty() && !response.complete);
+    assert_eq!(
+        response.gaps.iter().map(|g| g.as_str()).collect::<Vec<_>>(),
+        ["deadline_exceeded"]
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "{elapsed:?}"
+    );
+    drop(held);
+    // With a free connection, a real authentication failure is still a 401.
+    let (status, _) = post_json(
+        &router,
+        "/v1/query",
+        Some("wrong"),
+        &query_request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    pool.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn every_statement_gets_only_what_is_left_of_the_deadline() {
+    let w = world().await;
+    ingest(&w, "42", "text").await;
+    let router = app(&w.db, 5000);
+    // Authentication waits on api_clients for 800 ms; then the read waits on evidence for good.
+    let mut first = w.db.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE api_clients IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let mut second = w.db.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE evidence IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *second)
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        first.rollback().await.unwrap();
+    });
+    let started = std::time::Instant::now();
+    let (status, body) = post_json(
+        &router,
+        "/v1/query",
+        Some(&w.token),
+        &query_request("repo-17", &json!({"deadline_ms": 2000})),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    // Checked at once, before the second lock is released: the database is not still working.
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity WHERE usename = 'kb_api' AND state = 'active' AND pid <> pg_backend_pid()",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    release.await.unwrap();
+    second.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: QueryResponse = decode(&body).unwrap();
+    assert_eq!(
+        response.gaps.iter().map(|g| g.as_str()).collect::<Vec<_>>(),
+        ["deadline_exceeded"]
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(1900),
+        "{elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(2090),
+        "{elapsed:?}"
+    );
+    assert_eq!(running, 0, "a statement outlived the deadline");
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_as_of_in_the_future_is_a_400_and_one_in_the_past_is_fine() {
+    let w = world().await;
+    ingest(&w, "42", "text").await;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let at = |seconds: i64| kb_contract::Timestamp::from_unix(seconds).to_string();
+    let (status, body) = query(
+        &w,
+        &query_request("repo-17", &json!({"as_of": at(now + 3600)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), ErrorCode::InvalidRequest);
+    let (status, _) = query(
+        &w,
+        &query_request("repo-17", &json!({"as_of": at(now + 5)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for as_of in [now - 1, now - 86_400] {
+        let (status, _) = query(&w, &query_request("repo-17", &json!({"as_of": at(as_of)}))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    w.db.finish().await;
+}

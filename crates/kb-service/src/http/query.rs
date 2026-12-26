@@ -1,18 +1,21 @@
 //! `POST /v1/query`.
 //!
 //! Permission is checked twice: before retrieval (tenant, repository, purpose and audience here,
-//! then the time, retention and permission-age rules inside the SQL of `db::query::find`) and again
-//! just before sharing (`db::query::recheck`, then the recipient rules in `share`). An answer
-//! only ever loses items between the two checks.
+//! then the time, retention and permission-age rules inside the SQL of `db::query::find_rows`) and
+//! again just before sharing (`db::query::recheck`, then the sensitivity and recipient rules in
+//! `share`). An answer only ever loses items between the two checks.
+//!
+//! One deadline covers the whole request: waiting for a connection, authentication, authorization
+//! and both reads. It starts when the handler starts. See [`Budget`].
 
 use super::error::internal;
-use super::{ApiError, AppState, QUERY_BODY_LIMIT, decode_request, principal, read_body};
+use super::{ApiError, AppState, QUERY_BODY_LIMIT, authorization, decode_request, read_body};
 use crate::TenantScope;
-use crate::auth::{Principal, Role};
+use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, database_now, find, recheck,
-    repository_id,
+    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, as_of_is_future, database_now,
+    find_gaps, find_rows, recheck, repository_id,
 };
 use crate::share::{ShareContext, share};
 use axum::body::Body;
@@ -49,51 +52,146 @@ pub(super) async fn handle(
     }
 }
 
+/// Why a request ended without an answer.
+enum Stop {
+    /// The deadline passed: in the database (`statement_timeout`), while waiting for a connection,
+    /// or on the outer timer. The answer is empty and says so.
+    Deadline,
+    Api(ApiError),
+}
+
+impl From<ApiError> for Stop {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
+impl From<sqlx::Error> for Stop {
+    fn from(error: sqlx::Error) -> Self {
+        let cancelled = error
+            .as_database_error()
+            .and_then(|e| e.code())
+            .is_some_and(|code| code == STATEMENT_TIMEOUT_SQLSTATE);
+        if cancelled || matches!(error, sqlx::Error::PoolTimedOut) {
+            Self::Deadline
+        } else {
+            Self::Api(internal("query_db_error"))
+        }
+    }
+}
+
+/// The time a request has. It starts at `started`, when the handler starts, and every statement
+/// is limited to what is left of it, so five statements can not each use the whole deadline.
+#[derive(Clone, Copy)]
+struct Budget {
+    started: Instant,
+    deadline: Duration,
+}
+
+impl Budget {
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_sub(self.started.elapsed())
+    }
+
+    /// Limits the next statement of the current transaction to what is left. Call it before every
+    /// statement. The value is an integer we computed, bound as a parameter, never request text.
+    /// The limit is `SET LOCAL` (`set_config(.., true)`), so it ends with the transaction.
+    async fn arm(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let ms = u64::try_from(self.remaining().as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(ms.to_string())
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+}
+
+/// The deadline the request asks for, never above the service's cap. A body that is not JSON, or
+/// names none, gets the cap; the decoding step will refuse such a body later, after authentication.
+fn deadline_of(body: &[u8], cap_ms: u64) -> Duration {
+    let wanted = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("deadline_ms").and_then(serde_json::Value::as_u64))
+        .filter(|ms| *ms > 0)
+        .unwrap_or(cap_ms);
+    Duration::from_millis(wanted.min(cap_ms))
+}
+
 async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
-    let principal = principal(state, headers).await?;
-    let bytes = read_body(headers, body, QUERY_BODY_LIMIT).await?;
-    let request: QueryRequest = decode_request(&bytes)?;
-    authorize(state, &principal, &request).await?;
-    let response = if request.snapshot.is_some() || request.revision.is_some() {
-        // No snapshot exists yet, and a revision is never answered from the default branch.
-        reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE])
-    } else {
-        retrieve_within_deadline(state, &principal, &request).await?
+    let started = Instant::now();
+    // No token in a form that could be looked up: refuse before reading anything.
+    if authorization(headers).and_then(bearer_token).is_none() {
+        return Err(ApiError::Unauthorized);
+    }
+    let bytes = read_body(headers, body, QUERY_BODY_LIMIT, state.body_read_timeout).await?;
+    let budget = Budget {
+        started,
+        deadline: deadline_of(&bytes, state.query_max_ms),
+    };
+    let work = answer(state, headers, &bytes, budget);
+    let response = match tokio::time::timeout(budget.remaining() + OUTER_GRACE, work).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(Stop::Api(error))) => return Err(error),
+        Ok(Err(Stop::Deadline)) | Err(_) => reply(Vec::new(), vec![GAP_DEADLINE_EXCEEDED]),
     };
     serde_json::to_vec(&response).map_err(|_| internal("encode_error"))
+}
+
+/// Everything from the first connection to the shared answer, in one transaction. The outer timer
+/// of [`run`] is only the bound if the database's own limit does not fire first. Dropping this
+/// future alone would leave a statement running on a connection nobody can use.
+async fn answer(
+    state: &AppState,
+    headers: &HeaderMap,
+    bytes: &[u8],
+    budget: Budget,
+) -> Result<QueryResponse, Stop> {
+    let mut tx = tokio::time::timeout(budget.remaining(), state.pool.begin())
+        .await
+        .map_err(|_| Stop::Deadline)??;
+    budget.arm(&mut tx).await?;
+    let principal = authenticate(&mut *tx, authorization(headers))
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let request: QueryRequest = decode_request(bytes)?;
+    authorize(&mut tx, budget, &principal, &request).await?;
+    if request.snapshot.is_some() || request.revision.is_some() {
+        // No snapshot exists yet, and a revision is never answered from the default branch.
+        return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));
+    }
+    let (rows, gaps) = read_twice(&principal.scope, &mut tx, budget, &request).await?;
+    tx.commit().await?;
+    Ok(share_rows(&principal.scope, &request, rows, gaps))
 }
 
 /// The first check: the role, the repository and the purpose and audience. A repository of another
 /// tenant, one the client is not bound to and one that does not exist all give the same `NotFound`.
 async fn authorize(
-    state: &AppState,
+    conn: &mut PgConnection,
+    budget: Budget,
     principal: &Principal,
     request: &QueryRequest,
-) -> Result<(), ApiError> {
+) -> Result<(), Stop> {
     let Role::Reader {
         repository_id: bound,
         purposes,
         audiences,
     } = &principal.role
     else {
-        return Err(ApiError::Forbidden);
+        return Err(ApiError::Forbidden.into());
     };
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|_| internal("pool_error"))?;
-    let found = repository_id(&principal.scope, &mut conn, &request.repo)
-        .await
-        .map_err(|_| internal("repository_db_error"))?;
+    budget.arm(conn).await?;
+    let found = repository_id(&principal.scope, conn, &request.repo).await?;
     if found != Some(*bound) {
-        return Err(ApiError::NotFound);
+        return Err(ApiError::NotFound.into());
     }
     let allowed = |list: &[String], wanted: &NonEmpty| list.iter().any(|v| v == wanted.as_str());
     if allowed(purposes, &request.purpose) && allowed(audiences, &request.audience) {
         Ok(())
     } else {
-        Err(ApiError::UnsupportedAudience)
+        Err(ApiError::UnsupportedAudience.into())
     }
 }
 
@@ -112,77 +210,26 @@ fn reply(items: Vec<kb_contract::QueryItem>, gaps: Vec<&'static str>) -> QueryRe
     }
 }
 
-/// Why a retrieval ended without an answer.
-enum Stop {
-    /// The deadline passed: in the database (`statement_timeout`), while waiting for a connection,
-    /// or on the outer timer. The answer is empty and says so.
-    Deadline,
-    Api(ApiError),
-}
-
-impl From<sqlx::Error> for Stop {
-    fn from(error: sqlx::Error) -> Self {
-        let cancelled = error
-            .as_database_error()
-            .and_then(|e| e.code())
-            .is_some_and(|code| code == STATEMENT_TIMEOUT_SQLSTATE);
-        if cancelled || matches!(error, sqlx::Error::PoolTimedOut) {
-            Self::Deadline
-        } else {
-            Self::Api(internal("query_db_error"))
-        }
-    }
-}
-
-/// Runs the retrieval for at most the caller's `deadline_ms`, and never longer than the service's
-/// cap. Past the deadline the answer is empty and says so.
-///
-/// The deadline is kept in the database, not only here: the reads run in a transaction whose
-/// `statement_timeout` is what is left of the deadline, so the server cancels a slow statement and
-/// the connection goes back to the pool. The timer here is the outer bound, a little later so the
-/// database's own cancellation normally comes first. Dropping a future alone would leave the
-/// statement running on a connection nobody can use.
-async fn retrieve_within_deadline(
-    state: &AppState,
-    principal: &Principal,
-    request: &QueryRequest,
-) -> Result<QueryResponse, ApiError> {
-    let wanted = request
-        .deadline_ms
-        .map_or(state.query_max_ms, |ms| u64::from(ms.get()));
-    let deadline = Duration::from_millis(wanted.min(state.query_max_ms));
-    let started = Instant::now();
-    let work = retrieve(state, principal, request, deadline, started);
-    match tokio::time::timeout(deadline + OUTER_GRACE, work).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(Stop::Api(error))) => Err(error),
-        Ok(Err(Stop::Deadline)) | Err(_) => Ok(reply(Vec::new(), vec![GAP_DEADLINE_EXCEEDED])),
-    }
-}
-
-/// Limits every statement of the current transaction to the time left. The value is an integer we
-/// computed, bound as a parameter, never text from the request.
-async fn limit_statements(conn: &mut PgConnection, remaining: Duration) -> Result<(), sqlx::Error> {
-    let ms = u64::try_from(remaining.as_millis())
-        .unwrap_or(u64::MAX)
-        .max(1);
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(ms.to_string())
-        .execute(conn)
-        .await?;
-    Ok(())
-}
-
 /// Both reads of permission: `find`, then `recheck` with a fresh clock. Returns the rows that
-/// passed both, with the binding settings the second read saw, and the gaps found on the way.
+/// passed both, with the binding settings and sensitivity the second read saw, and the gaps found
+/// on the way. Each statement gets what is left of the deadline.
 async fn read_twice(
     scope: &TenantScope,
     conn: &mut PgConnection,
+    budget: Budget,
     request: &QueryRequest,
-) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), sqlx::Error> {
+) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), Stop> {
+    budget.arm(conn).await?;
+    let now = database_now(conn).await?;
+    if request
+        .as_of
+        .is_some_and(|as_of| as_of_is_future(as_of, now))
+    {
+        return Err(ApiError::InvalidRequest.into());
+    }
     let window = Window {
         as_of: request.as_of,
-        now: database_now(conn).await?,
+        now,
     };
     let filter = Filter {
         repo: &request.repo,
@@ -192,16 +239,17 @@ async fn read_twice(
         purpose: request.purpose.as_str(),
         limit: request.limit.map_or(DEFAULT_LIMIT, NonZeroU32::get),
     };
-    let found = find(scope, conn, &filter).await?;
+    budget.arm(conn).await?;
+    let items = find_rows(scope, conn, &filter).await?;
+    budget.arm(conn).await?;
+    let mut gaps = find_gaps(scope, conn, &filter).await?;
+    budget.arm(conn).await?;
     let recheck_window = Window {
         now: database_now(conn).await?,
         ..window
     };
-    let ids: Vec<String> = found
-        .items
-        .iter()
-        .map(|row| row.evidence_id.clone())
-        .collect();
+    let ids: Vec<String> = items.iter().map(|row| row.evidence_id.clone()).collect();
+    budget.arm(conn).await?;
     let checked = recheck(
         scope,
         conn,
@@ -211,27 +259,20 @@ async fn read_twice(
         &ids,
     )
     .await?;
-    let mut gaps = found.gaps;
-    let before = found.items.len();
-    let rows = apply_recheck(found.items, checked);
+    let before = items.len();
+    let rows = apply_recheck(items, checked);
     if rows.len() < before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
         gaps.push(GAP_PERMISSION_UNVERIFIED);
     }
     Ok((rows, gaps))
 }
 
-async fn retrieve(
-    state: &AppState,
-    principal: &Principal,
+fn share_rows(
+    scope: &TenantScope,
     request: &QueryRequest,
-    deadline: Duration,
-    started: Instant,
-) -> Result<QueryResponse, Stop> {
-    let scope = &principal.scope;
-    let mut tx = state.pool.begin().await?;
-    limit_statements(&mut tx, deadline.saturating_sub(started.elapsed())).await?;
-    let (rows, mut gaps) = read_twice(scope, &mut tx, request).await?;
-    tx.commit().await?;
+    rows: Vec<EvidenceRow>,
+    mut gaps: Vec<&'static str>,
+) -> QueryResponse {
     let reason = match (&request.objects, &request.text) {
         (Some(_), _) => "requested_object",
         (None, Some(_)) => "text_match",
@@ -252,5 +293,5 @@ async fn retrieve(
             gaps.push(gap);
         }
     }
-    Ok(reply(shared.items, gaps))
+    reply(shared.items, gaps)
 }

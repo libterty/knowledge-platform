@@ -30,6 +30,8 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
+# io-util: a test client that sends half a request over a real socket.
+tokio = { version = "1.55.0", features = ["io-util"] }
 serde = { version = "1", features = ["derive"] }
 # ServiceExt::oneshot: call the router in a test without opening a socket.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
