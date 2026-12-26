@@ -261,3 +261,159 @@ async fn a_body_too_long_to_index_fails_at_once_with_a_fixed_code() {
     assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Idle);
     w.db.finish().await;
 }
+
+// ---- revocation ----
+
+async fn revoke(w: &World, request: serde_json::Value) {
+    let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    kb_service::db::revoke::revoke(
+        &TenantScope::for_tests("tenant-a"),
+        &w.db.api,
+        repository,
+        &kb_contract::schema_tag::decode(&request).unwrap(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn revoke_binding(w: &World) {
+    revoke(
+        w,
+        json!({
+            "schema": "revoke-request/v1", "target": "binding", "binding": "tracker-east",
+            "reason": "owner request (synthetic)", "effective_at": common::http::ago(1)
+        }),
+    )
+    .await;
+}
+
+async fn job_of_kind(w: &World, kind: &str) -> (String, i32, Option<String>) {
+    sqlx::query_as("SELECT state, attempts, last_error_code FROM outbox WHERE kind = $1")
+        .bind(kind)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+async fn body_of(w: &World, id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT body FROM evidence WHERE evidence_id = $1")
+        .bind(id)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_purge_job_clears_the_body_the_index_entry_and_the_relations_of_revoked_evidence() {
+    let w = world().await;
+    let id = ingest(&w, "42", "secret orderId").await;
+    let kept = ingest(&w, "43", "kept orderId").await;
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+    sqlx::query(
+        "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
+         path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+         SELECT repository_id, 0, 'symbol', 'a', 'symbol', 'b', 'calls', 'x.rs', 1, 1, 'r', 'resolved', 1, evidence_id \
+         FROM evidence",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    // Only 42 is revoked.
+    revoke(
+        &w,
+        json!({
+            "schema": "revoke-request/v1", "target": "object", "binding": "tracker-east",
+            "object": {"type": "issue", "native_id": "42", "revision": "3"},
+            "reason": "owner request (synthetic)", "effective_at": common::http::ago(1)
+        }),
+    )
+    .await;
+    assert_eq!(body_of(&w, &id).await.as_deref(), Some("secret orderId"));
+
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+
+    assert_eq!(job_of_kind(&w, "purge").await, ("done".to_owned(), 0, None));
+    assert_eq!(body_of(&w, &id).await, None);
+    assert_eq!(body_of(&w, &kept).await.as_deref(), Some("kept orderId"));
+    let remaining: Vec<(String,)> =
+        sqlx::query_as("SELECT evidence_id FROM evidence_search ORDER BY 1")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(remaining, [(kept.clone(),)]);
+    let relations: Vec<(String,)> = sqlx::query_as("SELECT evidence_id FROM relations")
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(relations, [(kept,)]);
+    assert_eq!(count(&w, "evidence").await, 2);
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Idle);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_index_job_that_was_pending_at_the_revocation_writes_no_entry_and_still_completes() {
+    let w = world().await;
+    let id = ingest(&w, "42", "secret orderId").await;
+    revoke_binding(&w).await;
+    // Two jobs are due: the index job of ingest, then the purge job of the revocation.
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+    assert_eq!(job_of_kind(&w, "index").await, ("done".to_owned(), 0, None));
+    assert_eq!(count(&w, "evidence_search").await, 0);
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+    assert_eq!(job_of_kind(&w, "purge").await, ("done".to_owned(), 0, None));
+    assert_eq!(body_of(&w, &id).await, None);
+    assert_eq!(count(&w, "evidence_search").await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_purge_job_for_evidence_that_is_not_revoked_changes_nothing_and_is_recorded_as_a_failure()
+{
+    let w = world().await;
+    let id = ingest(&w, "42", "live orderId").await;
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Done);
+    sqlx::query("INSERT INTO outbox (repository_id, kind, evidence_id) SELECT repository_id, 'purge', evidence_id FROM evidence")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Retry);
+
+    assert_eq!(
+        job_of_kind(&w, "purge").await,
+        ("pending".to_owned(), 1, Some("not_revoked".to_owned()))
+    );
+    assert_eq!(body_of(&w, &id).await.as_deref(), Some("live orderId"));
+    assert_eq!(count(&w, "evidence_search").await, 1);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_purge_the_database_refuses_is_recorded_by_sqlstate_and_left_pending() {
+    let w = world().await;
+    let id = ingest(&w, "42", "secret").await;
+    revoke_binding(&w).await;
+    sqlx::query("DELETE FROM outbox WHERE kind = 'index'")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    sqlx::query("REVOKE EXECUTE ON FUNCTION purge_evidence(text) FROM kb_worker")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+
+    assert_eq!(run_once(&w.db.worker).await.unwrap(), Outcome::Retry);
+
+    assert_eq!(
+        job_of_kind(&w, "purge").await,
+        ("pending".to_owned(), 1, Some("db_42501".to_owned()))
+    );
+    // The body is still there: the failure is visible and the job will be retried.
+    assert_eq!(body_of(&w, &id).await.as_deref(), Some("secret"));
+    w.db.finish().await;
+}

@@ -172,6 +172,22 @@ pub async fn is_revoked(
     .await
 }
 
+/// Deletes what revoked evidence left behind: its body, search entry and relations. Returns
+/// `false`, having changed nothing, when the evidence is not revoked. Only `kb_worker` may run it.
+/// The work is done by a database function that checks the revocation itself (see the migration).
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn purge_evidence(
+    conn: &mut PgConnection,
+    evidence_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT purge_evidence($1)")
+        .bind(evidence_id)
+        .fetch_one(conn)
+        .await
+}
+
 /// Revokes a binding, or every revision of one object in it, in the repository `repository_id`,
 /// together with all evidence derived from it, and returns the epoch the revocation took.
 ///
