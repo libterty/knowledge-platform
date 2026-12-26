@@ -124,6 +124,8 @@ $backfill$;
 -- The functions are created from a DO block because the schema is only known when the migration
 -- runs (see 0001). Names are qualified and the search_path is pinned.
 DO $migration$
+DECLARE
+    tbl text;
 BEGIN
     -- Takes the next epoch of the repository for the new revocation. Two revocations of one
     -- repository wait for each other on the repository row, so their epochs differ and follow the
@@ -145,24 +147,51 @@ BEGIN
         'FOR EACH ROW EXECUTE FUNCTION %I.revocations_take_epoch()',
         current_schema(), current_schema());
 
-    -- The ledger is append-only. The application roles have no privilege to change it; this stops
-    -- the owner too, which holds every privilege, from doing it by accident.
+    -- The ledger, the list of revoked evidence and the lineage are append-only. The application
+    -- roles have no privilege to change them; this stops the owner too, which holds every
+    -- privilege, from doing it by accident or in a hurry: undoing a revocation, or cutting a
+    -- descendant out of its lineage, would bring revoked content back.
     EXECUTE format($fn$
-        CREATE FUNCTION %1$I.revocations_keep_ledger() RETURNS trigger
+        CREATE FUNCTION %1$I.keep_append_only() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$
         BEGIN
-            RAISE EXCEPTION 'the revocation ledger is append-only' USING ERRCODE = 'insufficient_privilege';
+            RAISE EXCEPTION 'this table is append-only' USING ERRCODE = 'insufficient_privilege';
         END
         $body$
     $fn$, current_schema());
-    EXECUTE format('REVOKE ALL ON FUNCTION %I.revocations_keep_ledger() FROM PUBLIC', current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.keep_append_only() FROM PUBLIC', current_schema());
+    FOREACH tbl IN ARRAY ARRAY['revocations', 'revoked_evidence', 'evidence_basis'] LOOP
+        EXECUTE format(
+            'CREATE TRIGGER keep_append_only BEFORE UPDATE OR DELETE ON %I.%I '
+            'FOR EACH ROW EXECUTE FUNCTION %I.keep_append_only()',
+            current_schema(), tbl, current_schema());
+        EXECUTE format(
+            'CREATE TRIGGER keep_append_only_truncate BEFORE TRUNCATE ON %I.%I '
+            'FOR EACH STATEMENT EXECUTE FUNCTION %I.keep_append_only()',
+            current_schema(), tbl, current_schema());
+    END LOOP;
+
+    -- The epoch of a repository only changes by one, and only from inside the trigger on
+    -- `revocations` (trigger depth 2: this trigger fired by the UPDATE that one runs). A direct
+    -- UPDATE, by any role, can not move it, so an epoch that a query has seen is never seen again
+    -- with other contents.
+    EXECUTE format($fn$
+        CREATE FUNCTION %1$I.repositories_keep_epoch() RETURNS trigger
+        LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$
+        BEGIN
+            IF NEW.policy_epoch IS DISTINCT FROM OLD.policy_epoch
+               AND (NEW.policy_epoch <> OLD.policy_epoch + 1 OR pg_trigger_depth() < 2) THEN
+                RAISE EXCEPTION 'the policy epoch changes only by a revocation, by one'
+                    USING ERRCODE = 'insufficient_privilege';
+            END IF;
+            RETURN NEW;
+        END
+        $body$
+    $fn$, current_schema());
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.repositories_keep_epoch() FROM PUBLIC', current_schema());
     EXECUTE format(
-        'CREATE TRIGGER revocations_keep_ledger BEFORE UPDATE OR DELETE ON %I.revocations '
-        'FOR EACH ROW EXECUTE FUNCTION %I.revocations_keep_ledger()',
-        current_schema(), current_schema());
-    EXECUTE format(
-        'CREATE TRIGGER revocations_keep_ledger_truncate BEFORE TRUNCATE ON %I.revocations '
-        'FOR EACH STATEMENT EXECUTE FUNCTION %I.revocations_keep_ledger()',
+        'CREATE TRIGGER repositories_keep_epoch BEFORE UPDATE ON %I.repositories '
+        'FOR EACH ROW EXECUTE FUNCTION %I.repositories_keep_epoch()',
         current_schema(), current_schema());
 
     -- Deletes what a revoked piece of evidence left behind: the search entry, the relations that

@@ -501,7 +501,8 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
                 EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a \
                         WHERE a.grantee = 0) \
          FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace \
-           AND p.proname IN ('purge_evidence', 'revocations_take_epoch', 'revocations_keep_ledger') \
+           AND p.proname IN ('purge_evidence', 'revocations_take_epoch', 'keep_append_only', \
+                             'repositories_keep_epoch') \
          ORDER BY 1",
     )
     .fetch_all(&f.db.owner)
@@ -511,8 +512,9 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
     assert_eq!(
         names,
         [
+            "keep_append_only",
             "purge_evidence",
-            "revocations_keep_ledger",
+            "repositories_keep_epoch",
             "revocations_take_epoch"
         ]
     );
@@ -520,8 +522,87 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
         assert!(!public, "{name} is callable by PUBLIC");
         let pinned = config.iter().any(|c| c.starts_with("search_path="));
         assert!(pinned, "{name} has no pinned search_path: {config:?}");
-        // The ledger guard only raises; the other two run with their owner's rights.
-        assert_eq!(*definer, name != "revocations_keep_ledger", "{name}");
+        // The guards only raise; the other two run with their owner's rights.
+        let guard = name == "keep_append_only" || name == "repositories_keep_epoch";
+        assert_eq!(*definer, !guard, "{name}");
     }
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn revoked_evidence_and_the_lineage_are_append_only_for_every_role_the_owner_included() {
+    let f = fixture().await;
+    let a = f.db.put_evidence(f.binding, "a", "a").await;
+    let b = f.db.put_evidence(f.binding, "b", "b").await;
+    f.db.derive(&b, &a).await;
+    let (revocation, _) = revoke_binding(&f.db.api, f.repository, f.binding).await;
+    sqlx::query(
+        "INSERT INTO revoked_evidence (evidence_id, repository_id, revocation_id) VALUES ($1, $2, $3)",
+    )
+    .bind(&a)
+    .bind(f.repository)
+    .bind(revocation)
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+
+    for table in ["revoked_evidence", "evidence_basis"] {
+        let statements = [
+            format!("UPDATE {table} SET evidence_id = evidence_id"),
+            format!("DELETE FROM {table}"),
+            format!("TRUNCATE {table}"),
+        ];
+        for sql in statements {
+            // The owner holds every privilege, so only the trigger stops it.
+            let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&f.db.owner)
+                .await
+                .unwrap_err();
+            assert_eq!(sqlstate(&error).as_deref(), Some(DENIED), "{sql}: {error}");
+        }
+    }
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM revoked_evidence), (SELECT count(*) FROM evidence_basis)",
+    )
+    .fetch_one(&f.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(rows, (1, 1));
+    // Evidence itself is not append-only in this sense: the purge still empties its body.
+    assert!(purge(&f.db.worker, &a).await.unwrap());
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_policy_epoch_only_ever_goes_up_and_only_through_a_revocation() {
+    let f = fixture().await;
+    revoke_binding(&f.db.api, f.repository, f.binding).await;
+    revoke_binding(&f.db.api, f.repository, f.binding).await;
+    assert_eq!(repository_epoch(&f.db, f.repository).await, 2);
+
+    for value in [
+        "policy_epoch - 1",
+        "0",
+        "policy_epoch + 1",
+        "policy_epoch + 5",
+    ] {
+        let sql =
+            format!("UPDATE repositories SET policy_epoch = {value} WHERE repository_id = $1");
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(f.repository)
+            .execute(&f.db.owner)
+            .await
+            .unwrap_err();
+        assert_eq!(sqlstate(&error).as_deref(), Some(DENIED), "{sql}: {error}");
+    }
+    assert_eq!(repository_epoch(&f.db, f.repository).await, 2);
+    // What the guard does not cover still works: other columns, and a write that changes nothing.
+    sqlx::query("UPDATE repositories SET display_name = 'renamed', policy_epoch = policy_epoch")
+        .execute(&f.db.owner)
+        .await
+        .unwrap();
+    // The revocation path, which takes the next epoch itself, is not blocked.
+    let (_, third) = revoke_binding(&f.db.api, f.repository, f.binding).await;
+    assert_eq!(third, 3);
     f.db.finish().await;
 }
