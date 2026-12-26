@@ -1,0 +1,12 @@
+{
+  "schema": "kb-baseline.thresholds/v1",
+  "confidence": 0.95,
+  "rules": [
+    {"setup": "kb", "metric": "recall", "at_least": 0.5},
+    {"setup": "kb", "metric": "precision", "at_least": 0.5},
+    {"setup": "kb", "metric": "citation_resolved_rate", "at_least": 0.9},
+    {"setup": "kb", "metric": "false_positives_per_run", "at_most": 2},
+    {"setup": "kb", "metric": "latency_p95_ms", "at_most": 120000}
+  ],
+  "max_regressed": 0
+}
