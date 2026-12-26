@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kb-baseline.labels/v1",
+  "title": "kb-baseline labels, version 1",
+  "description": "What a maintainer says a review of one case should and should not hold. Strict everywhere. Rust also checks that label ids are unique within a file, that `report` ranges, and `withdraw` ranges, in one file do not overlap, that line_end is not before line_start, and, against the case, that `case` is the case id and every required citation names a history step or an evidence_id the case has.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "case", "labels"],
+  "properties": {
+    "schema": {"const": "kb-baseline.labels/v1"},
+    "case": {"$ref": "#/$defs/name"},
+    "labels": {"type": "array", "items": {"$ref": "#/$defs/label"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "relpath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+      "not": {"pattern": "(^|/)(\\.|\\.\\.|\\.[gG][iI][tT])(/|$)"}
+    },
+    "line": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "line_start", "line_end"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relpath"},
+        "line_start": {"$ref": "#/$defs/line"},
+        "line_end": {"$ref": "#/$defs/line"}
+      }
+    },
+    "citation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "rev", "path", "line"],
+          "properties": {
+            "kind": {"const": "code"},
+            "rev": {"type": "string", "pattern": "^step:[a-z0-9][a-z0-9-]*$"},
+            "path": {"$ref": "#/$defs/relpath"},
+            "line": {"$ref": "#/$defs/line"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "evidence_id"],
+          "properties": {
+            "kind": {"const": "evidence"},
+            "evidence_id": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "anchor"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"},
+        "kind": {"enum": ["report", "suppress", "withdraw"]},
+        "anchor": {"$ref": "#/$defs/anchor"},
+        "required_citations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/citation"}}
+      },
+      "if": {"required": ["required_citations"]},
+      "then": {"properties": {"kind": {"const": "report"}}}
+    }
+  }
+}

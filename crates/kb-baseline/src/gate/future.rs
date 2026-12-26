@@ -7,6 +7,11 @@
 //! share a locator), so a future record cannot hide behind the id or the locator of an older one. A reference that cannot be resolved does not
 //! fail the gate; it is listed in `unresolved` so scoring can count it as a citation that does not
 //! hold.
+//!
+//! A code citation that names an allowed commit must also name a regular file that exists at that
+//! commit and a line within it; otherwise it is unresolved too.
+
+use std::fmt;
 
 use super::{Gate, Violation};
 use crate::case::LoadedCase;
@@ -21,7 +26,43 @@ use crate::time::Timestamp;
 pub struct Report {
     pub violations: Vec<Violation>,
     /// Positions of references that could not be resolved (`citation_unresolved`).
-    pub unresolved: Vec<String>,
+    pub unresolved: Vec<Position>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Findings,
+    Withdrawn,
+}
+
+/// Where a reference sits: a run, a section, an item and either its anchor or one of its citations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub run: usize,
+    pub section: Section,
+    pub item: usize,
+    /// `None` is the anchor of the item.
+    pub citation: Option<usize>,
+}
+
+impl Position {
+    /// The position inside its run, such as `findings[1].citations[2]`.
+    pub fn within_run(&self) -> String {
+        let section = match self.section {
+            Section::Findings => "findings",
+            Section::Withdrawn => "withdrawn",
+        };
+        match self.citation {
+            Some(at) => format!("{section}[{}].citations[{at}]", self.item),
+            None => format!("{section}[{}].anchor", self.item),
+        }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "runs[{}].{}", self.run, self.within_run())
+    }
 }
 
 enum Verdict {
@@ -41,12 +82,12 @@ pub fn check(
     let mut report = Report::default();
     for (index, run) in runs.iter().enumerate() {
         for (at, finding) in run.findings.iter().enumerate() {
-            let place = format!("runs[{index}].findings[{at}]");
-            checker.scan(&place, &finding.anchor, &finding.citations, &mut report)?;
+            let place = (index, Section::Findings, at);
+            checker.scan(place, &finding.anchor, &finding.citations, &mut report)?;
         }
         for (at, item) in run.withdrawn.iter().enumerate() {
-            let place = format!("runs[{index}].withdrawn[{at}]");
-            checker.scan(&place, &item.anchor, &item.citations, &mut report)?;
+            let place = (index, Section::Withdrawn, at);
+            checker.scan(place, &item.anchor, &item.citations, &mut report)?;
         }
     }
     Ok(report)
@@ -61,24 +102,56 @@ struct Checker<'a> {
 impl Checker<'_> {
     fn scan(
         &self,
-        place: &str,
+        place: (usize, Section, usize),
         anchor: &Anchor,
         citations: &[Citation],
         report: &mut Report,
     ) -> Result<(), Error> {
         let verdict = self.rev(&anchor.rev)?;
-        record(report, verdict, format!("{place}.anchor"));
+        record(report, verdict, position(place, None));
         for (at, citation) in citations.iter().enumerate() {
             let verdict = match citation {
-                Citation::Code { rev, .. } => self.rev(rev)?,
+                Citation::Code { rev, path, line } => self.code(rev, path.as_str(), *line)?,
                 Citation::Evidence {
                     evidence_id,
                     locator,
                 } => self.evidence(evidence_id, locator.as_deref()),
             };
-            record(report, verdict, format!("{place}.citations[{at}]"));
+            record(report, verdict, position(place, Some(at)));
         }
         Ok(())
+    }
+
+    /// A code citation holds only when its commit is allowed and the file and the line exist there.
+    fn code(&self, rev: &Rev, path: &str, line: u32) -> Result<Verdict, Error> {
+        let verdict = self.rev(rev)?;
+        if !matches!(verdict, Verdict::Allowed) {
+            return Ok(verdict);
+        }
+        let Some(sha) = self.sha_of(rev) else {
+            return Ok(Verdict::Unresolved);
+        };
+        Ok(if blob_has_line(self.git, &sha, path, line) {
+            Verdict::Allowed
+        } else {
+            Verdict::Unresolved
+        })
+    }
+
+    fn sha_of(&self, rev: &Rev) -> Option<String> {
+        match rev {
+            Rev::Step(name) => self.built.sha(name).map(str::to_owned),
+            Rev::Sha(sha) => match self
+                .case
+                .history
+                .steps
+                .iter()
+                .find(|s| s.expected_sha == *sha)
+            {
+                Some(step) => self.built.sha(&step.name).map(str::to_owned),
+                None => Some(sha.clone()),
+            },
+        }
     }
 
     fn evidence(&self, id: &str, locator: Option<&str>) -> Verdict {
@@ -163,10 +236,68 @@ impl Checker<'_> {
     }
 }
 
-fn record(report: &mut Report, verdict: Verdict, place: String) {
+fn position((run, section, item): (usize, Section, usize), citation: Option<usize>) -> Position {
+    Position {
+        run,
+        section,
+        item,
+        citation,
+    }
+}
+
+fn record(report: &mut Report, verdict: Verdict, place: Position) {
     match verdict {
         Verdict::Allowed => {}
-        Verdict::Future => report.violations.push(Violation::new(Gate::Future, place)),
+        Verdict::Future => report
+            .violations
+            .push(Violation::new(Gate::Future, place.to_string())),
         Verdict::Unresolved => report.unresolved.push(place),
     }
+}
+
+/// Whether `path` is a regular file at `sha` with at least `line` lines (`line` starts at 1).
+///
+/// `path` is untrusted model output, so every way it can fail to name such a file, or to be read,
+/// gives `false` (the citation is unresolved) and never an error. That includes a real git failure:
+/// failing closed for one citation is the safe answer, and the case's own repository was already
+/// built and checked by the caller. git is run with argv only, no shell.
+///
+/// `git ls-tree -z` must list exactly one entry whose name equals `path` byte for byte, with type
+/// `blob` and mode 100644 or 100755. That refuses directories, `src/`, `./x`, `a//b`, a pattern that
+/// matches several entries, symlinks and submodules. The blob is read by its object id, not by path.
+///
+/// Lines are counted on bytes, so a binary or non-UTF-8 file does not abort: the number of `\n`,
+/// plus one when the file is not empty and does not end in `\n`.
+pub fn blob_has_line(git: &Git, sha: &str, path: &str, line: u32) -> bool {
+    let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if line == 0 || !hex(sha) {
+        return false;
+    }
+    let Ok(listing) = git.run(&["ls-tree", "-z", sha, "--", path], &[]) else {
+        return false;
+    };
+    let mut entries = listing.split('\0').filter(|entry| !entry.is_empty());
+    let (Some(entry), None) = (entries.next(), entries.next()) else {
+        return false;
+    };
+    let Some((meta, name)) = entry.split_once('\t') else {
+        return false;
+    };
+    let mut meta = meta.split(' ');
+    let (Some(mode), Some("blob"), Some(oid), None) =
+        (meta.next(), meta.next(), meta.next(), meta.next())
+    else {
+        return false;
+    };
+    if name != path || !matches!(mode, "100644" | "100755") || !hex(oid) {
+        return false;
+    }
+    let Ok(content) = git.run(&["cat-file", "blob", oid], &[]) else {
+        return false;
+    };
+    let bytes = content.as_bytes();
+    let newlines = bytes.iter().filter(|b| **b == b'\n').count();
+    let unterminated = bytes.last().is_some_and(|b| *b != b'\n');
+    let lines = newlines + usize::from(unterminated);
+    usize::try_from(line).is_ok_and(|line| line <= lines)
 }

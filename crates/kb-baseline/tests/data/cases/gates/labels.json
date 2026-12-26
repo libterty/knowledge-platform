@@ -1,0 +1,36 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "gate-scenarios",
+  "labels": [
+    {
+      "id": "rename-breaks-reader",
+      "kind": "report",
+      "anchor": {
+        "path": "orders/consumer.py",
+        "line_start": 2,
+        "line_end": 4
+      },
+      "required_citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/producer.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-42-v3"
+        }
+      ]
+    },
+    {
+      "id": "producer-concern",
+      "kind": "withdraw",
+      "anchor": {
+        "path": "orders/producer.py",
+        "line_start": 1,
+        "line_end": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kb-baseline.thresholds/v1",
+  "title": "kb-baseline thresholds, version 1",
+  "description": "Numbers a report is judged against, fixed before an evaluation. A rule compares the point estimate with one bound; equal passes and a value that was not measured fails. latency_p95_ms, cost_usd_total and tokens_total count as not measured unless every run of the setup measured them. Rust also checks that the bound of a rate metric (recall, precision, withdrawal_rate, citation_resolved_rate, case_accuracy) does not exceed 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "confidence", "rules"],
+  "properties": {
+    "schema": {"const": "kb-baseline.thresholds/v1"},
+    "confidence": {"enum": [0.9, 0.95, 0.99]},
+    "rules": {"type": "array", "items": {"$ref": "#/$defs/rule"}},
+    "max_regressed": {"type": "integer", "minimum": 0}
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setup", "metric"],
+      "properties": {
+        "setup": {"enum": ["local", "graph", "kb"]},
+        "metric": {
+          "enum": [
+            "recall",
+            "precision",
+            "withdrawal_rate",
+            "citation_resolved_rate",
+            "case_accuracy",
+            "false_positives_per_run",
+            "latency_p95_ms",
+            "cost_usd_total",
+            "tokens_total"
+          ]
+        },
+        "at_least": {"type": "number", "minimum": 0},
+        "at_most": {"type": "number", "minimum": 0}
+      },
+      "oneOf": [{"required": ["at_least"]}, {"required": ["at_most"]}]
+    }
+  }
+}

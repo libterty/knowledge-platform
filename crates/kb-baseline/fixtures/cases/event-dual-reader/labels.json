@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "event-dual-reader",
+  "labels": [
+    {
+      "id": "dual-reader-concern",
+      "kind": "withdraw",
+      "anchor": {
+        "path": "orders/consumer.py",
+        "line_start": 2,
+        "line_end": 3
+      }
+    }
+  ]
+}
