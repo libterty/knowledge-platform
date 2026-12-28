@@ -162,31 +162,33 @@ fn apart_from_cases(out_dir: &Path, cases_dir: &Path) -> Result<(), Error> {
 }
 
 /// Keeps a second `prepare` out of the same output directory while this one runs: its checks and
-/// its cleanup would otherwise act on directories this run is writing. Removed when dropped.
-struct OutLock(PathBuf);
+/// its cleanup would otherwise act on directories this run is writing. An OS advisory lock on the
+/// file, which the OS releases when the process ends, so a killed run blocks nobody. The file is
+/// never deleted: removing it while another process opens it would let two runs hold "the" lock.
+struct OutLock {
+    /// Dropping the handle releases the lock.
+    _held: std::fs::File,
+}
 
 impl OutLock {
     const NAME: &'static str = ".kb-baseline-prepare.lock";
 
     fn take(out_dir: &Path) -> Result<Self, Error> {
         let path = out_dir.join(Self::NAME);
-        std::fs::OpenOptions::new()
+        let refuse = |why: &dyn std::fmt::Display| Error::new(path.display(), why);
+        let file = std::fs::OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
-            .map_err(|err| {
-                Error::new(
-                    path.display(),
-                    format!("cannot take the lock ({err}); another prepare may be running, or remove a stale lock"),
-                )
-            })?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for OutLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+            .map_err(|err| refuse(&format!("cannot open the lock file ({err})")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _held: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(refuse(&"another prepare is running")),
+            Err(std::fs::TryLockError::Error(err)) => {
+                Err(refuse(&format!("cannot take the lock ({err})")))
+            }
+        }
     }
 }
 
@@ -419,29 +421,46 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
             Setup::Kb => evidence_for(case),
         },
     };
-    let (input, template) = (json(&prepared)?, json(&template(case, setup))?);
-    let outputs = [
-        ("diff.patch", diff.as_str()),
-        ("input.json", input.as_str()),
-        ("run.template.json", template.as_str()),
+    write_screened(dir, &secrets, &diff, &prepared, &template(case, setup))
+}
+
+/// Screens the three outputs, then writes them: nothing is written unless all pass. The JSON is
+/// screened as values, not as text: serialization escapes a newline or a quote, and the escaped
+/// form no longer contains the canary that parsing the file gives back.
+fn write_screened(
+    dir: &Path,
+    secrets: &[String],
+    diff: &str,
+    prepared: &Prepared<'_>,
+    template: &ReviewOutput,
+) -> Result<(), Error> {
+    let values = [
+        ("input.json", to_value(prepared)?),
+        ("run.template.json", to_value(template)?),
     ];
-    screen(&secrets, outputs.iter().copied())?;
-    for (name, text) in outputs {
+    screen_values(secrets, &values)?;
+    screen(secrets, std::iter::once(("diff.patch", diff)))?;
+    let outputs = [
+        ("diff.patch", diff.to_owned()),
+        ("input.json", json(prepared)?),
+        ("run.template.json", json(template)?),
+    ];
+    for (name, text) in &outputs {
         write(dir, name, text)?;
     }
     Ok(())
 }
 
 /// Fails when any of `texts` holds a canary of a record the internal recipients may not see, before
-/// it is written. The evidence fields are filtered one by one; this covers the rest: the three text
-/// outputs, and everything the build writes into the repository. The repository is a pure function
-/// of the fixture, so its text is checked at the source (`Built::texts`: step and branch names,
-/// commit metadata, every file's path and content), not by decoding git's objects. Written to the
-/// repository but not from the fixture: only the init branch name `main`, the step dates and SHAs,
-/// and the booleans `git init` probes from the platform into `.git/config` (`core.filemode`,
-/// `core.ignorecase`, and `core.precomposeunicode` on macOS), which say nothing about the fixture
-/// or the operator; no reflog is written and the index holds no stat data (see `gitbuild`). The
-/// error names the place, never the value.
+/// it is written. The evidence fields are filtered one by one; this covers the rest: `diff.patch`,
+/// and everything the build writes into the repository. The repository is a pure function of the
+/// fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
+/// metadata including each step's date as written and as Unix seconds, every file's path and
+/// content), not by decoding git's objects. Written to the repository but not from the fixture:
+/// only the init branch name `main`, the step SHAs, and the booleans `git init` probes from the
+/// platform into `.git/config` (`core.filemode`, `core.ignorecase`, and `core.precomposeunicode`
+/// on macOS), which say nothing about the fixture or the operator; no reflog is written and the
+/// index holds no stat data (see `gitbuild`). The error names the place, never the value.
 fn screen<'t>(
     secrets: &[String],
     mut texts: impl Iterator<Item = (&'t str, &'t str)>,
@@ -453,6 +472,25 @@ fn screen<'t>(
         )),
         None => Ok(()),
     }
+}
+
+/// Like [`screen`], for what will be serialized: the values are checked, not their JSON text.
+fn screen_values(secrets: &[String], outputs: &[(&str, Value)]) -> Result<(), Error> {
+    match outputs
+        .iter()
+        .find(|(_, value)| unauthorized::leaks(value, secrets))
+    {
+        Some((place, _)) => Err(Error::new(
+            "prepare",
+            format!("{place} holds text the internal recipients may not see"),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn to_value<T: Serialize>(value: &T) -> Result<Value, Error> {
+    serde_json::to_value(value)
+        .map_err(|err| Error::new("prepare", format!("cannot write JSON: {err}")))
 }
 
 fn json<T: Serialize>(value: &T) -> Result<String, Error> {

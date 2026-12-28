@@ -557,13 +557,25 @@ fn the_prepared_index_holds_no_time_or_owner_of_the_run() {
 }
 
 #[test]
-fn a_second_prepare_into_the_same_output_directory_is_refused_while_one_runs() {
-    // Another run's lock in the output directory: this run must not write or clean anything there.
+fn a_leftover_lock_file_with_no_holder_does_not_block_a_run() {
+    // A killed run leaves the file behind; the OS released its lock with the process.
     let (_dir, root) = tempdir();
     let cases = cases_in(&root);
     let out = root.join("out");
     std::fs::create_dir_all(&out).expect("mkdir");
     std::fs::write(out.join(".kb-baseline-prepare.lock"), "").expect("lock");
+    prepare(&root, &cases);
+    assert!(setup_dir(&out, "kb").join("input.json").exists());
+}
+
+#[test]
+fn a_lock_held_by_another_open_handle_blocks_a_run_and_writes_nothing() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+    let held = std::fs::File::create(out.join(".kb-baseline-prepare.lock")).expect("lock");
+    held.lock().expect("hold the lock");
     let args = [
         "prepare",
         cases.to_str().expect("utf8"),
@@ -571,19 +583,73 @@ fn a_second_prepare_into_the_same_output_directory_is_refused_while_one_runs() {
     ];
     let result = run_bin(&args);
     assert_eq!(result.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&result.stderr).contains("lock"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("another prepare is running"));
     assert!(!out.join(CASE).exists());
-    assert!(
-        out.join(".kb-baseline-prepare.lock").exists(),
-        "the other run's lock was removed"
-    );
+    assert!(out.join(".kb-baseline-prepare.lock").exists());
+    drop(held);
+    // Once the holder is gone the same directory works.
+    prepare(&root, &cases);
+}
+
+/// Rewrites a JSON file of the case.
+fn edit_json(path: &Path, change: impl FnOnce(&mut Value)) {
+    let mut value: Value = read_json(path);
+    change(&mut value);
+    std::fs::write(path, serde_json::to_string_pretty(&value).expect("json")).expect("write");
+}
+
+/// Runs `prepare` expecting a refusal, and checks nothing was written and no canary is echoed.
+fn assert_refused_unwritten(root: &Path, cases: &Path, canary: &str) {
+    let out = root.join("out");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    let result = run_bin(&args);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains(canary), "{stderr}");
+    // Rollback may leave the empty case directory; no file may remain.
+    let mut files = Vec::new();
+    files_under(&out, &mut files);
+    files.retain(|path| !path.ends_with(".kb-baseline-prepare.lock"));
+    assert!(files.is_empty(), "written: {files:?}");
 }
 
 #[test]
-fn a_finished_prepare_leaves_no_lock_behind() {
+fn a_canary_with_a_newline_in_a_permitted_field_is_refused_before_writing() {
+    // Serialized, the newline reads `\n`; parsing the JSON restores the canary.
     let (_dir, root) = tempdir();
-    let out = prepare(&root, &cases_in(&root));
-    assert!(!out.join(".kb-baseline-prepare.lock").exists());
+    let cases = cases_in(&root);
+    let canary = "line one\nline two";
+    let case = cases.join(CASE);
+    edit_json(&case.join("external.json"), |v| {
+        v["evidence"][1]["canaries"] = json!([canary]);
+    });
+    edit_json(&case.join("case.json"), |v| v["snapshot"] = json!(canary));
+    assert_refused_unwritten(&root, &cases, "line one");
+}
+
+#[test]
+fn a_canary_equal_to_a_commit_date_in_unix_seconds_is_refused_before_writing() {
+    // Git writes the `init` step's date into the commit as `1767344400 +0000`.
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    edit_json(&cases.join(CASE).join("external.json"), |v| {
+        v["evidence"][1]["canaries"] = json!(["1767344400"]);
+    });
+    assert_refused_unwritten(&root, &cases, "1767344400");
+}
+
+#[test]
+fn a_canary_equal_to_a_commit_date_as_written_is_refused_before_writing() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    edit_json(&cases.join(CASE).join("external.json"), |v| {
+        v["evidence"][1]["canaries"] = json!(["2026-01-02T09:00:00Z"]);
+    });
+    assert_refused_unwritten(&root, &cases, "2026-01-02T09:00:00Z");
 }
 
 #[test]

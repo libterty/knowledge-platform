@@ -135,6 +135,9 @@ fn source_texts(
         texts.push(("step name", step.name.clone()));
         texts.push(("branch name", step.branch.clone()));
         texts.push(("commit message", step.message.clone()));
+        // Git writes the date into the author and committer lines as Unix seconds.
+        texts.push(("commit date", step.date.as_str().to_owned()));
+        texts.push(("commit date", step.date.unix_seconds().to_string()));
         texts.extend(
             step.delete
                 .iter()
