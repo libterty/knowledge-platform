@@ -173,6 +173,20 @@ fn load_cases(cases_dir: &Path) -> Result<Vec<LoadedCase>, Error> {
 /// exists. A path that was free during the check and is taken by the time it is created (a link
 /// swapped in, say) is refused instead of followed.
 fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
+    // On a case-insensitive file system an existing `Case-A/` takes the place of `case-a/`: the
+    // files would land under another name and cleanup would not recognise them. Check before
+    // creating anything.
+    if let Some(dir) = targets
+        .iter()
+        .flat_map(|t| [t.dir.parent(), Some(t.dir.as_path())])
+        .flatten()
+        .find(|dir| dir.exists() && !dir.canonicalize().is_ok_and(|now| now == *dir))
+    {
+        return Err(Error::new(
+            dir.display(),
+            "output directory resolves to another path (letter case or a link)",
+        ));
+    }
     for (at, target) in targets.iter().enumerate() {
         if target.existed {
             continue;
@@ -348,8 +362,9 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
 /// files, and everything the build wrote into the repository. The repository is a pure function of
 /// the fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
 /// metadata, every file's path and content), not by decoding git's objects. Written to the
-/// repository but not from the fixture: only the init branch name `main` and the step dates and
-/// SHAs. The error names the place, never the value.
+/// repository but not from the fixture: only the init branch name `main`, the step dates and SHAs,
+/// and numeric index metadata; no reflog is written (see `gitbuild`). The error names the place,
+/// never the value.
 fn scan(case: &LoadedCase, built: &Built, texts: &[(&str, &str)]) -> Result<(), Error> {
     let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
     let found = texts

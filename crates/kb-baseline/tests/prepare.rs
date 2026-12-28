@@ -499,3 +499,36 @@ fn a_case_directory_that_is_a_symbolic_link_is_refused() {
     assert_eq!(run_bin(&args).status.code(), Some(1));
     assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
 }
+
+#[test]
+fn the_prepared_repository_keeps_no_reflog_with_the_operators_identity() {
+    // Checkouts are not given the fixture's identity, so a reflog would record the local user's
+    // name, login and host. The model reads `repo/.git`, so no reflog may be written at all.
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    for setup in ["local", "kb"] {
+        let logs = setup_dir(&out, setup).join("repo/.git/logs");
+        assert!(!logs.exists(), "{setup}: {} exists", logs.display());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_case_directory_that_differs_only_in_letter_case_is_refused_before_writing() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let out = root.join("out");
+    let other = out.join(CASE.to_uppercase());
+    std::fs::create_dir_all(&other).expect("mkdir");
+    // Only meaningful where the file system ignores case.
+    if !out.join(CASE).exists() {
+        return;
+    }
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    assert_eq!(run_bin(&args).status.code(), Some(1));
+    assert_eq!(std::fs::read_dir(&other).expect("read").count(), 0);
+}

@@ -231,6 +231,9 @@ impl<'a> Builder<'a> {
             ],
             &[],
         )?;
+        // Checkouts run without the fixture's identity, so a reflog would record the local user's
+        // name, login and host, and the reviewer model reads `.git`. Write no reflog at all.
+        self.git(&["config", "core.logAllRefUpdates", "false"], &[])?;
         let mut built: Vec<(String, String)> = Vec::new();
         for step in steps {
             let sha = self.apply(step, &built, sources)?;
