@@ -12,6 +12,7 @@ use crate::error::Error;
 use crate::git::Git;
 use crate::history::{History, Step};
 use crate::time::Timestamp;
+use crate::treecheck::{self, Tree};
 
 /// Name of the repository directory inside the output directory.
 pub const REPO_DIR: &str = "repo";
@@ -100,6 +101,7 @@ fn build_steps(
     steps: Vec<&Step>,
     screen: Option<&Screen<'_>>,
 ) -> Result<Built, Error> {
+    refuse_attributes(&steps)?;
     let sources = read_sources(&case.dir, &steps)?;
     let texts = match screen {
         Some(screen) => {
@@ -158,6 +160,51 @@ fn source_texts(
         }
     }
     Ok(texts)
+}
+
+/// A `.gitattributes` file (any case, any directory) lets git store other bytes than the fixture
+/// has: a working-tree encoding, line endings or a filter turn the text the screen read into other
+/// text in the blob. Refused before anything is written; the error names the fixture path only.
+fn refuse_attributes(steps: &[&Step]) -> Result<(), Error> {
+    for step in steps {
+        let hit = step.write.keys().find(|path| {
+            path.as_str()
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".gitattributes"))
+        });
+        if let Some(path) = hit {
+            return Err(Error::new(
+                format!("history.json step {:?} write", step.name),
+                format!(
+                    "{path}: a .gitattributes file is not allowed (git could store other bytes than the fixture has)"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The files each step's commit must hold, by step name: its parent's files with the step's writes
+/// and deletes applied, as the fixture's own bytes.
+fn expected_trees<'a>(steps: &[&'a Step], sources: &'a Sources) -> HashMap<&'a str, Tree<'a>> {
+    let mut trees: HashMap<&str, Tree<'_>> = HashMap::new();
+    for step in steps {
+        let mut tree = step
+            .parent
+            .as_deref()
+            .and_then(|parent| trees.get(parent))
+            .cloned()
+            .unwrap_or_default();
+        for (path, source) in &step.write {
+            let bytes = sources.get(source.as_str()).map_or(&[][..], Vec::as_slice);
+            tree.insert(path.as_str(), bytes);
+        }
+        for path in &step.delete {
+            tree.remove(path.as_str());
+        }
+        trees.insert(step.name.as_str(), tree);
+    }
+    trees
 }
 
 type Sources = HashMap<String, Vec<u8>>;
@@ -256,6 +303,12 @@ impl<'a> Builder<'a> {
         for step in steps {
             let sha = self.apply(step, &built, sources)?;
             built.push((step.name.clone(), sha));
+        }
+        let expected = expected_trees(steps, sources);
+        for (name, sha) in &built {
+            if let Some(tree) = expected.get(name.as_str()) {
+                treecheck::verify(&self.git, sha, tree)?;
+            }
         }
         let head = built
             .iter()

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::apart::apart_from_cases;
 use crate::case::{Frozen, LoadedCase, Recipient, RecipientKind};
 use crate::error::Error;
 use crate::external::Evidence;
@@ -174,27 +175,6 @@ fn planned_path(path: &Path) -> Result<PathBuf, Error> {
         .map_err(|err| Error::new(path.display(), err))?;
     planned.extend(rest.iter().rev());
     Ok(planned)
-}
-
-/// The output must not sit inside the cases (next to `labels.json` and `external.json`) or around
-/// them: whoever is handed the output directory must not be able to reach the answers.
-/// Each case directory is checked by its canonical path too, since a case entry may be a link.
-fn apart_from_cases<'p>(
-    out_dir: &Path,
-    case_paths: impl Iterator<Item = &'p Path>,
-) -> Result<(), Error> {
-    for path in case_paths {
-        let cases = path
-            .canonicalize()
-            .map_err(|err| Error::new(path.display(), err))?;
-        if out_dir.starts_with(&cases) || cases.starts_with(out_dir) {
-            return Err(Error::new(
-                out_dir.display(),
-                "the output directory must not be inside a case or the cases directory, or contain them",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Keeps a second `prepare` out of the same output directory while this one runs: its checks and
@@ -489,8 +469,10 @@ fn write_screened(
 
 /// Fails when any of `texts` holds a canary of a record the internal recipients may not see, before
 /// it is written. The evidence fields are filtered one by one; this covers the rest: `diff.patch`,
-/// and everything the build writes into the repository. The repository is a pure function of the
-/// fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
+/// and everything the build writes into the repository. The repository is built from the fixture,
+/// a fixture may not write `.gitattributes` (git could convert what it stores), and after the build
+/// every tree is verified byte for byte against the fixture (`treecheck`), so its text is checked at
+/// the source (`Built::texts`: step and branch names, commit
 /// metadata including each step's date as written and as Unix seconds, every file's path and
 /// content), not by decoding git's objects. Written to the repository but not from the fixture:
 /// only the init branch name `main`, the step SHAs, and the booleans `git init` probes from the

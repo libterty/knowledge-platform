@@ -599,7 +599,7 @@ fn edit_json(path: &Path, change: impl FnOnce(&mut Value)) {
 }
 
 /// Runs `prepare` expecting a refusal, and checks nothing was written and no canary is echoed.
-fn assert_refused_unwritten(root: &Path, cases: &Path, canary: &str) {
+fn assert_refused_unwritten(root: &Path, cases: &Path, canary: &str) -> String {
     let out = root.join("out");
     let args = [
         "prepare",
@@ -615,6 +615,7 @@ fn assert_refused_unwritten(root: &Path, cases: &Path, canary: &str) {
     files_under(&out, &mut files);
     files.retain(|path| !path.ends_with(".kb-baseline-prepare.lock"));
     assert!(files.is_empty(), "written: {files:?}");
+    stderr.into_owned()
 }
 
 #[test]
@@ -709,4 +710,32 @@ fn a_case_that_links_into_the_output_directory_is_refused() {
     assert_eq!(run_bin(&args).status.code(), Some(1));
     assert!(!real.join("kb").exists());
     assert!(!real.join("local").exists());
+}
+
+/// Adds a write of `content` to `target` in the head step of the copied case.
+fn add_write(cases: &Path, target: &str, content: &str) {
+    let case = cases.join(CASE);
+    std::fs::write(case.join("files/extra.txt"), content).expect("write fixture");
+    edit_json(&case.join("history.json"), |v| {
+        let steps = v["steps"].as_array_mut().expect("steps");
+        let head = steps
+            .iter_mut()
+            .find(|s| s["name"] == "head")
+            .expect("head");
+        head["write"][target] = json!("files/extra.txt");
+    });
+}
+
+#[test]
+fn a_fixture_that_writes_gitattributes_is_refused_before_writing() {
+    // `working-tree-encoding=UTF-7` makes git store `RSTR-17-1` for the fixture text
+    // `+AFIAUwBUAFI--17-1`, so the screen would have checked other bytes than the blob holds.
+    for target in [".gitattributes", "sub/.GitAttributes"] {
+        let (_dir, root) = tempdir();
+        let cases = cases_in(&root);
+        add_write(&cases, target, "* working-tree-encoding=UTF-7\n");
+        let stderr = assert_refused_unwritten(&root, &cases, "RSTR-17-1");
+        assert!(stderr.contains(target), "{stderr}");
+        assert!(!stderr.contains("UTF-7"), "{stderr}");
+    }
 }

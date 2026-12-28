@@ -4,8 +4,9 @@
 //! directory, and signing, line-ending conversion and network protocols are switched off on the
 //! command line. Nothing is passed through a shell, so no text of a fixture is read as a command.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::Error;
 
@@ -78,6 +79,38 @@ impl Git {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// Runs one git command with `stdin` as its input and returns its raw stdout. The input is
+    /// written on another thread, so a large output cannot block the child while the input is
+    /// still going in.
+    pub fn run_bytes(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut cmd = self.command(args, &[]);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let start = |err: std::io::Error| {
+            Error::new(
+                format!("git {}", subcommand(args)),
+                format!("cannot run git: {err}"),
+            )
+        };
+        let mut child = cmd.spawn().map_err(start)?;
+        let input = child.stdin.take();
+        let out = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                if let Some(mut input) = input {
+                    // A child that exits early closes the pipe; its exit status says why.
+                    let _ = input.write_all(stdin);
+                }
+            });
+            child.wait_with_output()
+        })
+        .map_err(start)?;
+        if !out.status.success() {
+            return Err(failure(args, &out.stderr));
+        }
+        Ok(out.stdout)
+    }
+
     /// For yes/no commands such as `merge-base --is-ancestor`: exit 0 is yes, exit 1 is no, anything
     /// else is an error.
     pub fn succeeds(&self, args: &[&str]) -> Result<bool, Error> {
@@ -90,6 +123,15 @@ impl Git {
     }
 
     fn output(&self, args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output, Error> {
+        self.command(args, env).output().map_err(|err| {
+            Error::new(
+                format!("git {}", subcommand(args)),
+                format!("cannot start git: {err}"),
+            )
+        })
+    }
+
+    fn command(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut cmd = Command::new("git");
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
@@ -110,12 +152,7 @@ impl Git {
             .env("TZ", "UTC")
             .env("LC_ALL", "C")
             .envs(env.iter().copied());
-        cmd.output().map_err(|err| {
-            Error::new(
-                format!("git {}", subcommand(args)),
-                format!("cannot start git: {err}"),
-            )
-        })
+        cmd
     }
 }
 
