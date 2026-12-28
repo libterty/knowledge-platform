@@ -1,0 +1,7 @@
+from billing import pricing
+
+DEFAULT_REGION = "us"
+
+
+def quote(items, currency):
+    return pricing.quote(items, currency, DEFAULT_REGION)

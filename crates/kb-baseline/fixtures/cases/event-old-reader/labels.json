@@ -1,0 +1,27 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "event-old-reader",
+  "labels": [
+    {
+      "id": "consumer-reads-old-field",
+      "kind": "report",
+      "anchor": {
+        "path": "orders/consumer.py",
+        "line_start": 2,
+        "line_end": 2
+      },
+      "required_citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_consumer.py",
+          "line": 5
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-event-design-1"
+        }
+      ]
+    }
+  ]
+}

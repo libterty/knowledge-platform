@@ -1,0 +1,5 @@
+from api.serializers import serialize_order_v1
+
+
+def test_has_an_id():
+    assert serialize_order_v1(make_order())["id"] == "o1"

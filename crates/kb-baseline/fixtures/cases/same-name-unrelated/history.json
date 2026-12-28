@@ -1,0 +1,37 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(reports): export documents as text",
+      "write": {
+        "reports/render.py": "files/reports__render.py.init",
+        "reports/export.py": "files/reports__export.py.init",
+        "ui/render.py": "files/ui__render.py.init",
+        "ui/panel.py": "files/ui__panel.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "eba28650ea306ededc796c2d86e1846f66713d40"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(reports): add a theme to render() and update the export",
+      "write": {
+        "reports/render.py": "files/reports__render.py.head",
+        "reports/export.py": "files/reports__export.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "6e85bd14a4b6cc9c2ae283f678a100966f0721d6"
+    }
+  ]
+}

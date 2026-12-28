@@ -1,0 +1,5 @@
+from billing.checkout import total
+
+
+def test_total_uses_the_cart_items():
+    assert total(make_cart()) == 30

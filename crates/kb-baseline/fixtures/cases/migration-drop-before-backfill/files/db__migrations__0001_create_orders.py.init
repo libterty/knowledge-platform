@@ -1,0 +1,2 @@
+def upgrade(db):
+    db.execute("CREATE TABLE orders (id INTEGER, legacy_status TEXT, status TEXT)")
