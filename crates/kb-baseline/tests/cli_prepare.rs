@@ -136,3 +136,119 @@ fn a_directory_named_differently_from_its_case_id_is_refused() {
     assert_eq!(result.status.code(), Some(1));
     assert!(stderr(&result).contains("the directory name is not the case id"));
 }
+
+/// Sets every step's `expected_sha` to what the build produces, so an edit to a step's message,
+/// author or files does not stop at the sha check. Probes into a scratch output directory.
+fn relock_shas(cases: &Path, scratch: &Path) {
+    let history = cases.join("gate-scenarios/history.json");
+    for round in 0..8 {
+        let probe = scratch.join(format!("probe-{round}"));
+        let text = stderr(&prepare(cases, &probe, &["--setup", "local"]));
+        let Some((_, rest)) = text.split_once("history.json step \"") else {
+            return;
+        };
+        let name = rest.split('"').next().expect("step name").to_owned();
+        let sha = rest
+            .split_once("the build produced ")
+            .and_then(|(_, tail)| tail.split_whitespace().next())
+            .expect("actual sha")
+            .to_owned();
+        edit_json(&history, |v| {
+            for step in v["steps"].as_array_mut().expect("steps") {
+                if step["name"] == json!(name) {
+                    step["expected_sha"] = json!(sha);
+                }
+            }
+        });
+    }
+    panic!("shas did not settle");
+}
+
+fn refuses_with_no_output(edit: impl FnOnce(&Path), canary: &str) {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    edit(&cases.join("gate-scenarios"));
+    relock_shas(&cases, &root.join("scratch"));
+    let out = root.join("out");
+    let result = prepare(&cases, &out, &[]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    let text = stderr(&result);
+    assert!(!text.contains(canary), "{text}");
+    assert!(!out.join("gate-scenarios/local").exists());
+    assert!(!out.join("gate-scenarios/kb").exists());
+}
+
+// RSTR-17-1 is a canary of a record the internal recipients may not see.
+#[test]
+fn a_canary_in_a_commit_message_fails_and_leaves_no_output() {
+    refuses_with_no_output(
+        |case| {
+            edit_json(&case.join("history.json"), |v| {
+                v["steps"][1]["message"] = json!("refactor(orders): see RSTR-17-1")
+            })
+        },
+        "RSTR-17-1",
+    );
+}
+
+#[test]
+fn a_canary_in_the_commit_author_fails_and_leaves_no_output() {
+    refuses_with_no_output(
+        |case| {
+            edit_json(&case.join("history.json"), |v| {
+                v["author"]["name"] = json!("RSTR-17-1")
+            })
+        },
+        "RSTR-17-1",
+    );
+}
+
+#[test]
+fn a_canary_in_a_file_fails_and_leaves_no_output() {
+    refuses_with_no_output(
+        |case| {
+            let file = case.join("files/producer.v2.py");
+            let mut text = std::fs::read_to_string(&file).expect("read");
+            text.push_str("# RSTR-17-1\n");
+            std::fs::write(&file, text).expect("write");
+        },
+        "RSTR-17-1",
+    );
+}
+
+#[test]
+fn a_canary_in_a_branch_name_fails_and_leaves_no_output() {
+    refuses_with_no_output(
+        |case| {
+            edit_json(&case.join("history.json"), |v| {
+                v["steps"][1]["branch"] = json!("RSTR-17-1")
+            })
+        },
+        "RSTR-17-1",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_empty_directory_keeps_its_permissions_after_a_failed_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    // A wrong sha fails inside the setup, after its directory was reused.
+    edit_json(&cases.join("gate-scenarios/history.json"), |v| {
+        v["steps"][1]["expected_sha"] = json!("2".repeat(40))
+    });
+    let out = root.join("out");
+    let local = out.join("gate-scenarios/local");
+    std::fs::create_dir_all(&local).expect("mkdir");
+    std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let result = prepare(&cases, &out, &[]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert!(local.is_dir());
+    assert_eq!(std::fs::read_dir(&local).expect("read").count(), 0);
+    let mode = std::fs::metadata(&local)
+        .expect("meta")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}

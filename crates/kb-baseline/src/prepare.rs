@@ -103,8 +103,48 @@ pub fn run(request: &Request<'_>) -> Result<Summary, Vec<String>> {
 
 fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
+    let cases = load_cases(request.cases_dir)?;
+    let mut targets = Vec::new();
+    for case in &cases {
+        for setup in request.setups {
+            let case_dir = request.out_dir.join(&case.case.id);
+            ensure_real_dir(&case_dir)?;
+            let dir = case_dir.join(setup.dir_name());
+            let existed = ensure_free(&dir)?;
+            targets.push(Target {
+                case,
+                setup: *setup,
+                dir,
+                existed,
+            });
+        }
+    }
+    claim(&targets)?;
+    for target in &targets {
+        if let Err(err) = prepare_one(target.case, target.setup, &target.dir) {
+            // Every target was claimed, so all of them are undone, including those not reached.
+            undo(targets.iter());
+            return Err(err);
+        }
+    }
+    Ok(Summary {
+        cases: cases.iter().map(|c| c.case.id.clone()).collect(),
+        setups: request.setups.to_vec(),
+    })
+}
+
+/// One setup directory to write.
+struct Target<'a> {
+    case: &'a LoadedCase,
+    setup: Setup,
+    dir: PathBuf,
+    /// The directory was there (empty) before this run.
+    existed: bool,
+}
+
+fn load_cases(cases_dir: &Path) -> Result<Vec<LoadedCase>, Error> {
     let mut cases = Vec::new();
-    for dir in case_dirs(request.cases_dir)? {
+    for dir in case_dirs(cases_dir)? {
         let case = LoadedCase::load(&dir)?;
         if dir.file_name().and_then(|n| n.to_str()) != Some(case.case.id.as_str()) {
             return Err(Error::new(
@@ -114,33 +154,51 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
         }
         cases.push(case);
     }
-    let mut targets = Vec::new();
-    for case in &cases {
-        for setup in request.setups {
-            let case_dir = request.out_dir.join(&case.case.id);
-            ensure_real_dir(&case_dir)?;
-            let dir = case_dir.join(setup.dir_name());
-            let existed = ensure_free(&dir)?;
-            targets.push((case, *setup, dir, existed));
+    Ok(cases)
+}
+
+/// Creates every missing setup directory now, with `create_dir`, which fails on anything that
+/// exists. A path that was free during the check and is taken by the time it is created (a link
+/// swapped in, say) is refused instead of followed.
+fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
+    for (at, target) in targets.iter().enumerate() {
+        if target.existed {
+            continue;
+        }
+        let made = target
+            .dir
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::create_dir(&target.dir));
+        if let Err(err) = made {
+            undo(targets.iter().take(at));
+            return Err(Error::new(target.dir.display(), err));
         }
     }
-    for (at, (case, setup, dir, _)) in targets.iter().enumerate() {
-        if let Err(err) = prepare_one(case, *setup, dir) {
-            // Best effort: undo every setup this run wrote, so a rerun is not refused. A directory
-            // that existed (empty) before the run is left empty, not removed.
-            for (_, _, written, existed) in targets.iter().take(at + 1) {
-                let _ = std::fs::remove_dir_all(written);
-                if *existed {
-                    let _ = std::fs::create_dir(written);
-                }
-            }
-            return Err(err);
+    Ok(())
+}
+
+/// Best effort: undoes what this run wrote, so a rerun is not refused. A directory this run created
+/// is removed; one that existed (empty) before the run is emptied and kept, with its permissions.
+fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) {
+    for target in targets {
+        if !target.existed {
+            let _ = std::fs::remove_dir_all(&target.dir);
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&target.dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let _ = if is_dir {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
         }
     }
-    Ok(Summary {
-        cases: cases.iter().map(|c| c.case.id.clone()).collect(),
-        setups: request.setups.to_vec(),
-    })
 }
 
 /// Ok when `dir` does not exist or is a real directory. A symbolic link here, or at the case level
@@ -173,6 +231,13 @@ fn ensure_free(dir: &Path) -> Result<bool, Error> {
 }
 
 fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error> {
+    // The targets were checked up front; a link swapped in since must not receive the files.
+    if let Some(parent) = dir.parent() {
+        ensure_real_dir(parent)?;
+    }
+    if !ensure_real_dir(dir)? {
+        return Err(Error::new(dir.display(), "output directory is gone"));
+    }
     let built = gitbuild::build_for_review(case, dir)?;
     built.check(&case.history)?;
     let diff = diff_patch(case, &built, &dir.join(gitbuild::REPO_DIR))?;
@@ -198,9 +263,73 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
             Setup::Kb => evidence_for(case),
         },
     };
+    let (input, template) = (json(&prepared)?, json(&template(case, setup))?);
     write(dir, "diff.patch", &diff)?;
-    write(dir, "input.json", &json(&prepared)?)?;
-    write(dir, "run.template.json", &json(&template(case, setup))?)
+    write(dir, "input.json", &input)?;
+    write(dir, "run.template.json", &template)?;
+    let texts = [
+        ("diff.patch", diff.as_str()),
+        ("input.json", input.as_str()),
+        ("run.template.json", template.as_str()),
+    ];
+    scan(case, &built, &dir.join(gitbuild::REPO_DIR), &texts)
+}
+
+/// Fails when anything the model will be given holds a canary of a record the internal recipients
+/// may not see. The evidence fields are filtered one by one; this covers the rest: the written
+/// files, and the repository's step and branch names, commit metadata, file paths and contents.
+/// The error names the place, never the value.
+fn scan(
+    case: &LoadedCase,
+    built: &Built,
+    repo: &Path,
+    texts: &[(&str, &str)],
+) -> Result<(), Error> {
+    let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
+    let names: Vec<&str> = built
+        .steps
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .chain(case.history.steps.iter().map(|step| step.branch.as_str()))
+        .collect();
+    let git = Git::read_only(repo)?;
+    let log = |format: &str| git.run(&["log", "--all", "--root", "--no-color", format], &[]);
+    let history = [
+        ("step and branch names", names.join("\n")),
+        (
+            "commit author and message",
+            log("--format=%an%n%ae%n%cn%n%ce%n%B")?,
+        ),
+        (
+            "file paths and contents in the repository",
+            git.run(
+                &[
+                    "log",
+                    "--all",
+                    "--root",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--text",
+                    "-p",
+                    "--format=",
+                ],
+                &[],
+            )?,
+        ),
+    ];
+    let found = texts
+        .iter()
+        .map(|(place, text)| (*place, *text))
+        .chain(history.iter().map(|(place, text)| (*place, text.as_str())))
+        .find(|(_, text)| !clean(text, &secrets));
+    match found {
+        Some((place, _)) => Err(Error::new(
+            "prepare",
+            format!("{place} holds text the internal recipients may not see"),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn json<T: Serialize>(value: &T) -> Result<String, Error> {
@@ -354,5 +483,27 @@ fn template(case: &LoadedCase, setup: Setup) -> ReviewOutput {
             tokens: None,
             cost_usd: None,
         },
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{Setup, prepare_one};
+    use crate::case::LoadedCase;
+
+    /// A setup directory that became a link after the up-front check must not receive the files.
+    #[test]
+    fn a_setup_directory_swapped_for_a_link_is_refused() {
+        let case_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cases/gates");
+        let case = LoadedCase::load(&case_dir).expect("case loads");
+        let root = tempfile::tempdir().expect("tempdir");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("mkdir");
+        let dir = root.path().join("local");
+        std::os::unix::fs::symlink(&elsewhere, &dir).expect("symlink");
+        let result = prepare_one(&case, Setup::Local, &dir);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
     }
 }
