@@ -5,6 +5,7 @@
     "provider_instance": "scm.example.invalid",
     "repository": "repo-17"
   },
+  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "binding": "tracker-east",
   "reason": "connector config changed (synthetic)"
 }

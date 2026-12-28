@@ -1,4 +1,4 @@
-//! The HTTP API: `POST /v1/query`, `POST /v1/ingest` and `POST /v1/revoke`.
+//! The HTTP API: `POST /v1/query`, `POST /v1/ingest`, `POST /v1/revoke` and `POST /v1/rebuild`.
 //!
 //! Each request is handled in the same order: authenticate from the header alone, then read the
 //! body up to a limit and a time, then decode and validate it, then authorize, then touch the data.
@@ -15,6 +15,7 @@
 mod error;
 mod ingest;
 mod query;
+mod rebuild;
 mod revoke;
 
 use crate::auth::{Principal, authenticate};
@@ -69,6 +70,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/query", post(query::handle))
         .route("/v1/ingest", post(ingest::handle))
         .route("/v1/revoke", post(revoke::handle))
+        .route("/v1/rebuild", post(rebuild::handle))
         .with_state(state)
 }
 

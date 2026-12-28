@@ -356,6 +356,14 @@ impl Record for RevokeResponse {
 pub struct RebuildRequest {
     pub schema: Tag<RebuildRequest>,
     pub repo: RepoRef,
+    /// The code revision the new snapshot is built for. Optional in the contract, required by the
+    /// service.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revision: Option<CodeRevision>,
     #[serde(
         default,
         deserialize_with = "crate::optional::present",

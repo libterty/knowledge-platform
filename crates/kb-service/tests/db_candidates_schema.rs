@@ -165,20 +165,14 @@ async fn a_candidate_has_the_columns_of_a_relation_but_no_generation() {
     let relations: Vec<_> = columns("relations")
         .await
         .into_iter()
-        .filter(|c| c.0 != "generation" && c.0 != "relation_pk")
+        .filter(|c| !["generation", "relation_pk", "identity_sha256"].contains(&c.0.as_str()))
         .collect();
-    // The location of a claim about a non-code object is optional: its four columns may be NULL,
-    // all four or none (see the next test).
+    // The location of a claim about a non-code object is optional in both tables: its four columns
+    // may be NULL, all four or none (see the next test). Since 0005 a relation can hold such an edge.
     let candidates: Vec<_> = columns("relation_candidates")
         .await
         .into_iter()
         .filter(|c| c.0 != "candidate_pk" && c.0 != "claim_set")
-        .map(|mut c| {
-            if ["path", "line_start", "line_end", "revision"].contains(&c.0.as_str()) {
-                c.2 = "NO".into();
-            }
-            c
-        })
         .collect();
     assert!(!relations.is_empty());
     assert_eq!(candidates, relations);

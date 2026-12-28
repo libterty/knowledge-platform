@@ -1,0 +1,244 @@
+#![cfg(feature = "db-tests")]
+// Test code: a failed unwrap is the failure report. clippy.toml only relaxes this inside #[test] functions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
+//! `POST /v1/rebuild` through the real router and a real database. The data is synthetic.
+
+mod common;
+use axum::Router;
+use axum::http::StatusCode;
+use common::TestDb;
+use common::http::{app, post, post_json};
+use kb_contract::schema_tag::decode;
+use kb_contract::{ErrorCode, ErrorResponse, RebuildResponse, SnapshotState};
+use serde_json::{Value, json};
+
+const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+struct World {
+    db: TestDb,
+    operator: String,
+    router: Router,
+}
+
+async fn world() -> World {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    db.binding(
+        repository,
+        "tracker-east",
+        ("tracker", "tracker-east.example.invalid"),
+        3600,
+    )
+    .await;
+    let operator = db.operator("tenant-a", repository).await;
+    let router = app(&db, 5000);
+    World {
+        db,
+        operator,
+        router,
+    }
+}
+
+fn request(repository: &str, extra: &Value) -> Value {
+    let mut request = json!({
+        "schema": "rebuild-request/v1",
+        "repo": {"org": "example-org", "provider_instance": "scm.example.invalid", "repository": repository},
+        "revision": SHA,
+        "reason": "connector config changed (synthetic)"
+    });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    request
+}
+
+async fn snapshots(w: &World) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM snapshots")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+fn error_code(body: &Value) -> ErrorCode {
+    decode::<ErrorResponse>(body).unwrap().error.code
+}
+
+#[tokio::test]
+async fn an_operator_gets_a_building_generation_and_a_queued_build() {
+    let w = world().await;
+    let (status, body) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: RebuildResponse = decode(&body).unwrap();
+    assert_eq!(response.generation, 1);
+    assert_eq!(response.state, SnapshotState::Building);
+
+    let (state, sha, binding): (String, String, Option<String>) =
+        sqlx::query_as("SELECT state, git_sha, requested_binding FROM snapshots")
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        (state.as_str(), sha.as_str(), binding),
+        ("building", SHA, None)
+    );
+    let jobs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE kind = 'build_snapshot' AND generation = 1 AND state = 'pending'",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 1);
+
+    // A second request is the next generation.
+    let (_, body) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(decode::<RebuildResponse>(&body).unwrap().generation, 2);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_binding_is_recorded_and_does_not_narrow_anything() {
+    let w = world().await;
+    let (status, body) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({"binding": "tracker-east"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let binding: Option<String> = sqlx::query_scalar("SELECT requested_binding FROM snapshots")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(binding.as_deref(), Some("tracker-east"));
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn only_an_operator_may_rebuild() {
+    let w = world().await;
+    let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    let binding: i64 = sqlx::query_scalar("SELECT binding_id FROM source_bindings")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    let tokens = [
+        w.db.reader("tenant-a", repository, &["review"], &["self"])
+            .await,
+        w.db.connector("tenant-a", binding).await,
+        w.db.policy("tenant-a", repository).await,
+    ];
+    for token in &tokens {
+        let (status, body) = post_json(
+            &w.router,
+            "/v1/rebuild",
+            Some(token),
+            &request("repo-17", &json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(error_code(&body), ErrorCode::Forbidden);
+    }
+    // No token, a wrong token.
+    let (status, _) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        None,
+        &request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some("nope"),
+        &request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(snapshots(&w).await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn another_tenant_and_an_unbound_repository_are_the_same_not_found() {
+    let w = world().await;
+    // Same names in another tenant, and another repository of the operator's own tenant.
+    let other =
+        w.db.repository("tenant-b", "example-org", "scm.example.invalid", "repo-99")
+            .await;
+    w.db.repository("tenant-a", "example-org", "scm.example.invalid", "repo-18")
+        .await;
+    let _ = other;
+    let mut bodies = Vec::new();
+    for name in ["repo-99", "repo-18", "repo-404"] {
+        let (status, bytes) = post(
+            &w.router,
+            "/v1/rebuild",
+            Some(&w.operator),
+            serde_json::to_vec(&request(name, &json!({}))).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+        bodies.push(bytes);
+    }
+    assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
+    assert_eq!(snapshots(&w).await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_request_without_a_revision_or_with_a_bad_one_is_refused() {
+    let w = world().await;
+    let mut no_revision = request("repo-17", &json!({}));
+    no_revision.as_object_mut().unwrap().remove("revision");
+    let bad = [
+        no_revision,
+        request("repo-17", &json!({"revision": "main"})),
+        request("repo-17", &json!({"revision": SHA.to_uppercase()})),
+        request("repo-17", &json!({"binding": "bad\u{0}binding"})),
+        json!({"schema": "rebuild-request/v1"}),
+        json!({"schema": "rebuild-request/v2"}),
+    ];
+    for body in &bad {
+        let (status, _) = post_json(&w.router, "/v1/rebuild", Some(&w.operator), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, _) = post(&w.router, "/v1/rebuild", Some(&w.operator), "not json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(snapshots(&w).await, 0);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused() {
+    let w = world().await;
+    let big = request("repo-17", &json!({"reason": "x".repeat(70 * 1024)}));
+    let (status, _) = post_json(&w.router, "/v1/rebuild", Some(&w.operator), &big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    w.db.finish().await;
+}

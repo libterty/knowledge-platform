@@ -31,7 +31,8 @@
 
 use super::evidence::EvidenceRow;
 use crate::TenantScope;
-use kb_contract::{Object, RepoRef, Timestamp};
+use crate::share::SqlRule;
+use kb_contract::{CODE_OBJECT_TYPES, Object, Recipient, RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
 use time::OffsetDateTime;
 
@@ -305,6 +306,297 @@ pub async fn find(
     let items = find_rows(scope, conn, filter).await?;
     let gaps = find_gaps(scope, conn, filter).await?;
     Ok(Found { items, gaps })
+}
+
+/// The most neighbor evidence one query shows, whatever `limit` asks for.
+pub const MAX_RELATED: u32 = 50;
+
+/// The most outgoing-edge evidence one query follows. Only evidence that passes the sharing rules
+/// for the recipients counts; a node with more such edges follows the first ones by evidence ID and
+/// the answer says `relations_truncated`.
+pub const MAX_EDGE_EVIDENCE: usize = 1000;
+
+/// The edges of one generation that touch a requested node at the end `$end_kind`/`$end_id`, as
+/// far as the reader may use them: the evidence the edge cites (`e`) passes every rule of
+/// [`FRESH_SQL`] (tenant, window, retention, permission age, revocation, purpose), the same as
+/// the evidence a query returns. An edge is visible only when its own evidence is, whichever end
+/// the node is. It also gives the settings the sharing rules decide with. Parameters as in
+/// [`RELATED_SQL`]. The hash next to each equality is what
+/// `relations_from_idx` and `relations_to_idx` hold.
+macro_rules! visible_edges {
+    ($end_kind:literal, $end_id:literal) => {
+        concat!(
+            "SELECT rel.evidence_id, rel.from_kind, rel.from_id, rel.to_kind, rel.to_id, \
+                    a.sensitivity, b.external_model, b.model_regions \
+             FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+             JOIN relations rel ON rel.generation = $9 \
+              AND hashtextextended(rel.", $end_kind, ", hashtextextended(rel.", $end_id, ", 0)) \
+                  = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+              AND rel.", $end_kind, " = n.kind AND rel.", $end_id, " = n.id \
+             JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
+             JOIN repositories r ON r.repository_id = rel.repository_id \
+             JOIN source_bindings b ON b.binding_id = e.binding_id ",
+            acl_join!(),
+            " WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(),
+            " AND NOT ", stale_expr!("$6"), " AND $7 = ANY(b.purposes)"
+        )
+    };
+}
+
+/// The evidence one hop from the requested nodes in a generation. For an edge that starts at a
+/// requested node, the evidence of the node it points to (type and native ID as the node's kind and
+/// ID; a code node only at the revision of the generation, see `$13`); for an edge that ends at
+/// one, the evidence that cites the edge. Both kinds of edge come from [`visible_edges`], so an
+/// edge counts only when its own evidence may be read, and the evidence found through it is read
+/// with the same rules as [`FRESH_SQL`] again. Parameters: `$1` to `$6` as in [`scope_where`], `$7`
+/// the purpose, `$8` evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs
+/// of the nodes, `$12` the limit, `$13` the revision the generation was built for, `$14` the code
+/// object types, `$15` the evidence of the outgoing edges that may be followed (see
+/// [`EDGE_SETTINGS_SQL`]). Each row also says through which edge evidence an outgoing neighbor was
+/// found (`via`, empty when the row cites an edge itself), so the caller can check that evidence
+/// again.
+///
+/// The edge lookups name the repository by the scope condition (through `r`) and refer to nothing
+/// of the outer query, so each runs once and the planner can start from the indexes. A subquery
+/// that referred to the outer repository row would run once per visible evidence row.
+const RELATED_SQL: &str = concat!(
+    "WITH citing AS (",
+    visible_edges!("to_kind", "to_id"),
+    "), pointed_to AS (",
+    visible_edges!("from_kind", "from_id"),
+    "), reached AS ( \
+        SELECT evidence_id, NULL::text AS via FROM citing \
+        UNION ALL \
+        SELECT e.evidence_id, p.evidence_id FROM pointed_to p \
+        JOIN repositories r ON ",
+    scope_where!(),
+    " JOIN evidence e ON e.repository_id = r.repository_id \
+         AND e.object_type = p.to_kind AND e.native_id = p.to_id \
+         AND (e.object_type <> ALL($14::text[]) OR e.revision = $13) \
+         WHERE p.evidence_id = ANY($15::text[]) \
+     ), neighbor AS ( \
+        SELECT evidence_id, \
+               CASE WHEN bool_or(via IS NULL) THEN ARRAY[]::text[] \
+                    ELSE array_agg(DISTINCT via) END AS via \
+        FROM reached GROUP BY evidence_id \
+     ) \
+     SELECT ",
+    effective_columns!(),
+    ", nb.via FROM neighbor nb \
+     JOIN evidence e ON e.evidence_id = nb.evidence_id \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND ",
+    window_where!(),
+    " AND ",
+    not_revoked!(),
+    " AND NOT ",
+    stale_expr!("$6"),
+    " AND $7 = ANY(b.purposes) AND NOT (e.evidence_id = ANY($8::text[])) \
+     ORDER BY e.evidence_id LIMIT $12"
+);
+
+/// `share::shareable` as a SQL condition over the settings of a piece of evidence, with the values
+/// of a [`SqlRule`] as parameters: the sensitivities, whether every recipient is a person, whether
+/// models are possible and their regions. The parity test keeps it the same as the Rust rule.
+macro_rules! shareable_where {
+    ($sensitivity:expr, $external:expr, $regions:expr, $levels:literal, $persons:literal, $models:literal, $model_regions:literal) => {
+        concat!(
+            "(",
+            $sensitivity,
+            " = ANY(",
+            $levels,
+            "::text[]) AND (",
+            $persons,
+            "::boolean OR (",
+            $models,
+            "::boolean AND ",
+            $external,
+            " AND ",
+            $model_regions,
+            "::text[] <@ ",
+            $regions,
+            ")))"
+        )
+    };
+}
+
+/// The sharing settings of the evidence of the outgoing edges of the requested nodes that may be
+/// shared with the recipients, from the same [`visible_edges`] as [`RELATED_SQL`], the first `$12`
+/// by evidence ID. The sharing rule is applied before the limit, so the bound counts only evidence
+/// the recipients may be told about. Parameters as in [`RELATED_SQL`] up to `$11`, then `$13` to
+/// `$16` the values of a [`SqlRule`].
+const EDGE_SETTINGS_SQL: &str = concat!(
+    "WITH pointed_to AS (",
+    visible_edges!("from_kind", "from_id"),
+    ") SELECT DISTINCT evidence_id FROM pointed_to WHERE ",
+    shareable_where!(
+        "sensitivity",
+        "external_model",
+        "model_regions",
+        "$13",
+        "$14",
+        "$15",
+        "$16"
+    ),
+    " ORDER BY evidence_id LIMIT $12"
+);
+
+/// Decides [`crate::share::shareable`] in the database with the same predicate the edge read uses, for the parity
+/// test. Not used by the service.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn shareable_in_sql(
+    conn: &mut PgConnection,
+    sensitivity: &str,
+    external_model: bool,
+    model_regions: &[String],
+    recipients: &[Recipient],
+) -> Result<bool, sqlx::Error> {
+    let rule = SqlRule::for_recipients(recipients);
+    sqlx::query_scalar(concat!(
+        "SELECT ",
+        shareable_where!(
+            "$1::text",
+            "$2::boolean",
+            "$3::text[]",
+            "$4",
+            "$5",
+            "$6",
+            "$7"
+        )
+    ))
+    .bind(sensitivity)
+    .bind(external_model)
+    .bind(model_regions)
+    .bind(&rule.sensitivities)
+    .bind(rule.every_recipient_is_a_person)
+    .bind(rule.models_possible)
+    .bind(&rule.model_regions)
+    .fetch_one(conn)
+    .await
+}
+
+/// A generation of a repository's snapshots, as the neighbor read needs it.
+#[derive(Debug, Clone, Copy)]
+pub struct Generation<'a> {
+    pub number: i64,
+    /// The revision it was built for: code evidence found through an edge must be at it.
+    pub git_sha: &'a str,
+}
+
+/// What [`find_related_rows`] looks around: the caller chooses which objects are nodes of the
+/// generation (see the handler: a code object at another revision is not).
+#[derive(Debug, Clone, Copy)]
+pub struct Neighborhood<'a> {
+    pub nodes: &'a [Object],
+    pub generation: Generation<'a>,
+    /// What was found directly, left out.
+    pub exclude: &'a [String],
+    /// Who the answer is for: the evidence of an outgoing edge must be shareable with all of them.
+    /// With none, no outgoing edge is followed and none is read.
+    pub recipients: &'a [Recipient],
+    /// How many shareable outgoing edges' evidence to follow (see [`MAX_EDGE_EVIDENCE`]).
+    pub max_edge_evidence: usize,
+}
+
+/// A neighbor, and the evidence of the outgoing edges it was found through.
+#[derive(Debug, sqlx::FromRow)]
+pub struct RelatedRow {
+    #[sqlx(flatten)]
+    pub row: EvidenceRow,
+    /// Empty when the row cites an edge itself. Otherwise the edge evidence that carried it, which
+    /// must pass the second check too before the row is shared.
+    pub via: Vec<String>,
+}
+
+/// What [`find_related_rows`] found.
+#[derive(Debug)]
+pub struct Related {
+    pub rows: Vec<RelatedRow>,
+    /// More outgoing-edge evidence than the bound: only the first was followed.
+    pub edges_truncated: bool,
+}
+
+/// The evidence of the outgoing edges that may be followed: those shareable with every recipient,
+/// chosen in SQL so the bound counts only them. Reads nothing when there is no recipient. The
+/// second result says the bound cut some off.
+async fn followable_edges(
+    conn: &mut PgConnection,
+    params: &ScopeParams,
+    filter: &Filter<'_>,
+    around: &Neighborhood<'_>,
+    ends: (&[&str], &[&str]),
+) -> Result<(Vec<String>, bool), sqlx::Error> {
+    if around.recipients.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let bound = i64::try_from(around.max_edge_evidence).unwrap_or(i64::MAX);
+    let rule = SqlRule::for_recipients(around.recipients);
+    let mut followable: Vec<String> = bind_scope!(sqlx::query_scalar(EDGE_SETTINGS_SQL), params)
+        .bind(filter.purpose)
+        .bind(around.exclude)
+        .bind(around.generation.number)
+        .bind(ends.0)
+        .bind(ends.1)
+        .bind(bound.saturating_add(1))
+        .bind(&rule.sensitivities)
+        .bind(rule.every_recipient_is_a_person)
+        .bind(rule.models_possible)
+        .bind(&rule.model_regions)
+        .fetch_all(conn)
+        .await?;
+    let cut = followable.len() > around.max_edge_evidence;
+    followable.truncate(around.max_edge_evidence);
+    Ok((followable, cut))
+}
+
+/// The evidence one hop from the nodes of `around`, at most `limit` rows, ordered by evidence ID.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find_related_rows(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+    around: &Neighborhood<'_>,
+    limit: u32,
+) -> Result<Related, sqlx::Error> {
+    if around.nodes.is_empty() || limit == 0 {
+        return Ok(Related {
+            rows: Vec::new(),
+            edges_truncated: false,
+        });
+    }
+    let params = ScopeParams::new(scope, filter.repo, filter.window)?;
+    let kinds: Vec<&str> = around
+        .nodes
+        .iter()
+        .map(|o| o.object_type.as_str())
+        .collect();
+    let ids: Vec<&str> = around.nodes.iter().map(|o| o.native_id.as_str()).collect();
+    let (followable, edges_truncated) =
+        followable_edges(&mut *conn, &params, filter, around, (&kinds, &ids)).await?;
+    let rows = bind_scope!(sqlx::query_as::<_, RelatedRow>(RELATED_SQL), params)
+        .bind(filter.purpose)
+        .bind(around.exclude)
+        .bind(around.generation.number)
+        .bind(&kinds)
+        .bind(&ids)
+        .bind(i64::from(limit))
+        .bind(around.generation.git_sha)
+        .bind(CODE_OBJECT_TYPES.as_slice())
+        .bind(&followable)
+        .fetch_all(conn)
+        .await?;
+    Ok(Related {
+        rows,
+        edges_truncated,
+    })
 }
 
 const RECHECK_SQL: &str = concat!(

@@ -71,7 +71,7 @@ async fn claim_next_returns_a_pending_row_and_nothing_when_the_queue_is_empty() 
     let (db, ids) = queue(1).await;
     let mut tx = db.worker.begin().await.unwrap();
     let job = claim_next(&mut tx).await.unwrap().unwrap();
-    assert_eq!(job.evidence_id, ids[0]);
+    assert_eq!(job.evidence_id.as_deref(), Some(ids[0].as_str()));
     assert_eq!(job.kind, "index");
     assert_eq!(job.attempts, 0);
     assert!(mark_done(&mut tx, job.outbox_id).await.unwrap());
@@ -96,7 +96,7 @@ async fn a_second_transaction_does_not_get_a_row_the_first_holds() {
     let a = claim_next(&mut first).await.unwrap().unwrap();
     let b = claim_next(&mut second).await.unwrap().unwrap();
     assert_ne!(a.outbox_id, b.outbox_id);
-    let mut seen = [a.evidence_id, b.evidence_id];
+    let mut seen = [a.evidence_id.unwrap(), b.evidence_id.unwrap()];
     seen.sort();
     let mut want = [ids[0].clone(), ids[1].clone()];
     want.sort();

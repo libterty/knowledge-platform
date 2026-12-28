@@ -245,6 +245,22 @@ impl TestDb {
         token
     }
 
+    /// An operator client of `repository`, who may ask for a rebuild. Returns its token.
+    pub async fn operator(&self, tenant: &str, repository: i64) -> String {
+        let (token, hash) = random_token_hash(&self.owner).await;
+        sqlx::query(
+            "INSERT INTO api_clients (tenant_key, kind, repository_id, token_sha256) \
+             VALUES ($1, 'operator', $2, $3)",
+        )
+        .bind(tenant)
+        .bind(repository)
+        .bind(hash)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        token
+    }
+
     /// Inserts a visible piece of evidence (`issue`, revision `1`, checked a minute ago, with a
     /// body and its first permission check) by hand, and returns its ID. `native_id` is unique per
     /// binding, which also makes the ID unique.

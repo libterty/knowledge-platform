@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/rebuild-request.schema.json",
   "title": "RebuildRequest",
-  "description": "Rebuild the snapshot of a repository, optionally for one binding.",
+  "description": "Build a new snapshot generation of a repository at one code revision. The schema leaves `revision` optional so a later version can default it; this service requires it and answers 400 without it. `binding` is recorded with the generation and does not narrow the build.",
   "type": "object",
   "properties": {
     "schema": {
@@ -10,6 +10,9 @@
     },
     "repo": {
       "$ref": "common.schema.json#/$defs/repo_ref"
+    },
+    "revision": {
+      "$ref": "common.schema.json#/$defs/code_revision"
     },
     "binding": {
       "type": "string",

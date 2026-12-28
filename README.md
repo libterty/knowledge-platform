@@ -48,6 +48,10 @@ The first milestone is a GitHub-only comparison of local and KB-assisted review.
 
 Decisions already made are recorded as ADRs: the [standalone service](design-docs/adr/0001-standalone-kb-service.md), the [versioned contract](design-docs/adr/0002-versioned-contract.md) and [permission checks and revocation](design-docs/adr/0003-permission-and-revocation.md). The [data flow](design-docs/data-flow.md) shows who reads and writes which data. [Operations](design-docs/operations.md) covers deployment, migrations, rollback and backup.
 
+### Snapshots
+
+An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code revision). The service numbers a new generation of the repository's relation graph and a worker builds it from the claims stored up to that moment, so a query can later repeat against the same generation. A reader pins a generation with `snapshot` or `revision`; a pinned query never reads past the generation's cutoff, still checks current permissions, and a revoked item disappears from it at once. A generation that is still building, missing, or for another revision answers with a gap, and a fenced or purged one answers with `snapshot_fenced` and no content. A query with objects also returns neighbor evidence one hop away in the graph, marked with the reason `relation`: for an edge that starts at a requested object, the evidence of the object it points to; for an edge that ends at one, the evidence that cites the edge. Code evidence is found only at the generation's revision. For an edge that starts at a requested object, the edge's own evidence must also pass the sharing rules for the recipients, and is checked again just before sharing; so a query without recipients never follows outgoing edges, and says nothing about it. Neighbors count against `limit` and are capped at 50; a cut by the cap is the gap `relations_truncated`. The graph is what was known at the generation's cutoff, so for a time before the cutoff, or a code object at another revision than the generation's, there are no neighbors and the gap is `relations_unavailable`. A snapshot fenced while a query runs returns no content (`snapshot_fenced`); a query that named no snapshot keeps what it found itself and gets `relations_unavailable` only when it had objects. A build that fails for good leaves its snapshot `building`; the owner clears it by fencing it.
+
 ## 繁體中文
 
 假設訂單事件把 `orderId` 改成 `order_id`，哪些程式還在讀舊欄位？平台會依指定版本找出相關程式碼和當初的設計決策，附上讀者有權查看的出處。如果接收端已經支援兩種欄位名稱，審查時就能排除這個疑慮。
@@ -64,3 +68,7 @@ Decisions already made are recorded as ADRs: the [standalone service](design-doc
 第一個里程碑是以同一份 GitHub 變更，比較純本機審查與使用 KB 的結果。審查工具仍可離線使用。後續才會接入 Jira、Azure DevOps、Confluence，以及經核准的 Slack 討論串和 LINE 訊息。
 
 已經拍板的決策寫在 ADR 裡：[獨立服務](design-docs/adr/0001-standalone-kb-service.md#繁體中文)、[有版本的契約](design-docs/adr/0002-versioned-contract.md#繁體中文)、[權限檢查與撤權](design-docs/adr/0003-permission-and-revocation.md#繁體中文)。誰能讀寫哪些資料，見[資料流](design-docs/data-flow.md#繁體中文)；部署、migration、回退和備份，見[維運](design-docs/operations.md#繁體中文)。
+
+### 快照
+
+維運人員可以要求重建（`POST /v1/rebuild`，帶上 repo 和程式碼版本）。服務會替該 repo 的關聯圖編下一個世代，由背景 worker 依當時已存的宣告建出來，之後查詢就能對同一個世代重跑。讀取端用 `snapshot` 或 `revision` 指定世代：指定後的查詢不會讀到世代截止時間之後的資料，仍然套用當下的權限，被撤權的項目會立刻從結果消失。世代還在建置中、不存在，或對應的是別的版本時，回覆會帶缺口；已封存或已清除的世代回 `snapshot_fenced`，不含任何內容。查詢指定物件時，也會附上關聯圖中相隔一步的出處，理由標為 `relation`：關聯從查詢的物件出發時，附上它所指向物件的出處；關聯指向查詢的物件時，附上引用這條關聯的出處。程式碼出處只找世代建置時那個版本的。關聯從查詢的物件出發時，這條關聯自己的出處也要通過對收件對象的分享規則，並在分享前再檢查一次；所以沒有收件對象的查詢不會沿著出發的關聯走，也不回任何缺口。這些出處也算在 `limit` 內，最多 50 筆，被上限截掉時回缺口 `relations_truncated`。關聯圖反映世代截止時間當下已知的內容，所以查詢的時間早於截止時間，或程式碼物件的版本與世代的版本不同時，不附任何相鄰出處，並回缺口 `relations_unavailable`。查詢進行中快照被封存，就不回任何內容（`snapshot_fenced`）；沒有指定快照的查詢則保留自己找到的內容，只有查詢帶物件時才回 `relations_unavailable`。建置永久失敗的快照會停在 `building`，由擁有者將它封存來清掉。

@@ -1,16 +1,17 @@
 # Data flow and privileges
 
-[English](#english) · [繁體中文](#繁體中文) · [Design index](README.md) · [Issue #2](https://github.com/libterty/knowledge-platform/issues/2) · [Issue #3](https://github.com/libterty/knowledge-platform/issues/3)
+[English](#english) · [繁體中文](#繁體中文) · [Design index](README.md) · [Issue #2](https://github.com/libterty/knowledge-platform/issues/2) · [Issue #3](https://github.com/libterty/knowledge-platform/issues/3) · [Issue #9](https://github.com/libterty/knowledge-platform/issues/9)
 
-As implemented through migrations 0001–0004 (PRs #47–#51). Dashed lines are planned (snapshots and rebuild, issue #9).
+As implemented through migrations 0001–0005 (PRs #47–#51 and #54).
 
 ```mermaid
 flowchart LR
     CON[Connector client] -- "POST /v1/ingest" --> API
     RDR[Reader client] -- "POST /v1/query" --> API
     POL[Policy client] -- "POST /v1/revoke" --> API
-    OPR["Operator client (planned)"] -. "POST /v1/rebuild" .-> API
+    OPR[Operator client] -- "POST /v1/rebuild" --> API
     OWN[Owner] -- "kb-migrate, SQL as kb_owner" --> CFG
+    OWN -- "fence, purge (SQL)" --> SNP
 
     API["kb-api (role kb_api)"]
     WRK["kb-worker (role kb_worker)"]
@@ -24,7 +25,7 @@ flowchart LR
         REV["revocations, revoked_evidence"]
         OUT["outbox"]
         DER["evidence_search, relations"]
-        SNP["snapshots (planned)"]
+        SNP["snapshots"]
     end
 
     API -- read --> CFG
@@ -33,115 +34,127 @@ flowchart LR
     API -- "append, read" --> LIN
     API -- "append, read" --> CAN
     API -- "append, read" --> REV
-    API -- "enqueue index and purge" --> OUT
-    API -- "read search" --> DER
-    API -. "insert building" .-> SNP
+    API -- "enqueue index, purge, build_snapshot" --> OUT
+    API -- "read search and relations" --> DER
+    API -- "insert building, read" --> SNP
 
     WRK -- "read repositories only" --> CFG
     WRK -- "read; purge sets body NULL" --> EV
-    WRK -- "purge deletes" --> CAN
+    WRK -- "read newest sets; purge deletes" --> CAN
     WRK -- "read revoked_evidence" --> REV
     WRK -- "claim, update state" --> OUT
-    WRK -- "write index; purge deletes" --> DER
-    WRK -. "publish ready" .-> SNP
+    WRK -- "write index and relations; purge deletes" --> DER
+    WRK -- "read, publish ready" --> SNP
 ```
 
 ## English
 
 ### Who calls what
 
-Every client is a row in `api_clients`, found by the SHA-256 of its bearer token. Its tenant and binding or repository come from that row, never from the request. All three client kinds reach the database as `kb_api`: the database role separates the API from the worker and the owner, and the service code separates the client kinds.
+Every client is a row in `api_clients`, found by the SHA-256 of its bearer token. Its tenant and binding or repository come from that row, never from the request. All four client kinds reach the database as `kb_api`: the database role separates the API from the worker and the owner, and the service code separates the client kinds.
 
 | Principal | Bound to | Endpoint | Reads (through `kb_api`) | Writes (through `kb_api`) |
 |---|---|---|---|---|
 | Connector | one binding | `POST /v1/ingest` | `source_bindings`, `repositories` (policy epoch), `evidence`, `revocations`, `revoked_evidence`, `evidence_basis`, `claim_sets`, `relation_candidates` | appends `evidence`, `acl_checks`, `evidence_basis`, `claim_sets`, `relation_candidates`, `outbox` (`index`); `revoked_evidence` and `outbox` (`purge`) when the new evidence is already covered by a revocation |
-| Reader | one repository, its purposes and audiences | `POST /v1/query` | `repositories`, `source_bindings`, `evidence`, `acl_state`, `evidence_search`, `revoked_evidence` | nothing |
+| Reader | one repository, its purposes and audiences | `POST /v1/query` | `repositories`, `source_bindings`, `evidence`, `acl_state`, `evidence_search`, `revoked_evidence`, `snapshots`, `relations` | nothing |
 | Policy | one repository | `POST /v1/revoke` | `repositories`, `source_bindings`, `evidence`, `evidence_basis`, `revoked_evidence`, `revocations` (`revocation_id`, `policy_epoch` of its own insert) | appends `revocations` (the trigger raises `repositories.policy_epoch`), `revoked_evidence`, `outbox` (`purge`) |
-| Operator (planned) | one repository | `POST /v1/rebuild` | — | a `building` row in `snapshots` and a `build_snapshot` job |
+| Operator | one repository | `POST /v1/rebuild` | `repositories` | a `building` row in `snapshots` (the trigger takes the next `repositories.last_generation`) and an `outbox` job `build_snapshot` for it, in one transaction |
 | Org operator | — | none | No endpoint exists. Inventory and health are not built. | — |
-| `kb-worker` | — | outbox | `outbox`, `repositories`, `evidence`, `revoked_evidence` | `evidence_search`; `outbox` state; `purge_evidence()` deletes derived rows of revoked evidence |
-| Owner | — | `kb-migrate`, SQL | everything | schema; `repositories`, `source_bindings`, `api_clients` (there is no endpoint for them) |
+| `kb-worker` | — | outbox | `outbox`, `repositories`, `evidence`, `revoked_evidence`, `snapshots`, `claim_sets`, `relation_candidates` | `evidence_search`; `relations` of the generation it builds; `snapshots` state `ready`; `outbox` state; `purge_evidence()` deletes derived rows of revoked evidence |
+| Owner | — | `kb-migrate`, SQL | everything | schema; `repositories`, `source_bindings`, `api_clients` (there is no endpoint for them); fences and purges `snapshots` ([operations](operations.md#snapshots)) |
 
-Only the reader endpoint returns content. A reader gets an excerpt only after the second permission check and the sharing rules ([ADR 0003](adr/0003-permission-and-revocation.md)). The connector and policy endpoints return IDs, statuses and the policy epoch.
+Only the reader endpoint returns content. A reader gets an excerpt only after the second permission check and the sharing rules ([ADR 0003](adr/0003-permission-and-revocation.md)). The connector and policy endpoints return IDs, statuses and the policy epoch; the rebuild endpoint returns the new generation and the state `building`.
 
-`relations` has no writer yet. `kb_worker` holds the grant; the job that builds relations from the newest claim sets is part of the planned snapshot build.
+A rebuild names a repository, a code revision (required) and optionally a binding. The binding is stored in `snapshots.requested_binding` and does not narrow the build: the worker builds the whole repository. The reason in the request is neither stored nor logged.
+
+The worker builds the relations of a generation from the claims stored up to its cutoff: for each piece of evidence recorded at or before the cutoff and not revoked, the newest claim set recorded at or before the cutoff. An edge with a location counts only where its revision is the snapshot's `git_sha`; an edge without one always counts. Variants of one edge become one relation: the highest confidence, then the strongest resolution. At the end the worker takes the repository's shared lock, purges the evidence of this generation that was revoked while it built, and sets the snapshot `ready`. A ready generation gets no new relations, but a revocation's purge still deletes the relations of revoked evidence from every generation.
+
+A reader with objects in its query also gets the evidence one hop away in the generation it reads, at most 50 items: for an edge that starts at a requested object, the evidence of the object it points to; for an edge that ends at one, the evidence that cites the edge. The edge counts only when the evidence that cites it passes the same read checks (tenant, time window, retention, permission age, revocation, purpose) as any evidence a reader gets, but not the fresh-clock recheck at that point; so does the evidence found through it. For an edge that starts at a requested object, that evidence must also pass the sharing rules for the request's recipients (a sensitivity that allows excerpts, at least one recipient, and for a model recipient a binding with `external_model` and the region listed), because the answer would otherwise tell the recipient a link that only that evidence states. The sharing rules are applied in the query that reads these edges, before the bound: only the first 1,000 edge-evidence rows (by evidence ID) that pass them are followed, and edge evidence that fails them is not counted. If there are more that pass, the rest are not followed and the answer has the gap `relations_truncated`, so the gap never depends on edges the recipients may not be told about. A query with no recipient never follows an outgoing edge, reads none of these settings and reports no gap. A neighbor whose edges all fail this is left out, with no gap. The evidence that carries each outgoing edge is checked again with the fresh clock, together with the returned rows and under the sharing settings it has then: a neighbor stays only if at least one of its edges' evidence still passes both, otherwise it is dropped, and the gap is `permission_unverified` when that is all the recheck dropped. Code evidence found through an edge must be at the revision the generation was built for.
 
 ### Database privileges
 
-From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on any table or function; the database-level revoke is deployment step 1 ([operations](operations.md#deploy)), not a migration. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`) and a caller cannot choose them.
+From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on any table or function; the database-level revoke is deployment step 1 ([operations](operations.md#deploy)), not a migration. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`, a snapshot's generation, state, cutoff and times) and a caller cannot choose them.
 
 | Table | `kb_api` | `kb_worker` | Guard beyond grants |
 |---|---|---|---|
-| `repositories` | SELECT | SELECT | `policy_epoch` changes only by one, only from the trigger on `revocations` |
+| `repositories` | SELECT | SELECT | `policy_epoch` changes only by one, only from the trigger on `revocations`; `last_generation` changes only by one, only from the trigger on `snapshots` |
 | `source_bindings` | SELECT | — | `binding_key` and `repository_id` cannot change |
-| `api_clients` | SELECT | — | stores token hashes only |
+| `api_clients` | SELECT | — | stores token hashes only; `kind` is `connector`, `reader`, `policy` or `operator` |
 | `evidence` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | `kb_api` can only insert; no application role can update or delete (no trigger, so the owner can); only `purge_evidence()` sets `body` to `NULL` |
 | `acl_checks` | SELECT, INSERT (cols, not `recorded_at`) | — | `kb_api` can only insert; no application role can update or delete (no trigger, so the owner can) |
 | `acl_state` | SELECT | — | written only by the trigger on `acl_checks` |
-| `outbox` | INSERT (`repository_id`, `kind`, `evidence_id`) | SELECT, UPDATE (`state`, `attempts`, `available_at`, `last_error_code`, `updated_at`) | `last_error_code` holds a short code, never source text |
+| `outbox` | INSERT (`repository_id`, `kind`, `evidence_id`, `generation`) | SELECT, UPDATE (`state`, `attempts`, `available_at`, `last_error_code`, `updated_at`) | a `build_snapshot` job names a generation and no evidence, every other kind the reverse; one build job per generation; `last_error_code` holds a short code, never source text |
 | `evidence_search` | SELECT | SELECT, INSERT, UPDATE (`tsv`, `indexed_at`) | — |
-| `relations` | SELECT | SELECT, INSERT | — |
+| `relations` | SELECT | SELECT, INSERT | the identity is a generated SHA-256 of the edge's columns, unique per repository and generation; a location is all present or all absent; no application role can delete, `purge_evidence()` does |
+| `snapshots` | SELECT, INSERT (`repository_id`, `git_sha`, `requested_binding`) | SELECT, UPDATE (`state`, `published_at`) | the generation comes from a trigger; what a snapshot is built from cannot change; only `building` → `ready` (a member of `kb_worker`, which also sets `published_at`), `building` or `ready` → `fenced` and `fenced` → `purged` (a member of `kb_owner` that is not a member of `kb_worker`); no DELETE or TRUNCATE, owner included |
 | `revocations` | SELECT (all but `reason`), INSERT (cols, not `policy_epoch`, `recorded_at`) | — | no UPDATE, DELETE or TRUNCATE, owner included |
 | `revoked_evidence` | SELECT, INSERT | SELECT | no UPDATE, DELETE or TRUNCATE, owner included |
 | `evidence_basis` | SELECT, INSERT | — | no UPDATE, DELETE or TRUNCATE, owner included |
-| `claim_sets` | SELECT, INSERT | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
+| `claim_sets` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
 | `relation_candidates` | SELECT, INSERT (cols, not `candidate_pk`) | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
 
 | Function | Who may execute | What it does |
 |---|---|---|
-| `purge_evidence(text)` | `kb_worker` (and its owner) | runs as owner; on revoked evidence only, deletes the search entry, relations, candidates and claim sets and sets `body` to `NULL` |
-| Trigger and check functions (`acl_checks_fold_into_state`, `revocations_take_epoch`, `repositories_keep_epoch`, `source_bindings_keep_identity`, `candidates_keep_until_revoked`, `array_has_no_duplicates`, append-only guards) | nobody calls them directly | fold permission checks into `acl_state`; take the next policy epoch and refuse any other change to it; keep a binding's key and repository fixed; allow deleting candidates and claim sets only once their evidence is revoked; refuse duplicate list entries; refuse changes to append-only rows |
+| `purge_evidence(text)` | `kb_worker` (and its owner) | runs as owner; on revoked evidence only, deletes the search entry, relations (of every generation), candidates and claim sets and sets `body` to `NULL` |
+| `relation_identity_part(text)` | `kb_worker` (and its owner) | encodes one column for the identity hash of a relation, so the role that inserts relations can compute the generated column; reads nothing but its argument |
+| `snapshots_take_generation` (trigger) | nobody calls it directly | runs as owner, because `kb_api` cannot update `repositories`; raises `repositories.last_generation` by one and gives the new snapshot that number. Two snapshots of one repository wait for each other on the repository row, so numbers follow the commit order without gaps |
+| Other trigger and check functions (`acl_checks_fold_into_state`, `revocations_take_epoch`, `repositories_keep_epoch`, `repositories_keep_generation`, `snapshots_keep_lifecycle`, `source_bindings_keep_identity`, `candidates_keep_until_revoked`, `array_has_no_duplicates`, append-only guards) | nobody calls them directly | fold permission checks into `acl_state`; take the next policy epoch and refuse any other change to it; refuse any change to the generation counter outside the snapshot trigger; allow only the snapshot state changes above, judged by the role of whoever makes the change; keep a binding's key and repository fixed; allow deleting candidates and claim sets only once their evidence is revoked; refuse duplicate list entries; refuse changes to append-only rows |
 
-`kb_owner` owns the schema and every table, so it holds every privilege. The triggers above stop it from changing the ledger, the lineage or a policy epoch by accident; as table owner it can still disable a trigger. The roles have no password in `scripts/db/init-roles.sql`, which is for local development and CI only.
-
-**Planned (snapshots and rebuild, issue #9).** Migration 0005 is expected to add an `operator` client kind, a `snapshots` table (`kb_api` inserts `building` rows; `kb_worker` publishes them as `ready`), a generation counter raised by a trigger like the policy epoch, and `build_snapshot` jobs in `outbox`. The worker would then write `relations` from the newest claim set of each piece of evidence that is not revoked. Update this section and the tables above when that migration merges.
+`kb_owner` owns the schema and every table, so it holds every privilege. The triggers above stop it from changing the ledger, the lineage, a policy epoch, the generation counter or a snapshot's history by accident; as table owner it can still disable a trigger. The roles have no password in `scripts/db/init-roles.sql`, which is for local development and CI only.
 
 ## 繁體中文
 
+以 migration 0001–0005（PR #47–#51 和 #54）的實作為準，資料流向見本頁最上方的圖。
+
 ### 誰呼叫什麼
 
-每個用戶端是 `api_clients` 裡的一列，用 bearer token 的 SHA-256 找出來。它的租戶、binding 或 repo 都從這一列讀出，不看請求內容。三種用戶端連資料庫時都是 `kb_api`：資料庫角色區分的是 API、worker 和 owner，三種用戶端之間由服務程式區分。
+每個用戶端是 `api_clients` 裡的一列，用 bearer token 的 SHA-256 找出來。它的租戶、binding 或 repo 都從這一列讀出，不看請求內容。四種用戶端連資料庫時都是 `kb_api`：資料庫角色區分的是 API、worker 和 owner，四種用戶端之間由服務程式區分。
 
 | 身分 | 綁定 | 端點 | 讀取（透過 `kb_api`） | 寫入（透過 `kb_api`） |
 |---|---|---|---|---|
 | Connector | 一個 binding | `POST /v1/ingest` | `source_bindings`、`repositories`（policy epoch）、`evidence`、`revocations`、`revoked_evidence`、`evidence_basis`、`claim_sets`、`relation_candidates` | 新增 `evidence`、`acl_checks`、`evidence_basis`、`claim_sets`、`relation_candidates`、`outbox`（`index`）；新證據已在撤權範圍內時，另外新增 `revoked_evidence` 和 `outbox`（`purge`） |
-| Reader | 一個 repo，以及允許的用途和收件對象 | `POST /v1/query` | `repositories`、`source_bindings`、`evidence`、`acl_state`、`evidence_search`、`revoked_evidence` | 無 |
+| Reader | 一個 repo，以及允許的用途和收件對象 | `POST /v1/query` | `repositories`、`source_bindings`、`evidence`、`acl_state`、`evidence_search`、`revoked_evidence`、`snapshots`、`relations` | 無 |
 | Policy | 一個 repo | `POST /v1/revoke` | `repositories`、`source_bindings`、`evidence`、`evidence_basis`、`revoked_evidence`、`revocations`（自己新增那一列的 `revocation_id`、`policy_epoch`） | 新增 `revocations`（trigger 會把 `repositories.policy_epoch` 加一）、`revoked_evidence`、`outbox`（`purge`） |
-| Operator（規劃中） | 一個 repo | `POST /v1/rebuild` | — | `snapshots` 一列 `building`，以及一個 `build_snapshot` 工作 |
+| Operator | 一個 repo | `POST /v1/rebuild` | `repositories` | 在同一個交易裡新增 `snapshots` 一列 `building`（trigger 會取 `repositories.last_generation` 的下一號），以及這一列的 `outbox` 工作 `build_snapshot` |
 | 組織管理者 | — | 無 | 還沒有端點，盤點和健康狀態都還沒做。 | — |
-| `kb-worker` | — | outbox | `outbox`、`repositories`、`evidence`、`revoked_evidence` | `evidence_search`；`outbox` 狀態；`purge_evidence()` 刪除已撤銷證據的衍生資料 |
-| Owner | — | `kb-migrate`、SQL | 全部 | schema；`repositories`、`source_bindings`、`api_clients`（這三張表沒有端點可以寫） |
+| `kb-worker` | — | outbox | `outbox`、`repositories`、`evidence`、`revoked_evidence`、`snapshots`、`claim_sets`、`relation_candidates` | `evidence_search`；正在建置的世代的 `relations`；把 `snapshots` 改成 `ready`；`outbox` 狀態；`purge_evidence()` 刪除已撤銷證據的衍生資料 |
+| Owner | — | `kb-migrate`、SQL | 全部 | schema；`repositories`、`source_bindings`、`api_clients`（這三張表沒有端點可以寫）；封存和清除 `snapshots`（見[維運](operations.md#快照)） |
 
-只有 reader 端點會回傳內容。reader 要通過第二次權限檢查和分享規則，才拿得到摘錄（[ADR 0003](adr/0003-permission-and-revocation.md#繁體中文)）。connector 和 policy 端點只回 ID、狀態和 policy epoch。
+只有 reader 端點會回傳內容。reader 要通過第二次權限檢查和分享規則，才拿得到摘錄（[ADR 0003](adr/0003-permission-and-revocation.md#繁體中文)）。connector 和 policy 端點只回 ID、狀態和 policy epoch；重建端點只回新的世代編號和狀態 `building`。
 
-`relations` 目前沒有程式寫入。`kb_worker` 有權限，但從最新宣告集合建出關係邊的工作，屬於規劃中的快照建置。
+重建請求要帶 repo 和程式碼版本（必填），binding 可以不帶。帶了的 binding 只記在 `snapshots.requested_binding`，不會縮小建置範圍：worker 一律建整個 repo。請求裡的原因不儲存，也不寫進 log。
+
+worker 依截止時間前已存的宣告建出一個世代的關係邊：每筆在截止時間前記錄、且沒有撤銷的證據，取它在截止時間前記錄的最新宣告集合。有位置的邊，只有版本等於快照的 `git_sha` 才算；沒有位置的邊一律算。同一條邊有多種寫法時只留一筆：信心最高的優先，其次是解析方式最可靠的。建完之後，worker 先取得 repo 的共用鎖，清掉這個世代裡、建置期間撤銷的證據，再把快照改成 `ready`。ready 的世代不會再多出關係邊，但撤權的 purge 仍會從所有世代刪掉已撤銷證據的關係邊。
+
+reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的證據，最多 50 筆：邊從查詢的物件出發時，附上它指向物件的證據；邊指向查詢的物件時，附上引用這條邊的證據。邊本身也要算數：引用這條邊的證據，要和 reader 拿到的其他證據一樣通過讀取檢查（租戶、時間窗、保存期限、權限檢查的時效、撤權、用途），但這一步不含用新時鐘做的第二次檢查；透過邊找到的證據也一樣。邊從查詢的物件出發時，這筆證據還要通過對這次請求收件對象的分享規則（敏感度允許摘錄、至少有一個收件對象，收件對象是模型時，binding 要開 `external_model` 且列出該區域）。否則回覆會把只有這筆證據才寫得出的關聯，告訴不該知道的收件對象。分享規則在讀這些邊的查詢裡、套用上限之前就先檢查：只追通過規則的前 1,000 筆邊證據（依證據 ID 排序），不通過的不計入。通過規則的超過 1,000 筆時，其餘的邊不追，回覆帶缺口 `relations_truncated`，所以缺口不會取決於收件對象不該知道的邊。沒有收件對象的查詢不會沿著出發的邊走，也不讀這些設定，不回缺口。所有邊都不通過時，指到的證據就不回，也不帶缺口。承載每條出發邊的證據，會和回覆的列一起用新時鐘再檢查一次，並採用當下的分享設定：鄰居只在至少一條邊的證據仍然兩者都通過時才保留，否則丟掉；若第二次檢查丟掉的只有這些，缺口是 `permission_unverified`。經由邊找到的程式碼證據，版本必須等於這個世代建置時的版本。
 
 ### 資料庫權限
 
-整理自 migration 0001–0004 的 `GRANT` 語句。`PUBLIC` 在資料表和函式上都沒有權限；資料庫層級的撤權是部署步驟 1 的工作（見[維運](operations.md#部署)），不在 migration 裡。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`），呼叫端不能自己指定。
+整理自 migration 0001–0005 的 `GRANT` 語句。`PUBLIC` 在資料表和函式上都沒有權限；資料庫層級的撤權是部署步驟 1 的工作（見[維運](operations.md#部署)），不在 migration 裡。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`、快照的世代編號、狀態、截止時間和各個時間），呼叫端不能自己指定。
 
 | 資料表 | `kb_api` | `kb_worker` | 權限以外的保護 |
 |---|---|---|---|
-| `repositories` | SELECT | SELECT | `policy_epoch` 只能由 `revocations` 上的 trigger 加一 |
+| `repositories` | SELECT | SELECT | `policy_epoch` 只能由 `revocations` 上的 trigger 加一；`last_generation` 只能由 `snapshots` 上的 trigger 加一 |
 | `source_bindings` | SELECT | — | `binding_key` 和 `repository_id` 不能改 |
-| `api_clients` | SELECT | — | 只存 token 雜湊 |
+| `api_clients` | SELECT | — | 只存 token 雜湊；`kind` 只能是 `connector`、`reader`、`policy` 或 `operator` |
 | `evidence` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | `kb_api` 只能新增，應用程式角色都不能修改或刪除（沒有 trigger，owner 仍然可以）；只有 `purge_evidence()` 會把 `body` 設成 `NULL` |
 | `acl_checks` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | — | `kb_api` 只能新增，應用程式角色都不能修改或刪除（沒有 trigger，owner 仍然可以） |
 | `acl_state` | SELECT | — | 只由 `acl_checks` 上的 trigger 寫入 |
-| `outbox` | INSERT（`repository_id`、`kind`、`evidence_id`） | SELECT、UPDATE（`state`、`attempts`、`available_at`、`last_error_code`、`updated_at`） | `last_error_code` 只放簡短代碼，不放來源文字 |
+| `outbox` | INSERT（`repository_id`、`kind`、`evidence_id`、`generation`） | SELECT、UPDATE（`state`、`attempts`、`available_at`、`last_error_code`、`updated_at`） | `build_snapshot` 工作只指定世代、不指定證據，其他工作正好相反；每個世代只有一個建置工作；`last_error_code` 只放簡短代碼，不放來源文字 |
 | `evidence_search` | SELECT | SELECT、INSERT、UPDATE（`tsv`、`indexed_at`） | — |
-| `relations` | SELECT | SELECT、INSERT | — |
+| `relations` | SELECT | SELECT、INSERT | 邊的識別值是資料庫用各欄位算出的 SHA-256，同一個 repo 的同一個世代裡不能重複；位置欄位要嘛全有、要嘛全空；應用程式角色都不能刪除，只有 `purge_evidence()` 會刪 |
+| `snapshots` | SELECT、INSERT（`repository_id`、`git_sha`、`requested_binding`） | SELECT、UPDATE（`state`、`published_at`） | 世代編號由 trigger 給；建置依據的欄位不能改；狀態只能 `building` → `ready`（`kb_worker` 的成員，`published_at` 同時由資料庫填上）、`building` 或 `ready` → `fenced`、`fenced` → `purged`（`kb_owner` 的成員，而且不是 `kb_worker` 的成員）；不能 DELETE、TRUNCATE，owner 也一樣 |
 | `revocations` | SELECT（`reason` 以外）、INSERT（指定欄位，不含 `policy_epoch`、`recorded_at`） | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
 | `revoked_evidence` | SELECT、INSERT | SELECT | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
 | `evidence_basis` | SELECT、INSERT | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
-| `claim_sets` | SELECT、INSERT | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |
+| `claim_sets` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |
 | `relation_candidates` | SELECT、INSERT（指定欄位，不含 `candidate_pk`） | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |
 
 | 函式 | 誰能執行 | 做什麼 |
 |---|---|---|
-| `purge_evidence(text)` | `kb_worker`（以及函式擁有者） | 以擁有者身分執行；只處理已撤銷的證據，刪除搜尋索引、關係邊、候選邊和宣告集合，並把 `body` 設成 `NULL` |
-| trigger 和檢查函式（`acl_checks_fold_into_state`、`revocations_take_epoch`、`repositories_keep_epoch`、`source_bindings_keep_identity`、`candidates_keep_until_revoked`、`array_has_no_duplicates`、只能新增的保護） | 不直接呼叫 | 把權限檢查併進 `acl_state`；取下一個 policy epoch，其他方式都不能改它；binding 的 key 和所屬 repo 不能改；證據撤銷後才能刪候選邊和宣告集合；清單不能有重複項目；拒絕修改只能新增的資料列 |
+| `purge_evidence(text)` | `kb_worker`（以及函式擁有者） | 以擁有者身分執行；只處理已撤銷的證據，刪除搜尋索引、關係邊（所有世代）、候選邊和宣告集合，並把 `body` 設成 `NULL` |
+| `relation_identity_part(text)` | `kb_worker`（以及函式擁有者） | 把一個欄位編碼成關係邊識別值的一段，新增關係邊的角色才算得出這個自動產生的欄位；除了參數，什麼都不讀 |
+| `snapshots_take_generation`（trigger） | 不直接呼叫 | 以擁有者身分執行，因為 `kb_api` 不能修改 `repositories`；把 `repositories.last_generation` 加一，當成新快照的世代編號。同一個 repo 的兩個快照會在 repo 那一列互相等待，所以編號依提交順序排列，不會跳號 |
+| 其他 trigger 和檢查函式（`acl_checks_fold_into_state`、`revocations_take_epoch`、`repositories_keep_epoch`、`repositories_keep_generation`、`snapshots_keep_lifecycle`、`source_bindings_keep_identity`、`candidates_keep_until_revoked`、`array_has_no_duplicates`、只能新增的保護） | 不直接呼叫 | 把權限檢查併進 `acl_state`；取下一個 policy epoch，其他方式都不能改它；世代計數器只能由快照的 trigger 改；快照狀態只能照上表變化，依變更者所屬的角色判斷；binding 的 key 和所屬 repo 不能改；證據撤銷後才能刪候選邊和宣告集合；清單不能有重複項目；拒絕修改只能新增的資料列 |
 
-`kb_owner` 擁有 schema 和所有資料表，所以有全部權限。上面的 trigger 可以防止它不小心改到撤權紀錄、衍生關係或 policy epoch；但身為資料表擁有者，它還是能停用 trigger。`scripts/db/init-roles.sql` 建立的角色沒有密碼，只供本機開發和 CI 使用。
-
-**規劃中（快照與重建，issue #9）。** 預計由 migration 0005 新增 `operator` 用戶端類型、`snapshots` 資料表（`kb_api` 新增 `building` 列，`kb_worker` 發布成 `ready`）、一個和 policy epoch 一樣由 trigger 遞增的世代計數器，以及 `outbox` 裡的 `build_snapshot` 工作。之後 worker 會從每筆未撤銷證據的最新宣告集合寫入 `relations`。這個 migration 合併後，要一併更新本節和上面的表格。
+`kb_owner` 擁有 schema 和所有資料表，所以有全部權限。上面的 trigger 可以防止它不小心改到撤權紀錄、衍生關係、policy epoch、世代計數器或快照的歷史；但身為資料表擁有者，它還是能停用 trigger。`scripts/db/init-roles.sql` 建立的角色沒有密碼，只供本機開發和 CI 使用。

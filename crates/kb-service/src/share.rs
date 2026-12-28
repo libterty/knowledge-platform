@@ -154,7 +154,53 @@ fn build_evidence(row: &EvidenceRow, ctx: &ShareContext<'_>) -> Result<Evidence,
 /// knows to be shareable do; `restricted`, `unknown` and any level it does not know do not, whoever
 /// the recipient is.
 fn excerpt_allowed_at(sensitivity: &str) -> bool {
-    matches!(sensitivity, "public" | "internal" | "confidential")
+    EXCERPT_SENSITIVITIES.contains(&sensitivity)
+}
+
+/// The sensitivity levels at which evidence may have an excerpt. [`excerpt_allowed_at`] and the SQL
+/// form of the rule ([`SqlRule`]) both read this list.
+const EXCERPT_SENSITIVITIES: [&str; 3] = ["public", "internal", "confidential"];
+
+/// [`shareable`] as values a SQL predicate can test, computed once from the recipients of a request.
+/// A statement that holds `sensitivity = ANY(sensitivities) AND (every_recipient_is_a_person OR
+/// (models_possible AND external_model AND model_regions <@ binding_model_regions))` decides what
+/// `shareable` decides, row by row; the parity test (`db_share_parity`) keeps the two the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlRule {
+    /// The sensitivity levels that allow an excerpt.
+    pub sensitivities: Vec<String>,
+    /// There is at least one recipient and each is a person: the binding's model settings do not matter.
+    pub every_recipient_is_a_person: bool,
+    /// There is at least one recipient that is not a person, and each of those names a region: the
+    /// binding must allow external models and list all of `model_regions`.
+    pub models_possible: bool,
+    /// The regions of the recipients that are not persons.
+    pub model_regions: Vec<String>,
+}
+
+impl SqlRule {
+    #[must_use]
+    pub fn for_recipients(recipients: &[Recipient]) -> Self {
+        let models: Vec<&Recipient> = recipients
+            .iter()
+            .filter(|r| r.recipient_type.as_str() != PERSON)
+            .collect();
+        let mut model_regions: Vec<String> = models
+            .iter()
+            .filter_map(|r| r.region.as_ref().map(|region| region.as_str().to_owned()))
+            .collect();
+        model_regions.sort_unstable();
+        model_regions.dedup();
+        Self {
+            sensitivities: EXCERPT_SENSITIVITIES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            every_recipient_is_a_person: !recipients.is_empty() && models.is_empty(),
+            models_possible: !models.is_empty() && models.iter().all(|r| r.region.is_some()),
+            model_regions,
+        }
+    }
 }
 
 /// The most characters of excerpt a response may hold: the request's value, or the default, never
@@ -172,8 +218,24 @@ pub fn excerpt_budget(max_excerpt_chars: Option<u32>) -> usize {
 /// receive it. Decided from metadata, before any body is read.
 #[must_use]
 pub fn excerpt_eligible(row: &EvidenceRow, recipients: &[Recipient]) -> bool {
-    excerpt_allowed_at(&row.sensitivity)
-        && recipients_allowed(recipients, row.external_model, &row.model_regions)
+    shareable(
+        &row.sensitivity,
+        row.external_model,
+        &row.model_regions,
+        recipients,
+    )
+}
+
+/// Whether evidence with these settings may be shared with every recipient: the rule an excerpt
+/// follows, also applied to the evidence behind an edge that brings a neighbor into an answer.
+#[must_use]
+pub fn shareable(
+    sensitivity: &str,
+    external_model: bool,
+    model_regions: &[String],
+    recipients: &[Recipient],
+) -> bool {
+    excerpt_allowed_at(sensitivity) && recipients_allowed(recipients, external_model, model_regions)
 }
 
 /// Where bodies come from: the database in the service, a stand-in in a test.
@@ -258,18 +320,30 @@ fn excerpt_for(
     Ok((Some(cut.to_owned()), None))
 }
 
-/// Builds the response items from rows that passed the second permission check.
+/// Builds the response items from rows that passed the second permission check, all for the
+/// reason of the context.
 #[must_use]
 pub fn share(rows: Vec<EvidenceRow>, ctx: &ShareContext<'_>) -> Shared {
+    share_by(rows, ctx, |_| ctx.reason)
+}
+
+/// Like [`share`], with the reason chosen per row: the rows of one response may be there for
+/// different reasons (asked for, or related to what was asked for).
+#[must_use]
+pub fn share_by<'r>(
+    rows: Vec<EvidenceRow>,
+    ctx: &ShareContext<'_>,
+    reason_of: impl Fn(&EvidenceRow) -> &'r str,
+) -> Shared {
     let mut remaining = excerpt_budget(ctx.max_excerpt_chars);
     let mut shared = Shared {
         items: Vec::with_capacity(rows.len()),
         gaps: Vec::new(),
         incomplete: false,
     };
-    let reason = parse(ctx.reason);
     for row in &rows {
-        let built = build_evidence(row, ctx).and_then(|evidence| Ok((evidence, reason.clone()?)));
+        let built =
+            build_evidence(row, ctx).and_then(|evidence| Ok((evidence, parse(reason_of(row))?)));
         let Ok((evidence, reason)) = built else {
             note_gap(&mut shared, GAP_ITEM_UNAVAILABLE);
             continue;
