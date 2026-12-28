@@ -555,3 +555,33 @@ fn the_prepared_index_holds_no_time_or_owner_of_the_run() {
         at += (62 + name_len + 8) / 8 * 8;
     }
 }
+
+#[test]
+fn a_second_prepare_into_the_same_output_directory_is_refused_while_one_runs() {
+    // Another run's lock in the output directory: this run must not write or clean anything there.
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+    std::fs::write(out.join(".kb-baseline-prepare.lock"), "").expect("lock");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    let result = run_bin(&args);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("lock"));
+    assert!(!out.join(CASE).exists());
+    assert!(
+        out.join(".kb-baseline-prepare.lock").exists(),
+        "the other run's lock was removed"
+    );
+}
+
+#[test]
+fn a_finished_prepare_leaves_no_lock_behind() {
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    assert!(!out.join(".kb-baseline-prepare.lock").exists());
+}

@@ -105,6 +105,7 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
     let cases = load_cases(request.cases_dir)?;
     let out_dir = canonical_out_dir(request.out_dir)?;
+    let _lock = OutLock::take(&out_dir)?;
     let mut targets = Vec::new();
     for case in &cases {
         for setup in request.setups {
@@ -142,6 +143,35 @@ fn canonical_out_dir(out: &Path) -> Result<PathBuf, Error> {
     }
     out.canonicalize()
         .map_err(|err| Error::new(out.display(), err))
+}
+
+/// Keeps a second `prepare` out of the same output directory while this one runs: its checks and
+/// its cleanup would otherwise act on directories this run is writing. Removed when dropped.
+struct OutLock(PathBuf);
+
+impl OutLock {
+    const NAME: &'static str = ".kb-baseline-prepare.lock";
+
+    fn take(out_dir: &Path) -> Result<Self, Error> {
+        let path = out_dir.join(Self::NAME);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|err| {
+                Error::new(
+                    path.display(),
+                    format!("cannot take the lock ({err}); another prepare may be running, or remove a stale lock"),
+                )
+            })?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for OutLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// One setup directory to write.
