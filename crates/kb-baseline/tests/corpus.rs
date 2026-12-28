@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 use common::{case_dir, crate_dir, git, read_json, run_bin, tempdir};
 use kb_baseline::case::{LoadedCase, RecipientKind};
 use kb_baseline::gitbuild;
-use kb_baseline::labels::Labels;
+use kb_baseline::labels::{LabelKind, Labels};
+use kb_baseline::review_output::ReviewOutput;
+use kb_baseline::score;
 use kb_baseline::visibility::can_see;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Cases of the corpus so far. The remaining ones are added with their runs.
 const CASES: [&str; 9] = [
@@ -348,4 +350,64 @@ fn the_synthetic_runs_trip_no_gate_and_the_report_says_they_are_synthetic() {
     ]);
     let md = String::from_utf8(md.stdout).expect("utf8");
     assert!(md.contains("Run sources: 18 synthetic, 0 model."), "{md}");
+}
+
+/// The kb run of the case with its findings and withdrawn concerns replaced.
+fn run_with(id: &str, findings: Value, withdrawn: Value) -> ReviewOutput {
+    let mut value = read_json(&runs_dir().join(id).join("kb.json"));
+    value["findings"] = findings;
+    value["withdrawn"] = withdrawn;
+    serde_json::from_value(value).expect("review output")
+}
+
+fn anchor_json(path: &impl serde::Serialize, line: u32) -> Value {
+    json!({"path": path, "rev": "step:head", "line": line})
+}
+
+#[test]
+fn a_finding_on_any_alternative_of_a_report_label_is_a_hit_and_a_withdrawn_concern_on_any_alternative_of_a_withdraw_label_counts()
+ {
+    let mut with_alternatives = 0;
+    for id in CASES {
+        let case = LoadedCase::load(&case_dir(id)).expect("loads");
+        let labels = Labels::load(&case).expect("labels");
+        for (at, label) in labels.labels.iter().enumerate() {
+            let anchors: Vec<_> = label.all_anchors().collect();
+            if anchors.len() < 2 || label.kind == LabelKind::Suppress {
+                continue;
+            }
+            with_alternatives += 1;
+            for anchor in anchors {
+                for line in [anchor.line_start, anchor.line_end] {
+                    let item = anchor_json(&anchor.path, line);
+                    let (findings, withdrawn) = if label.kind == LabelKind::Report {
+                        (
+                            json!([{"severity": "P1", "title": "t", "anchor": item, "citations": []}]),
+                            json!([]),
+                        )
+                    } else {
+                        (
+                            json!([]),
+                            json!([{"concern": "c", "anchor": item, "reason": "r", "citations": []}]),
+                        )
+                    };
+                    let output = run_with(id, findings, withdrawn);
+                    let s = score::run(&labels, &case.history, &output, 0, &[]);
+                    let missed = format!("label:{}", label.id);
+                    assert!(
+                        s.failures.iter().all(|f| f.at != missed),
+                        "{id}: label {at} is missed by a finding on one of its alternatives"
+                    );
+                    if label.kind == LabelKind::Report {
+                        assert_eq!(s.false_positives, 0, "{id}: label {at}");
+                        assert_eq!(s.hits, s.expected, "{id}: label {at}");
+                    } else {
+                        assert_eq!(s.withdrawn_hits, s.withdraw_expected, "{id}: label {at}");
+                    }
+                }
+            }
+        }
+    }
+    // alias-caller-broken, same-name-real-caller, event-old-reader, event-dual-reader.
+    assert!(with_alternatives >= 4, "{with_alternatives}");
 }

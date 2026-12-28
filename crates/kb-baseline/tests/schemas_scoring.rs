@@ -57,10 +57,48 @@ fn fixture_files_pass_schema_and_parse() {
     }
 }
 
+#[test]
+fn schema_and_parser_both_accept_alternatives_with_or_without_anchor() {
+    let alternative = json!([{"path": "a.py", "line_start": 1, "line_end": 2}]);
+    let mut both = labels_fixture();
+    both["labels"][0]["anchors"] = alternative.clone();
+    let mut only = both.clone();
+    only["labels"][0]
+        .as_object_mut()
+        .expect("object")
+        .remove("anchor");
+    for (name, value) in [("both", both), ("only anchors", only)] {
+        assert!(schema_for("labels").is_valid(&value), "{name}: schema");
+        assert!(rust_accepts("labels", &value), "{name}: parser");
+    }
+}
+
 type Mutation = (&'static str, fn(&mut Value));
 
-fn labels_mutations() -> Vec<Mutation> {
+fn alternative_mutations() -> Vec<Mutation> {
     vec![
+        ("empty anchors", |v| v["labels"][0]["anchors"] = json!([])),
+        ("no anchor and no anchors", |v| {
+            v["labels"][0]
+                .as_object_mut()
+                .expect("object")
+                .remove("anchor");
+        }),
+        ("unknown field in an alternative", |v| {
+            v["labels"][0]["anchors"] =
+                json!([{"path": "a.py", "line_start": 1, "line_end": 1, "extra": 1}]);
+        }),
+        ("line_start 0 in an alternative", |v| {
+            v["labels"][0]["anchors"] = json!([{"path": "a.py", "line_start": 0, "line_end": 1}]);
+        }),
+        ("escaping path in an alternative", |v| {
+            v["labels"][0]["anchors"] = json!([{"path": "../x", "line_start": 1, "line_end": 1}]);
+        }),
+    ]
+}
+
+fn labels_mutations() -> Vec<Mutation> {
+    let own: Vec<Mutation> = vec![
         ("unknown field", |v| v["extra"] = json!(1)),
         ("major version 2", |v| {
             v["schema"] = json!("kb-baseline.labels/v2")
@@ -101,7 +139,8 @@ fn labels_mutations() -> Vec<Mutation> {
         ("locator in a label citation", |v| {
             v["labels"][0]["required_citations"][1]["locator"] = json!("https://x.invalid");
         }),
-    ]
+    ];
+    own.into_iter().chain(alternative_mutations()).collect()
 }
 
 fn thresholds_mutations() -> Vec<Mutation> {
