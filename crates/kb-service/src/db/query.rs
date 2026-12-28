@@ -31,7 +31,7 @@
 
 use super::evidence::EvidenceRow;
 use crate::TenantScope;
-use kb_contract::{Object, RepoRef, Timestamp};
+use kb_contract::{CODE_OBJECT_TYPES, Object, RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
 use time::OffsetDateTime;
 
@@ -310,42 +310,58 @@ pub async fn find(
 /// The most neighbor evidence one query shows, whatever `limit` asks for.
 pub const MAX_RELATED: u32 = 50;
 
+/// The edges of one generation that touch a requested node at the end `$end_kind`/`$end_id`, as
+/// far as the reader may use them: the evidence the edge cites (`e`) passes every rule of
+/// [`FRESH_SQL`] (tenant, window, retention, permission age, revocation, purpose), the same as
+/// the evidence a query returns. An edge is visible only when its own evidence is, whichever end
+/// the node is. Parameters as in [`RELATED_SQL`]. The hash next to each equality is what
+/// `relations_from_idx` and `relations_to_idx` hold.
+macro_rules! visible_edges {
+    ($end_kind:literal, $end_id:literal) => {
+        concat!(
+            "SELECT rel.evidence_id, rel.from_kind, rel.from_id, rel.to_kind, rel.to_id \
+             FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+             JOIN relations rel ON rel.generation = $9 \
+              AND hashtextextended(rel.", $end_kind, ", hashtextextended(rel.", $end_id, ", 0)) \
+                  = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+              AND rel.", $end_kind, " = n.kind AND rel.", $end_id, " = n.id \
+             JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
+             JOIN repositories r ON r.repository_id = rel.repository_id \
+             JOIN source_bindings b ON b.binding_id = e.binding_id ",
+            acl_join!(),
+            " WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(),
+            " AND NOT ", stale_expr!("$6"), " AND $7 = ANY(b.purposes)"
+        )
+    };
+}
+
 /// The evidence one hop from the requested nodes in a generation. For an edge that starts at a
 /// requested node, the evidence of the node it points to (type and native ID as the node's kind and
-/// ID, any revision); for an edge that ends at one, the evidence that cites the edge. All of it is
-/// read with the same rules as [`FRESH_SQL`] (tenant, window, retention, permission age,
-/// revocation, purpose). Parameters: `$1` to `$6` as in [`scope_where`], `$7` the purpose, `$8`
-/// evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs of the nodes,
-/// `$12` the limit. The hash next to each equality is what `relations_from_idx` and
-/// `relations_to_idx` hold.
+/// ID; a code node only at the revision of the generation, see `$13`); for an edge that ends at
+/// one, the evidence that cites the edge. Both kinds of edge come from [`visible_edges`], so an
+/// edge counts only when its own evidence may be read, and the evidence found through it is read
+/// with the same rules as [`FRESH_SQL`] again. Parameters: `$1` to `$6` as in [`scope_where`], `$7`
+/// the purpose, `$8` evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs
+/// of the nodes, `$12` the limit, `$13` the revision the generation was built for, `$14` the code
+/// object types.
 ///
-/// The relation lookups sit in CTEs that name the repository by the same scope condition and refer
-/// to nothing of the outer query, so each runs once and the planner can start from the indexes.
-/// A subquery that referred to the outer repository row would run once per visible evidence row.
+/// The edge lookups name the repository by the scope condition (through `r`) and refer to nothing
+/// of the outer query, so each runs once and the planner can start from the indexes. A subquery
+/// that referred to the outer repository row would run once per visible evidence row.
 const RELATED_SQL: &str = concat!(
-    "WITH rr AS (SELECT r.repository_id FROM repositories r WHERE ",
-    scope_where!(),
-    "), citing AS ( \
-        SELECT DISTINCT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
-        JOIN rr ON true \
-        JOIN relations rel ON rel.repository_id = rr.repository_id AND rel.generation = $9 \
-         AND hashtextextended(rel.to_kind, hashtextextended(rel.to_id, 0)) \
-             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
-         AND rel.to_kind = n.kind AND rel.to_id = n.id \
-     ), pointed_to AS ( \
-        SELECT DISTINCT rel.to_kind AS kind, rel.to_id AS id \
-        FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
-        JOIN rr ON true \
-        JOIN relations rel ON rel.repository_id = rr.repository_id AND rel.generation = $9 \
-         AND hashtextextended(rel.from_kind, hashtextextended(rel.from_id, 0)) \
-             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
-         AND rel.from_kind = n.kind AND rel.from_id = n.id \
-     ), neighbor AS ( \
-        SELECT evidence_id FROM citing \
+    "WITH citing AS (",
+    visible_edges!("to_kind", "to_id"),
+    "), pointed_to AS (",
+    visible_edges!("from_kind", "from_id"),
+    "), neighbor AS ( \
+        SELECT DISTINCT evidence_id FROM citing \
         UNION \
-        SELECT e.evidence_id FROM pointed_to p JOIN rr ON true \
-        JOIN evidence e ON e.repository_id = rr.repository_id \
-         AND e.object_type = p.kind AND e.native_id = p.id \
+        SELECT e.evidence_id FROM pointed_to p \
+        JOIN repositories r ON ",
+    scope_where!(),
+    " JOIN evidence e ON e.repository_id = r.repository_id \
+         AND e.object_type = p.to_kind AND e.native_id = p.to_id \
+         AND (e.object_type <> ALL($14::text[]) OR e.revision = $13) \
      ) \
      SELECT ",
     effective_columns!(),
@@ -366,6 +382,14 @@ const RELATED_SQL: &str = concat!(
      ORDER BY e.evidence_id LIMIT $12"
 );
 
+/// A generation of a repository's snapshots, as the neighbor read needs it.
+#[derive(Debug, Clone, Copy)]
+pub struct Generation<'a> {
+    pub number: i64,
+    /// The revision it was built for: code evidence found through an edge must be at it.
+    pub git_sha: &'a str,
+}
+
 /// The evidence one hop from `nodes` in `generation`, at most `limit` rows, ordered by evidence ID,
 /// without the evidence in `exclude` (what was found directly). The caller chooses which objects
 /// are nodes of the generation (see the handler: a code object at another revision is not).
@@ -377,7 +401,7 @@ pub async fn find_related_rows(
     conn: &mut PgConnection,
     filter: &Filter<'_>,
     nodes: &[Object],
-    generation: i64,
+    generation: &Generation<'_>,
     exclude: &[String],
     limit: u32,
 ) -> Result<Vec<EvidenceRow>, sqlx::Error> {
@@ -390,10 +414,12 @@ pub async fn find_related_rows(
     bind_scope!(sqlx::query_as::<_, EvidenceRow>(RELATED_SQL), params)
         .bind(filter.purpose)
         .bind(exclude)
-        .bind(generation)
+        .bind(generation.number)
         .bind(&kinds)
         .bind(&ids)
         .bind(i64::from(limit))
+        .bind(generation.git_sha)
+        .bind(CODE_OBJECT_TYPES.as_slice())
         .fetch_all(conn)
         .await
 }

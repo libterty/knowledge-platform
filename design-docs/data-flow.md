@@ -69,7 +69,7 @@ A rebuild names a repository, a code revision (required) and optionally a bindin
 
 The worker builds the relations of a generation from the claims stored up to its cutoff: for each piece of evidence recorded at or before the cutoff and not revoked, the newest claim set recorded at or before the cutoff. An edge with a location counts only where its revision is the snapshot's `git_sha`; an edge without one always counts. Variants of one edge become one relation: the highest confidence, then the strongest resolution. At the end the worker takes the repository's shared lock, purges the evidence of this generation that was revoked while it built, and sets the snapshot `ready`. A ready generation gets no new relations, but a revocation's purge still deletes the relations of revoked evidence from every generation.
 
-A reader with objects in its query also gets the evidence one hop away in the generation it reads, at most 50 items: for an edge that starts at a requested object, the evidence of the object it points to; for an edge that ends at one, the evidence that cites the edge. Those items pass the same permission checks as the others.
+A reader with objects in its query also gets the evidence one hop away in the generation it reads, at most 50 items: for an edge that starts at a requested object, the evidence of the object it points to; for an edge that ends at one, the evidence that cites the edge. The edge counts only when the evidence that cites it passes the same checks (tenant, time window, retention, permission age, revocation, purpose) as any evidence a reader gets; so does the evidence found through it. Code evidence found through an edge must be at the revision the generation was built for.
 
 ### Database privileges
 
@@ -126,7 +126,7 @@ From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on a
 
 worker 依截止時間前已存的宣告建出一個世代的關係邊：每筆在截止時間前記錄、且沒有撤銷的證據，取它在截止時間前記錄的最新宣告集合。有位置的邊，只有版本等於快照的 `git_sha` 才算；沒有位置的邊一律算。同一條邊有多種寫法時只留一筆：信心最高的優先，其次是解析方式最可靠的。建完之後，worker 先取得 repo 的共用鎖，清掉這個世代裡、建置期間撤銷的證據，再把快照改成 `ready`。ready 的世代不會再多出關係邊，但撤權的 purge 仍會從所有世代刪掉已撤銷證據的關係邊。
 
-reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的證據，最多 50 筆：邊從查詢的物件出發時，附上它指向物件的證據；邊指向查詢的物件時，附上引用這條邊的證據。這些證據和其他項目一樣要通過權限檢查。
+reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的證據，最多 50 筆：邊從查詢的物件出發時，附上它指向物件的證據；邊指向查詢的物件時，附上引用這條邊的證據。邊本身也要算數：引用這條邊的證據，要和 reader 拿到的其他證據一樣通過檢查（租戶、時間窗、保存期限、權限檢查的時效、撤權、用途），透過邊找到的證據也一樣。經由邊找到的程式碼證據，版本必須等於這個世代建置時的版本。
 
 ### 資料庫權限
 

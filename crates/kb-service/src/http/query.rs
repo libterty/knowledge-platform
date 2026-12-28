@@ -24,7 +24,7 @@ use crate::TenantScope;
 use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, MAX_LIMIT, MAX_RELATED, Window, apply_recheck,
+    Filter, GAP_PERMISSION_UNVERIFIED, Generation, MAX_LIMIT, MAX_RELATED, Window, apply_recheck,
     as_of_is_future, database_now, excerpt, find_gaps, find_related_rows, find_rows, policy_epoch,
     recheck, repository_id,
 };
@@ -231,8 +231,9 @@ async fn answer(
         Guarded::Dropped(gap) => return Ok(reply(Vec::new(), vec![gap])),
     };
     tx.commit().await?;
+    let fenced = read.fenced;
     let mut response = share_rows(&principal.scope, &request, read);
-    if let Some(pin) = pin {
+    if let Some(pin) = pin.filter(|_| !fenced) {
         response.snapshot = Some(SnapshotRef {
             generation: pin.generation,
         });
@@ -370,6 +371,8 @@ struct Read {
     gaps: Vec<&'static str>,
     /// Evidence that is there because an edge of the snapshot touches a requested object.
     related: HashSet<String>,
+    /// The generation of an unpinned query was fenced during the read: it is not reported.
+    fenced: bool,
 }
 
 /// What the guarded read ended with.
@@ -387,9 +390,11 @@ enum Guarded {
 /// revocation that committed before the first read is seen by every read, and one that commits
 /// after the last is after the answer: neither changes the epoch between them.
 ///
-/// A pinned query has a second guard, the state of its snapshot, read after the epoch: a fence
-/// does not change the epoch, and a snapshot fenced since it was chosen answers nothing, so the
-/// answer is dropped with the gap `snapshot_fenced`.
+/// A second guard is the state of the snapshot, read after the epoch: a fence does not change the
+/// epoch. A snapshot the caller named, fenced since it was chosen, answers nothing, so the answer
+/// is dropped with the gap `snapshot_fenced`. A query that named none only borrowed the latest
+/// ready generation for its neighbors: it keeps what it found itself, loses the neighbors and
+/// says `relations_unavailable`.
 async fn read_guarded(
     scope: &TenantScope,
     conn: &mut PgConnection,
@@ -409,7 +414,17 @@ async fn read_guarded(
     if let Some(pin) = pin {
         budget.arm(conn).await?;
         if !is_ready(scope, conn, repository, pin.generation_db).await? {
-            return Ok(Guarded::Dropped(GAP_SNAPSHOT_FENCED));
+            if pin.cutoff.is_some() {
+                return Ok(Guarded::Dropped(GAP_SNAPSHOT_FENCED));
+            }
+            // The caller named no snapshot: what the query found itself stands, and only what
+            // came through the fenced generation goes.
+            let related = std::mem::take(&mut read.related);
+            read.rows.retain(|row| !related.contains(&row.evidence_id));
+            read.fenced = true;
+            if !read.gaps.contains(&GAP_RELATIONS_UNAVAILABLE) {
+                read.gaps.push(GAP_RELATIONS_UNAVAILABLE);
+            }
         }
     }
     Ok(Guarded::Read(read))
@@ -476,7 +491,10 @@ async fn related_rows(
         conn,
         filter,
         &nodes,
-        pin.generation_db,
+        &Generation {
+            number: pin.generation_db,
+            git_sha: &pin.git_sha,
+        },
         &exclude,
         fetch,
     )
@@ -548,6 +566,7 @@ async fn read_permissions(
         rows,
         gaps,
         related: related_ids,
+        fenced: false,
     })
 }
 
@@ -611,6 +630,7 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
         rows,
         mut gaps,
         related,
+        fenced: _,
     } = read;
     let ctx = share_context(scope, request);
     let shared = share_by(rows, &ctx, |row| {

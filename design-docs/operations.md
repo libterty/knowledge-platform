@@ -56,7 +56,7 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 2. As `kb_owner`, read from the live database (or from a ledger copy kept outside the data backups) every `revocations` row whose `policy_epoch` is higher than the restored `repositories.policy_epoch` of its repository. If neither source is available or complete, stop here: the data stays quarantined.
 3. Start `kb-api` on loopback on the restore host. For each missing row, in epoch order, send `POST /v1/revoke` with a policy client bound to that repository: the same binding key, target, object and reason, and the original `effective_at`. Each call walks the lineage of the restored data again and queues purge jobs. Each one takes a new epoch and a new `recorded_at`.
 4. Wait until `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` is 0. Investigate any `failed` row (see [outbox jobs](#outbox-jobs)).
-5. As `kb_owner`, fence again every snapshot that is `fenced` or `purged` in the live database (or the ledger copy) and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)).
+5. Snapshot states. The ledger copy holds only `revocations` and `revoked_evidence`, so it cannot say which snapshots were fenced or purged after the backup; only the live database can. With the live database, as `kb_owner` fence again every snapshot that is `fenced` or `purged` there and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)). Without it, or when its snapshot table cannot be confirmed to be complete, fail closed: fence every restored `building` or `ready` snapshot, and ask for new rebuilds after the service is open.
 6. Recheck each binding's permissions against its source. No connector exists yet, so the repository owner confirms this with the source owner.
 7. Only then let clients reach `kb-api`.
 
@@ -90,7 +90,7 @@ UPDATE snapshots SET state = 'purged'
 WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
 ```
 
-- A fence does not change the policy epoch. A query pinned to the snapshot checks its state again as the last read of its transaction, so a fence that commits while the query runs drops every item with the gap `snapshot_fenced`. A query that names neither `snapshot` nor `revision` reads the newest generation that is still `ready`.
+- A fence does not change the policy epoch. A query pinned to the snapshot checks its state again as the last read of its transaction, so a fence that commits while the query runs drops every item with the gap `snapshot_fenced`. A query that names neither `snapshot` nor `revision` reads the newest generation that is still `ready`; if that generation is fenced while the query runs, the query keeps the evidence it found itself, drops the neighbors and adds the gap `relations_unavailable`.
 - Nothing goes back: a fenced snapshot cannot become ready again, and no snapshot row can be deleted. To serve again, ask for a new rebuild.
 - Purging changes only the state. The relations of a purged generation stay in `relations` (see known limits).
 - The relations of revoked evidence leave every generation, fenced and purged ones included, through the revocation's purge job.
@@ -113,6 +113,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - The binding a rebuild names is recorded only; every build covers the whole repository.
 - Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
 - A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
+- The evidence that cites an edge is checked in the neighbor read only; the second check with a fresh clock covers the evidence the answer returns, not the edge's. A revocation is still caught by the policy epoch guard; an edge whose permission check turns stale during the query is not.
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
@@ -174,7 +175,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 2. 用 `kb_owner` 從正式資料庫（或另外保存、不在資料備份裡的撤權紀錄副本）讀出 `revocations`：每個 repo 中，`policy_epoch` 大於還原後 `repositories.policy_epoch` 的那些列。兩個來源都沒有，或無法確認完整，就停在這裡，資料保持隔離。
 3. 在還原主機上只監聽 loopback 啟動 `kb-api`。缺少的每一列依 epoch 順序，用綁定該 repo 的 policy 用戶端送 `POST /v1/revoke`：binding key、撤銷對象、物件和原因都相同，`effective_at` 用原本的值。每次呼叫都會在還原後的資料上重新找出衍生證據，並排入 purge 工作。每次都會取得新的 epoch 和新的 `recorded_at`。
 4. 等到 `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` 變成 0。有 `failed` 的列就查原因（見 [outbox 工作](#outbox-工作)）。
-5. 用 `kb_owner` 找出在正式資料庫（或撤權紀錄副本）是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。
+5. 快照狀態。撤權紀錄副本只有 `revocations` 和 `revoked_evidence`，看不出備份之後哪些快照被封存或清除，只有正式資料庫看得出來。拿得到正式資料庫時，用 `kb_owner` 找出在正式資料庫是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。拿不到，或無法確認它的快照資料表是完整的，就一律從嚴處理：把還原後所有 `building` 或 `ready` 的快照都封存，開放服務後再重新要求重建。
 6. 逐一向來源重新確認每個 binding 的權限。目前還沒有 connector，由 repo 負責人向來源負責人確認。
 7. 確認後才讓用戶端連到 `kb-api`。
 
@@ -208,7 +209,7 @@ UPDATE snapshots SET state = 'purged'
 WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
 ```
 
-- 封存不會改 policy epoch。指定快照的查詢，在交易的最後一次讀取會再確認一次快照狀態，所以查詢途中封存生效，就丟掉所有項目，回缺口 `snapshot_fenced`。沒指定 `snapshot` 也沒指定 `revision` 的查詢，讀的是仍然 `ready` 的最新世代。
+- 封存不會改 policy epoch。指定快照的查詢，在交易的最後一次讀取會再確認一次快照狀態，所以查詢途中封存生效，就丟掉所有項目，回缺口 `snapshot_fenced`。沒指定 `snapshot` 也沒指定 `revision` 的查詢，讀的是仍然 `ready` 的最新世代；查詢途中這個世代被封存，查詢保留自己找到的證據，丟掉相隔一步的項目，並加上缺口 `relations_unavailable`。
 - 狀態不能倒回：封存的快照不能再變回 ready，快照的資料列也不能刪。要重新提供服務，就再要求一次重建。
 - 清除只改狀態，已清除世代的關係邊仍留在 `relations`（見已知限制）。
 - 已撤銷證據的關係邊，會由撤權的 purge 工作從所有世代刪掉，封存和清除的世代也一樣。
@@ -231,6 +232,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
 - 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。
 - 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
+- 引用邊的證據只在讀取相鄰證據那一步檢查；用新時鐘做的第二次檢查，涵蓋的是回覆裡的證據，不含邊本身的證據。撤權仍由 policy epoch 的比對攔得到；邊的權限檢查在查詢途中才變成過期，則攔不到。
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。

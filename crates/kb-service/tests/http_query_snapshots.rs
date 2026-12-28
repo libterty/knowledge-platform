@@ -499,6 +499,161 @@ async fn a_revoked_stale_or_out_of_purpose_edge_is_not_a_neighbor() {
     w.db.finish().await;
 }
 
+/// The edge `from -> to` is claimed by the evidence `by`; every object has evidence of its own.
+async fn claims(w: &World, by: &str, from: &str, to: &str) {
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 1) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(by)
+    .bind(w.repository)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+             resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'issue', $2, 'issue', $3, 'refers_to', 'resolved', 1, $4, 1)",
+    )
+    .bind(w.repository)
+    .bind(from)
+    .bind(to)
+    .bind(by)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_outgoing_edge_whose_own_evidence_is_revoked_stale_expired_or_out_of_purpose_is_not_followed()
+ {
+    let w = world().await;
+    ingest(&w, "a").await;
+    // The target of each edge is readable; only the evidence that claims the edge is not.
+    let cases = ["revoked", "stale", "expired", "other_purpose", "kept"];
+    let mut by = std::collections::HashMap::new();
+    for case in cases {
+        ingest(&w, &format!("target_{case}")).await;
+        let claim = ingest(&w, &format!("claim_{case}")).await;
+        claims(&w, &claim, "a", &format!("target_{case}")).await;
+        by.insert(case, claim);
+    }
+    let g = ready(&w, SHA).await;
+    let pinned = json!({"snapshot": {"generation": g}, "objects": [object("a")]});
+    assert_eq!(native_ids(&ask(&w, &pinned).await).len(), 6);
+
+    let revoke = json!({
+        "schema": "revoke-request/v1", "target": "object", "binding": "tracker-east",
+        "object": object("claim_revoked"), "reason": "owner request (synthetic)", "effective_at": ago(5)
+    });
+    let policy = w.db.policy("tenant-a", w.repository).await;
+    let (status, _) = post_json(&app(&w.db, 5000), "/v1/revoke", Some(&policy), &revoke).await;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query(
+        "UPDATE acl_state SET acl_checked_at = now() - interval '2 hours' WHERE evidence_id = $1",
+    )
+    .bind(&by["stale"])
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE acl_state SET valid_to = now() - interval '1 second' WHERE evidence_id = $1",
+    )
+    .bind(&by["expired"])
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    let other =
+        w.db.binding(
+            w.repository,
+            "tracker-west",
+            ("tracker", "tracker-west.example.invalid"),
+            3600,
+        )
+        .await;
+    sqlx::query("UPDATE source_bindings SET purposes = ARRAY['onboarding'] WHERE binding_id = $1")
+        .bind(other)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE evidence SET binding_id = $1 WHERE evidence_id = $2")
+        .bind(other)
+        .bind(&by["other_purpose"])
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+
+    // Not pinned: the window ends now, so the edge whose evidence ran out a moment ago is over.
+    // (A pinned query is replayed at the cutoff of its snapshot, when that evidence still held.)
+    let response = ask(&w, &json!({"objects": [object("a")]})).await;
+    let mut ids = native_ids(&response);
+    ids.sort();
+    assert_eq!(ids, ["a", "target_kept"], "{ids:?}");
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_edge_to_a_code_object_brings_only_its_evidence_at_the_snapshot_revision() {
+    let w = world().await;
+    let issue = ingest(&w, "1").await;
+    // Connectors send code again at every revision: three revisions of the same file.
+    for revision in [SHA, OTHER_SHA, "cccccccccccccccccccccccccccccccccccccccc"] {
+        let mut item = ingest_item("src/lib.rs", &format!("code at {revision}"));
+        item["object"] = json!({"type": "file", "native_id": "src/lib.rs", "revision": revision});
+        write_evidence(
+            &w.scope,
+            &w.db.api,
+            w.binding,
+            &serde_json::from_value(item).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 1)",
+    )
+    .bind(&issue)
+    .bind(w.repository)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+             resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'issue', '1', 'file', 'src/lib.rs', 'touches', 'resolved', 1, $2, 1)",
+    )
+    .bind(w.repository)
+    .bind(&issue)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+    let g = ready(&w, SHA).await;
+    let response = ask(
+        &w,
+        &json!({"snapshot": {"generation": g}, "objects": [object("1")]}),
+    )
+    .await;
+    let revisions: Vec<(String, String)> = response
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.evidence.object.native_id.as_str().to_owned(),
+                i.evidence.object.revision.as_str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        revisions,
+        [
+            ("1".to_owned(), "3".to_owned()),
+            ("src/lib.rs".to_owned(), SHA.to_owned())
+        ]
+    );
+    assert!(response.complete, "{:?}", response.gaps);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn a_pinned_query_does_not_see_what_was_ingested_after_its_cutoff() {
     let w = world().await;

@@ -61,6 +61,30 @@ async fn world() -> World {
     write_evidence(&scope, &db.api, binding, &item)
         .await
         .unwrap();
+    // Issue 43 refers to issue 42, so the generation holds one edge.
+    let item = serde_json::from_value(ingest_item("43", "content of 43")).unwrap();
+    let claim = write_evidence(&scope, &db.api, binding, &item)
+        .await
+        .unwrap()
+        .evidence_id;
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 1)",
+    )
+    .bind(&claim)
+    .bind(repository)
+    .execute(&db.api)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+             resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'issue', '43', 'issue', '42', 'refers_to', 'resolved', 1, $2, 1)",
+    )
+    .bind(repository)
+    .bind(&claim)
+    .execute(&db.api)
+    .await
+    .unwrap();
     let mut tx = db.api.begin().await.unwrap();
     let generation = create_building(&scope, &mut tx, repository, SHA, None)
         .await
@@ -111,11 +135,22 @@ async fn world() -> World {
     }
 }
 
-fn request(generation: i64) -> serde_json::Value {
-    query_request(
-        "repo-17",
-        &json!({"recipients": [{"type": "person"}], "snapshot": {"generation": generation}}),
-    )
+/// What the query names: a snapshot, or nothing (it then reads the latest ready generation).
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Pinned,
+    Unpinned,
+}
+
+fn request(generation: i64, ask: Ask) -> serde_json::Value {
+    let extra = match ask {
+        Ask::Pinned => {
+            json!({"recipients": [{"type": "person"}], "snapshot": {"generation": generation}})
+        }
+        Ask::Unpinned => json!({"recipients": [{"type": "person"}], "objects": [
+            {"type": "issue", "native_id": "42", "revision": "3"}]}),
+    };
+    query_request("repo-17", &extra)
 }
 
 fn gaps(response: &QueryResponse) -> Vec<&str> {
@@ -128,7 +163,11 @@ fn gaps(response: &QueryResponse) -> Vec<&str> {
 
 /// Runs a pinned query that stops at the pause, optionally fences the snapshot while it is
 /// stopped, lets it go on, and returns its answer.
-async fn query_with_the_pause(w: &World, fence: bool) -> QueryResponse {
+async fn query_with_the_pause(w: &World, fence: bool, ask: Ask) -> QueryResponse {
+    sqlx::query("UPDATE hook SET calls = 0")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
     let mut holder = w.db.owner.acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock($1, $2)")
         .bind(w.key)
@@ -140,7 +179,13 @@ async fn query_with_the_pause(w: &World, fence: bool) -> QueryResponse {
         let (hooked, reader, generation) = (w.hooked.clone(), w.reader.clone(), w.generation);
         tokio::spawn(async move {
             let router = app_with_pool(hooked, 20_000);
-            post_json(&router, "/v1/query", Some(&reader), &request(generation)).await
+            post_json(
+                &router,
+                "/v1/query",
+                Some(&reader),
+                &request(generation, ask),
+            )
+            .await
         })
     };
     let mut waiting = 0_i64;
@@ -182,8 +227,8 @@ async fn query_with_the_pause(w: &World, fence: bool) -> QueryResponse {
 #[tokio::test]
 async fn a_pinned_query_that_nobody_fences_answers_normally() {
     let w = world().await;
-    let response = query_with_the_pause(&w, false).await;
-    assert_eq!(response.items.len(), 1);
+    let response = query_with_the_pause(&w, false, Ask::Pinned).await;
+    assert_eq!(response.items.len(), 2);
     assert!(response.complete, "{:?}", response.gaps);
     assert!(response.snapshot.is_some());
     w.hooked.close().await;
@@ -193,11 +238,34 @@ async fn a_pinned_query_that_nobody_fences_answers_normally() {
 #[tokio::test]
 async fn a_snapshot_fenced_while_the_query_runs_returns_no_content() {
     let w = world().await;
-    let response = query_with_the_pause(&w, true).await;
+    let response = query_with_the_pause(&w, true, Ask::Pinned).await;
     assert!(response.items.is_empty(), "no item, locator or excerpt");
     assert!(response.snapshot.is_none() && response.revision.is_none());
     assert!(!response.complete);
     assert_eq!(gaps(&response), ["snapshot_fenced"]);
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_unpinned_query_keeps_its_own_hits_when_the_generation_is_fenced_and_drops_the_neighbors()
+ {
+    let w = world().await;
+    // Without the fence: the hit and its neighbor.
+    let response = query_with_the_pause(&w, false, Ask::Unpinned).await;
+    assert_eq!(response.items.len(), 2, "{:?}", response.gaps);
+    // Fenced meanwhile: the caller named no snapshot, so what the query found itself stays; only
+    // what came through the fenced generation goes, and the gap says so.
+    let response = query_with_the_pause(&w, true, Ask::Unpinned).await;
+    let ids: Vec<&str> = response
+        .items
+        .iter()
+        .map(|i| i.evidence.object.native_id.as_str())
+        .collect();
+    assert_eq!(ids, ["42"]);
+    assert!(response.snapshot.is_none());
+    assert!(!response.complete);
+    assert_eq!(gaps(&response), ["relations_unavailable"]);
     w.hooked.close().await;
     w.db.finish().await;
 }
