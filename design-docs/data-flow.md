@@ -56,7 +56,7 @@ Every client is a row in `api_clients`, found by the SHA-256 of its bearer token
 |---|---|---|---|---|
 | Connector | one binding | `POST /v1/ingest` | `source_bindings`, `repositories` (policy epoch), `evidence`, `revocations`, `revoked_evidence`, `evidence_basis`, `claim_sets`, `relation_candidates` | appends `evidence`, `acl_checks`, `evidence_basis`, `claim_sets`, `relation_candidates`, `outbox` (`index`); `revoked_evidence` and `outbox` (`purge`) when the new evidence is already covered by a revocation |
 | Reader | one repository, its purposes and audiences | `POST /v1/query` | `repositories`, `source_bindings`, `evidence`, `acl_state`, `evidence_search`, `revoked_evidence` | nothing |
-| Policy | one repository | `POST /v1/revoke` | `repositories`, `source_bindings`, `evidence`, `evidence_basis`, `revoked_evidence` | appends `revocations` (the trigger raises `repositories.policy_epoch`), `revoked_evidence`, `outbox` (`purge`) |
+| Policy | one repository | `POST /v1/revoke` | `repositories`, `source_bindings`, `evidence`, `evidence_basis`, `revoked_evidence`, `revocations` (`revocation_id`, `policy_epoch` of its own insert) | appends `revocations` (the trigger raises `repositories.policy_epoch`), `revoked_evidence`, `outbox` (`purge`) |
 | Operator (planned) | one repository | `POST /v1/rebuild` | — | a `building` row in `snapshots` and a `build_snapshot` job |
 | Org operator | — | none | No endpoint exists. Inventory and health are not built. | — |
 | `kb-worker` | — | outbox | `outbox`, `repositories`, `evidence`, `revoked_evidence` | `evidence_search`; `outbox` state; `purge_evidence()` deletes derived rows of revoked evidence |
@@ -106,7 +106,7 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 |---|---|---|---|---|
 | Connector | 一個 binding | `POST /v1/ingest` | `source_bindings`、`repositories`（policy epoch）、`evidence`、`revocations`、`revoked_evidence`、`evidence_basis`、`claim_sets`、`relation_candidates` | 新增 `evidence`、`acl_checks`、`evidence_basis`、`claim_sets`、`relation_candidates`、`outbox`（`index`）；新證據已在撤權範圍內時，另外新增 `revoked_evidence` 和 `outbox`（`purge`） |
 | Reader | 一個 repo，以及允許的用途和收件對象 | `POST /v1/query` | `repositories`、`source_bindings`、`evidence`、`acl_state`、`evidence_search`、`revoked_evidence` | 無 |
-| Policy | 一個 repo | `POST /v1/revoke` | `repositories`、`source_bindings`、`evidence`、`evidence_basis`、`revoked_evidence` | 新增 `revocations`（trigger 會把 `repositories.policy_epoch` 加一）、`revoked_evidence`、`outbox`（`purge`） |
+| Policy | 一個 repo | `POST /v1/revoke` | `repositories`、`source_bindings`、`evidence`、`evidence_basis`、`revoked_evidence`、`revocations`（自己新增那一列的 `revocation_id`、`policy_epoch`） | 新增 `revocations`（trigger 會把 `repositories.policy_epoch` 加一）、`revoked_evidence`、`outbox`（`purge`） |
 | Operator（規劃中） | 一個 repo | `POST /v1/rebuild` | — | `snapshots` 一列 `building`，以及一個 `build_snapshot` 工作 |
 | 組織管理者 | — | 無 | 還沒有端點，盤點和健康狀態都還沒做。 | — |
 | `kb-worker` | — | outbox | `outbox`、`repositories`、`evidence`、`revoked_evidence` | `evidence_search`；`outbox` 狀態；`purge_evidence()` 刪除已撤銷證據的衍生資料 |
