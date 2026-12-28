@@ -4,15 +4,15 @@
 
 ## English
 
-For whoever deploys, upgrades or restores the service. It describes migrations 0001–0004 and the code in `crates/kb-service` as of #51. Steps marked **manual** are not automated and not covered by tests.
+For whoever deploys, upgrades or restores the service. It describes migrations 0001–0005 and the code in `crates/kb-service` as of #54. Steps marked **manual** are not automated and not covered by tests.
 
 ### Components
 
 | Binary | Role | Environment | Notes |
 |---|---|---|---|
 | `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | Applies the migrations embedded at build time, then exits |
-| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | Processes `index` and `purge` jobs from `outbox`. Several workers may run: a job is claimed with `FOR UPDATE SKIP LOCKED`, and a test runs two at once |
-| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`, `KB_API_LISTEN` (default `127.0.0.1:8080`), `KB_QUERY_MAX_MS` (default `5000`) | Serves `POST /v1/query`, `/v1/ingest`, `/v1/revoke` |
+| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | Processes `index`, `purge` and `build_snapshot` jobs from `outbox`. Several workers may run: a job is claimed with `FOR UPDATE SKIP LOCKED`, and a test runs two at once |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`, `KB_API_LISTEN` (default `127.0.0.1:8080`), `KB_QUERY_MAX_MS` (default `5000`) | Serves `POST /v1/query`, `/v1/ingest`, `/v1/revoke`, `/v1/rebuild` |
 
 `kb-api` and `kb-worker` stop gracefully on SIGTERM or ctrl-c. `kb-api` does not terminate TLS and sets no header read timeout, connection cap or rate limit. A reverse proxy in front of it MUST do all four.
 
@@ -28,7 +28,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 ### Migrations are forward only
 
 - There are no down migrations. `migrations/` holds only forward files, and every file says "Forward only".
-- Never edit an applied file. sqlx refuses to run when an applied migration's checksum differs from its file (`VersionMismatch`). Add a new numbered file instead; 0004 says so for 0001–0003.
+- Never edit an applied file. sqlx refuses to run when an applied migration's checksum differs from its file (`VersionMismatch`). Add a new numbered file instead; 0004 and 0005 each say so for the files before them.
 - An older `kb-migrate` refuses a database that has migrations it does not know (`VersionMissing`). Do not turn that check off.
 - Some steps cannot be undone by running older code. For example, 0002 copies `source_bindings.purpose` into the new `purposes` list and drops the old column.
 
@@ -37,7 +37,7 @@ To keep a rollback possible, split a breaking schema change over two releases: f
 ### Rollback
 
 1. **Fix forward by default.** Ship a new migration and a new binary.
-2. **Roll back binaries only.** This works when every migration since the older release only added things the older code ignores. Check the migrations in between before you do it.
+2. **Roll back binaries only.** This works when every migration since the older release only added things the older code ignores. Check the migrations in between before you do it. 0005 is not one of them for `kb-worker`: a worker older than #54 reads `outbox.evidence_id` as never empty, so once a rebuild has queued a `build_snapshot` job, that worker fails on the row each time it claims it, and every job due after it, purge jobs included, waits.
 3. **Roll back the schema by restoring a backup.** There is no other way. A restore is subject to the revocation rule below, so a schema rollback is also a revocation replay.
 
 ### Backup and restore
@@ -48,7 +48,7 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 
 **The revocation rule (decision C10).** A restore must never bring back revoked content or drop ledger entries made after the backup. The ledger is `revocations` plus `revoked_evidence`; the lineage (`evidence_basis`) is what a replay walks. The decided procedure is: restore in quarantine, replay the current ledger, recheck every binding's permissions against its source, then serve. If the ledger's completeness since the backup cannot be confirmed, the restored data stays quarantined.
 
-**Current state.** Not implemented. The ledger lives in the same database as the data and is part of every full backup. A plain restore of an older backup brings back evidence revoked since then, with its body, search entry and candidates, and lowers each repository's `policy_epoch`. Migration 0003 records this as a known limit.
+**Current state.** Not implemented. The ledger lives in the same database as the data and is part of every full backup. A plain restore of an older backup brings back evidence revoked since then, with its body, search entry, candidates and relations, and lowers each repository's `policy_epoch` and `last_generation`. A snapshot fenced or purged since the backup comes back in its older state, `ready` included. Migration 0003 records this as a known limit.
 
 **Manual procedure until it is implemented** (not automated, not tested):
 
@@ -56,20 +56,44 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 2. As `kb_owner`, read from the live database (or from a ledger copy kept outside the data backups) every `revocations` row whose `policy_epoch` is higher than the restored `repositories.policy_epoch` of its repository. If neither source is available or complete, stop here: the data stays quarantined.
 3. Start `kb-api` on loopback on the restore host. For each missing row, in epoch order, send `POST /v1/revoke` with a policy client bound to that repository: the same binding key, target, object and reason, and the original `effective_at`. Each call walks the lineage of the restored data again and queues purge jobs. Each one takes a new epoch and a new `recorded_at`.
 4. Wait until `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` is 0. Investigate any `failed` row (see [outbox jobs](#outbox-jobs)).
-5. Recheck each binding's permissions against its source. No connector exists yet, so the repository owner confirms this with the source owner.
-6. Only then let clients reach `kb-api`.
+5. As `kb_owner`, fence again every snapshot that is `fenced` or `purged` in the live database (or the ledger copy) and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)).
+6. Recheck each binding's permissions against its source. No connector exists yet, so the repository owner confirms this with the source owner.
+7. Only then let clients reach `kb-api`.
 
-A policy epoch a client saw before the restore can come back with different contents after it. Clients must not cache by epoch across a restore.
+A policy epoch a client saw before the restore can come back with different contents after it, and so can a generation number: the next rebuild after the restore reuses the first number taken after the backup. Clients must not cache by epoch or by generation across a restore.
 
 ### Outbox jobs
 
-A failed job is retried after 5, 10, 20 and 40 seconds; the fifth failure is final. (The code caps the delay at one hour, which only matters if `MAX_ATTEMPTS` is raised.) A body too long to index fails at once with `body_too_large`. `last_error_code` holds a fixed word or `db_` plus a SQLSTATE, never source text, so it is safe to put on a dashboard:
+A failed job is retried after 5, 10, 20 and 40 seconds; the fifth failure is final. (The code caps the delay at one hour, which only matters if `MAX_ATTEMPTS` is raised.) A body too long to index fails at once with `body_too_large`, and an edge too long to store fails a build at once with `relation_too_large`. `last_error_code` holds a fixed word or `db_` plus a SQLSTATE, never source text, so it is safe to put on a dashboard:
 
 ```sql
 SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
 ```
 
 A `failed` purge job leaves the body of revoked evidence in the database (still unreadable through the API). The service cannot queue a second job of the same kind for the same evidence (`UNIQUE (kind, evidence_id)`), so after fixing the cause, `kb_owner` sets that row back to `pending` with `attempts = 0` (**manual**).
+
+A `build_snapshot` job builds one generation in the job's own transaction. It writes the generation's relations, then takes the repository's shared lock (a revocation takes the exclusive one), purges the evidence of the generation that was revoked while it built, and sets the snapshot `ready`. A failure rolls the whole build back, so a retry starts over and leaves no partial generation. A job whose snapshot is no longer `building` is marked done without building. There is one build job per generation (a unique index on `repository_id` and `generation`).
+
+**A build that failed for good** leaves its snapshot `building`. It never answers: a query pinned to it gets `snapshot_unavailable`, and an unpinned query keeps reading the newest `ready` generation. Either fix the cause and set the job back to `pending` with `attempts = 0` (**manual**), or fence the snapshot ([snapshots](#snapshots)) and ask for a new rebuild, which takes the next generation. If the old job runs again after the fence, it finds the snapshot no longer building and is marked done.
+
+### Snapshots
+
+An operator client asks for a generation with `POST /v1/rebuild`; the worker builds and publishes it. Fencing and purging have no endpoint: `kb_owner` runs them as SQL (**manual**). The lifecycle trigger judges the role of whoever runs the statement, so use a login that is a member of `kb_owner` and not of `kb_worker`.
+
+```sql
+-- Stop a generation from answering. Works on a building or a ready snapshot.
+UPDATE snapshots SET state = 'fenced'
+WHERE repository_id = <repository_id> AND generation = <generation> AND state IN ('building', 'ready');
+
+-- Mark a fenced generation purged.
+UPDATE snapshots SET state = 'purged'
+WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
+```
+
+- A fence does not change the policy epoch. A query pinned to the snapshot checks its state again as the last read of its transaction, so a fence that commits while the query runs drops every item with the gap `snapshot_fenced`. A query that names neither `snapshot` nor `revision` reads the newest generation that is still `ready`.
+- Nothing goes back: a fenced snapshot cannot become ready again, and no snapshot row can be deleted. To serve again, ask for a new rebuild.
+- Purging changes only the state. The relations of a purged generation stay in `relations` (see known limits).
+- The relations of revoked evidence leave every generation, fenced and purged ones included, through the revocation's purge job.
 
 ### Maintainer rights
 
@@ -83,26 +107,30 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 - The policy epoch is per repository, not per source object or scope.
 - There is no endpoint to register repositories, bindings or clients, and no org operator endpoint for inventory or health.
 - All client kinds share the `kb_api` role. A defect in the service's role check is not stopped by the database.
-- `relations` has no writer yet, and a query that names `snapshot` or `revision` returns no items and the gap `snapshot_unavailable`.
+- A code edge counts only in a generation built for its revision. Connectors must send code evidence and its claims again at every SHA that a snapshot should cover.
+- A snapshot reads `evidence.recorded_at` and `claim_sets.recorded_at`, which are the start of the ingest transaction cut to the second, not its commit. A long ingest that commits after a rebuild was requested may or may not be in that generation.
+- A build is one transaction, and its end takes the repository's shared lock, so a revocation waits for the tail of a build in progress.
+- The binding a rebuild names is recorded only; every build covers the whole repository.
+- Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
+- A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
+- Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
 - The append-only triggers stop accidents, not a table owner who disables them.
 - The lineage walk holds an exclusive lock per repository; its production cost is unmeasured.
 - A customer-hosted installation repeats every upgrade, migration, backup and recovery drill ([ADR 0001](adr/0001-standalone-kb-service.md)).
 
-**Planned (snapshots and rebuild, issue #9).** Migration 0005 is expected to add `snapshots`, an `operator` client and `POST /v1/rebuild`, and `build_snapshot` jobs in `outbox`. A build job runs in one transaction and, at its end, purges any evidence of its generation that was revoked while it ran. Ready generations never change. Update the components table, the job list and the limits above when it merges.
-
 ## 繁體中文
 
-給負責部署、升級或還原服務的人。內容以 migration 0001–0004 和 #51 時的 `crates/kb-service` 程式為準。標成**手動**的步驟沒有自動化，也沒有測試。
+給負責部署、升級或還原服務的人。內容以 migration 0001–0005 和 #54 時的 `crates/kb-service` 程式為準。標成**手動**的步驟沒有自動化，也沒有測試。
 
 ### 元件
 
 | 執行檔 | 角色 | 環境變數 | 說明 |
 |---|---|---|---|
 | `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | 套用建置時內嵌的 migration，完成後結束 |
-| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | 處理 `outbox` 裡的 `index` 和 `purge` 工作。可以同時跑多個：工作用 `FOR UPDATE SKIP LOCKED` 認領，有測試同時跑兩個 |
-| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`、`KB_API_LISTEN`（預設 `127.0.0.1:8080`）、`KB_QUERY_MAX_MS`（預設 `5000`） | 提供 `POST /v1/query`、`/v1/ingest`、`/v1/revoke` |
+| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | 處理 `outbox` 裡的 `index`、`purge` 和 `build_snapshot` 工作。可以同時跑多個：工作用 `FOR UPDATE SKIP LOCKED` 認領，有測試同時跑兩個 |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`、`KB_API_LISTEN`（預設 `127.0.0.1:8080`）、`KB_QUERY_MAX_MS`（預設 `5000`） | 提供 `POST /v1/query`、`/v1/ingest`、`/v1/revoke`、`/v1/rebuild` |
 
 `kb-api` 和 `kb-worker` 收到 SIGTERM 或 ctrl-c 會正常結束。`kb-api` 不處理 TLS，也沒有標頭讀取逾時、連線數上限和流量限制。前面的反向代理一定要做這四件事。
 
@@ -118,7 +146,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 ### Migration 只能往前
 
 - 沒有 down migration。`migrations/` 只有往前的檔案，每個檔案都寫明「Forward only」。
-- 已經套用的檔案不要改。已套用 migration 的 checksum 和檔案不同時，sqlx 會拒絕執行（`VersionMismatch`）。要改就新增一個編號的檔案；0004 開頭就註明不修改 0001–0003。
+- 已經套用的檔案不要改。已套用 migration 的 checksum 和檔案不同時，sqlx 會拒絕執行（`VersionMismatch`）。要改就新增一個編號的檔案；0004 和 0005 開頭都註明不修改之前的檔案。
 - 舊版 `kb-migrate` 遇到資料庫裡有它不認得的 migration 會拒絕執行（`VersionMissing`）。不要關掉這個檢查。
 - 有些步驟跑回舊程式也還原不了。例如 0002 把 `source_bindings.purpose` 複製到新的 `purposes` 清單後，就刪掉了舊欄位。
 
@@ -127,7 +155,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 ### 回退
 
 1. **預設往前修。** 出一個新的 migration 和新的執行檔。
-2. **只回退執行檔。** 前提是舊版之後的每個 migration 都只有新增，而且舊程式會略過這些新增的部分。回退前先逐一檢查中間的 migration。
+2. **只回退執行檔。** 前提是舊版之後的每個 migration 都只有新增，而且舊程式會略過這些新增的部分。回退前先逐一檢查中間的 migration。對 `kb-worker` 來說，0005 不符合這個前提：#54 以前的 worker 認定 `outbox.evidence_id` 一定有值，所以只要有重建排進 `build_snapshot` 工作，舊 worker 每次認領到那一列都會失敗，排在它後面到期的工作（包括 purge）全部卡住。
 3. **schema 要回退，只能還原備份。** 沒有別的方法。還原要遵守下面的撤權規則，所以 schema 回退同時也是一次撤權重播。
 
 ### 備份與還原
@@ -138,7 +166,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 
 **撤權規則（決策 C10）。** 還原絕對不能讓已撤銷的內容回來，也不能丟掉備份之後新增的撤權紀錄。撤權紀錄指的是 `revocations` 和 `revoked_evidence`；重播時沿著走的是衍生關係（`evidence_basis`）。已決定的程序是：先在隔離狀態下還原，重播目前的撤權紀錄，逐一向來源重新確認每個 binding 的權限，之後才開放查詢。如果無法確認備份之後的撤權紀錄是完整的，還原的資料就一直保持隔離。
 
-**目前狀況。** 還沒實作。撤權紀錄和資料在同一個資料庫，每次完整備份都會包含它。直接還原舊備份，會讓之後撤銷的證據連同內文、搜尋索引和候選邊一起回來，各 repo 的 `policy_epoch` 也會變小。migration 0003 已把這點列為已知限制。
+**目前狀況。** 還沒實作。撤權紀錄和資料在同一個資料庫，每次完整備份都會包含它。直接還原舊備份，會讓之後撤銷的證據連同內文、搜尋索引、候選邊和關係邊一起回來，各 repo 的 `policy_epoch` 和 `last_generation` 也會變小。備份之後才封存或清除的快照，會回到備份當時的狀態，可能又是 `ready`。migration 0003 已把這點列為已知限制。
 
 **實作前的手動程序**（沒有自動化，也沒有測試）：
 
@@ -146,20 +174,44 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 2. 用 `kb_owner` 從正式資料庫（或另外保存、不在資料備份裡的撤權紀錄副本）讀出 `revocations`：每個 repo 中，`policy_epoch` 大於還原後 `repositories.policy_epoch` 的那些列。兩個來源都沒有，或無法確認完整，就停在這裡，資料保持隔離。
 3. 在還原主機上只監聽 loopback 啟動 `kb-api`。缺少的每一列依 epoch 順序，用綁定該 repo 的 policy 用戶端送 `POST /v1/revoke`：binding key、撤銷對象、物件和原因都相同，`effective_at` 用原本的值。每次呼叫都會在還原後的資料上重新找出衍生證據，並排入 purge 工作。每次都會取得新的 epoch 和新的 `recorded_at`。
 4. 等到 `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` 變成 0。有 `failed` 的列就查原因（見 [outbox 工作](#outbox-工作)）。
-5. 逐一向來源重新確認每個 binding 的權限。目前還沒有 connector，由 repo 負責人向來源負責人確認。
-6. 確認後才讓用戶端連到 `kb-api`。
+5. 用 `kb_owner` 找出在正式資料庫（或撤權紀錄副本）是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。
+6. 逐一向來源重新確認每個 binding 的權限。目前還沒有 connector，由 repo 負責人向來源負責人確認。
+7. 確認後才讓用戶端連到 `kb-api`。
 
-用戶端在還原前看過的 policy epoch，還原後可能再次出現，但內容不同。用戶端不能跨還原用 epoch 當快取依據。
+用戶端在還原前看過的 policy epoch，還原後可能再次出現，但內容不同；世代編號也一樣，還原後的下一次重建，會重用備份之後取過的第一個編號。用戶端不能跨還原用 epoch 或世代編號當快取依據。
 
 ### Outbox 工作
 
-工作失敗後依序等 5、10、20、40 秒重試，第 5 次失敗就不再重試。（程式裡等待時間上限是一小時，要把 `MAX_ATTEMPTS` 調高才會用到。）內文太長、無法建索引的，會直接以 `body_too_large` 失敗。`last_error_code` 只會是固定的代碼，或 `db_` 加上 SQLSTATE，不會有來源文字，可以直接放上監控面板：
+工作失敗後依序等 5、10、20、40 秒重試，第 5 次失敗就不再重試。（程式裡等待時間上限是一小時，要把 `MAX_ATTEMPTS` 調高才會用到。）內文太長、無法建索引的，會直接以 `body_too_large` 失敗；關係邊太長、存不進去的，建置會直接以 `relation_too_large` 失敗。`last_error_code` 只會是固定的代碼，或 `db_` 加上 SQLSTATE，不會有來源文字，可以直接放上監控面板：
 
 ```sql
 SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
 ```
 
 purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透過 API 仍然讀不到）。同一筆證據、同一種工作，服務不能再排第二個（`UNIQUE (kind, evidence_id)`），所以排除原因之後，要由 `kb_owner` 把那一列改回 `pending`、`attempts = 0`（**手動**）。
+
+`build_snapshot` 工作在工作本身的交易裡建出一個世代：先寫入這個世代的關係邊，再取得 repo 的共用鎖（撤權取的是獨占鎖），清掉這個世代裡、建置期間撤銷的證據，最後把快照改成 `ready`。中途失敗時整個建置一起回復，重試會從頭開始，不會留下建到一半的世代。快照已經不是 `building` 的工作，直接標成完成，不再建置。每個世代只有一個建置工作（`repository_id` 和 `generation` 上有唯一索引）。
+
+**建置永久失敗時**，快照會停在 `building`，不會用來回答查詢：指定這個快照的查詢回 `snapshot_unavailable`，沒指定的查詢繼續讀最新的 `ready` 世代。處理方式有兩種：排除原因後把工作改回 `pending`、`attempts = 0`（**手動**）；或是封存這個快照（見[快照](#快照)），再要求一次重建，新的建置會用下一個世代編號。封存後舊工作如果又跑起來，會發現快照已經不是建置中，直接標成完成。
+
+### 快照
+
+operator 用戶端用 `POST /v1/rebuild` 要求新的世代，由 worker 建置並發布。封存和清除沒有端點，要由 `kb_owner` 執行 SQL（**手動**）。狀態變更的 trigger 依執行者所屬的角色判斷，所以要用屬於 `kb_owner`、但不屬於 `kb_worker` 的登入帳號。
+
+```sql
+-- 讓一個世代不再回答查詢。建置中或 ready 的快照都可以。
+UPDATE snapshots SET state = 'fenced'
+WHERE repository_id = <repository_id> AND generation = <generation> AND state IN ('building', 'ready');
+
+-- 把已封存的世代標成清除。
+UPDATE snapshots SET state = 'purged'
+WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
+```
+
+- 封存不會改 policy epoch。指定快照的查詢，在交易的最後一次讀取會再確認一次快照狀態，所以查詢途中封存生效，就丟掉所有項目，回缺口 `snapshot_fenced`。沒指定 `snapshot` 也沒指定 `revision` 的查詢，讀的是仍然 `ready` 的最新世代。
+- 狀態不能倒回：封存的快照不能再變回 ready，快照的資料列也不能刪。要重新提供服務，就再要求一次重建。
+- 清除只改狀態，已清除世代的關係邊仍留在 `relations`（見已知限制）。
+- 已撤銷證據的關係邊，會由撤權的 purge 工作從所有世代刪掉，封存和清除的世代也一樣。
 
 ### 維護者權限
 
@@ -173,11 +225,15 @@ purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透�
 - policy epoch 以 repo 為單位，不是以來源物件或範圍為單位。
 - 沒有登記 repo、binding 或用戶端的端點，也沒有給組織管理者看盤點和健康狀態的端點。
 - 所有用戶端類型共用 `kb_api` 角色。服務的角色檢查如果有錯，資料庫擋不住。
-- `relations` 目前沒有程式寫入；查詢帶了 `snapshot` 或 `revision` 時，不回項目，只回缺口 `snapshot_unavailable`。
+- 程式碼的關係邊只在依它的版本建置的世代裡才算。快照要涵蓋哪些 SHA，connector 就要在每個 SHA 重送程式碼證據和它的宣告。
+- 快照依據的是 `evidence.recorded_at` 和 `claim_sets.recorded_at`，也就是匯入交易開始的時間（只到秒），不是提交的時間。執行很久的匯入如果在要求重建之後才提交，可能在那個世代裡，也可能不在。
+- 一次建置是一個交易，最後還要取得 repo 的共用鎖，所以撤權要等進行中的建置跑完最後一段。
+- 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
+- 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。
+- 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
+- 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。
 - 只能新增的 trigger 防的是失誤，擋不住會停用 trigger 的資料表擁有者。
 - 尋找衍生證據時，每個 repo 會持有一個獨占鎖；正式環境的成本還沒量過。
 - 客戶自架時，每次升級、migration、備份和復原演練都要每套各做一次（[ADR 0001](adr/0001-standalone-kb-service.md#繁體中文)）。
-
-**規劃中（快照與重建，issue #9）。** 預計由 migration 0005 新增 `snapshots`、`operator` 用戶端與 `POST /v1/rebuild`，以及 `outbox` 裡的 `build_snapshot` 工作。建置工作在一個交易裡完成，並在最後清除這個世代中、建置期間撤銷的證據。已經 ready 的世代不再變動。合併後要一併更新上面的元件表、工作說明和限制清單。
