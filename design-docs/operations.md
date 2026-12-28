@@ -1,0 +1,183 @@
+# Operations, rollback and maintenance
+
+[English](#english) · [繁體中文](#繁體中文) · [Design index](README.md) · [Data flow](data-flow.md) · [Issue #2](https://github.com/libterty/knowledge-platform/issues/2)
+
+## English
+
+For whoever deploys, upgrades or restores the service. It describes migrations 0001–0004 and the code in `crates/kb-service` as of #51. Steps marked **manual** are not automated and not covered by tests.
+
+### Components
+
+| Binary | Role | Environment | Notes |
+|---|---|---|---|
+| `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | Applies the migrations embedded at build time, then exits |
+| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | Processes `index` and `purge` jobs from `outbox`. Several workers may run: a job is claimed with `FOR UPDATE SKIP LOCKED`, and a test runs two at once |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`, `KB_API_LISTEN` (default `127.0.0.1:8080`), `KB_QUERY_MAX_MS` (default `5000`) | Serves `POST /v1/query`, `/v1/ingest`, `/v1/revoke` |
+
+`kb-api` and `kb-worker` stop gracefully on SIGTERM or ctrl-c. `kb-api` does not terminate TLS and sets no header read timeout, connection cap or rate limit. A reverse proxy in front of it MUST do all four.
+
+### Deploy
+
+1. **Create the roles and the database once.** Three login roles, `kb_owner`, `kb_api` and `kb_worker`, with the deployment's own authentication; a database owned by `kb_owner`; nothing on it for `PUBLIC`; `CREATE` on schema `public` for `kb_owner` only. `scripts/db/init-roles.sql` shows the statements, but it creates roles without passwords and is for local development and CI only.
+2. **Migrate.** Run `kb-migrate`. A second run changes nothing. sqlx takes a lock on the database while it migrates, so two runs at once do not both apply a file. Each file runs in its own transaction: a failure rolls back that file and stops. Two migrations refuse to run on purpose:
+   - 0001, when `kb_api` or `kb_worker` can still create objects in schema `public` (step 1 was skipped, or PostgreSQL 14 or older).
+   - 0003, when existing `evidence.derivation` names a basis that is unknown, in another repository or binding, or the evidence itself. The error gives a count only; fix the data and run again.
+3. **Start `kb-worker`, then `kb-api`.** Neither checks the schema version at startup. Run the new `kb-migrate` before starting new binaries, or a query fails when it reaches a column that does not exist yet.
+4. **Register repositories, bindings and clients as `kb_owner`.** There is no endpoint for these. A client row stores only the SHA-256 of its token. New rows start with the strictest defaults: a binding allows no external model and no model region, and a client may use no purpose and no audience until the owner lists them.
+
+### Migrations are forward only
+
+- There are no down migrations. `migrations/` holds only forward files, and every file says "Forward only".
+- Never edit an applied file. sqlx refuses to run when an applied migration's checksum differs from its file (`VersionMismatch`). Add a new numbered file instead; 0004 says so for 0001–0003.
+- An older `kb-migrate` refuses a database that has migrations it does not know (`VersionMissing`). Do not turn that check off.
+- Some steps cannot be undone by running older code. For example, 0002 copies `source_bindings.purpose` into the new `purposes` list and drops the old column.
+
+To keep a rollback possible, split a breaking schema change over two releases: first add (new column, new table, both readable by old and new code), and remove the old part only after no running binary reads it.
+
+### Rollback
+
+1. **Fix forward by default.** Ship a new migration and a new binary.
+2. **Roll back binaries only.** This works when every migration since the older release only added things the older code ignores. Check the migrations in between before you do it.
+3. **Roll back the schema by restoring a backup.** There is no other way. A restore is subject to the revocation rule below, so a schema rollback is also a revocation replay.
+
+### Backup and restore
+
+The database holds source content (`evidence.body`), token hashes, the lineage and the revocation ledger. Treat every backup as customer data: same region, retention and encryption as the database itself. Never put a backup, a dump or a connection string in this repository.
+
+**Restore prerequisites.** The three roles must exist before the restore, because the grants name them. Restore into the same schema name the migrations ran in (`public` in a deployment). The trigger and purge functions were created with that schema name written into their body and `search_path`, so a restore under another name leaves them pointing at the old one.
+
+**The revocation rule (decision C10).** A restore must never bring back revoked content or drop ledger entries made after the backup. The ledger is `revocations` plus `revoked_evidence`; the lineage (`evidence_basis`) is what a replay walks. The decided procedure is: restore in quarantine, replay the current ledger, recheck every binding's permissions against its source, then serve. If the ledger's completeness since the backup cannot be confirmed, the restored data stays quarantined.
+
+**Current state.** Not implemented. The ledger lives in the same database as the data and is part of every full backup. A plain restore of an older backup brings back evidence revoked since then, with its body, search entry and candidates, and lowers each repository's `policy_epoch`. Migration 0003 records this as a known limit.
+
+**Manual procedure until it is implemented** (not automated, not tested):
+
+1. Restore into a database that no client can reach. Do not start `kb-api` where clients can call it. `kb-worker` may run, so that purge jobs pending in the backup finish.
+2. As `kb_owner`, read from the live database (or from a ledger copy kept outside the data backups) every `revocations` row whose `policy_epoch` is higher than the restored `repositories.policy_epoch` of its repository. If neither source is available or complete, stop here: the data stays quarantined.
+3. Start `kb-api` on loopback on the restore host. For each missing row, in epoch order, send `POST /v1/revoke` with a policy client bound to that repository: the same binding key, target, object and reason, and the original `effective_at`. Each call walks the lineage of the restored data again and queues purge jobs. Each one takes a new epoch and a new `recorded_at`.
+4. Wait until `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` is 0. Investigate any `failed` row (see [outbox jobs](#outbox-jobs)).
+5. Recheck each binding's permissions against its source. No connector exists yet, so the repository owner confirms this with the source owner.
+6. Only then let clients reach `kb-api`.
+
+A policy epoch a client saw before the restore can come back with different contents after it. Clients must not cache by epoch across a restore.
+
+### Outbox jobs
+
+A failed job is retried after 5 seconds, doubling each time up to one hour, and fails for good after 5 attempts. A body too long to index fails at once with `body_too_large`. `last_error_code` holds a fixed word or `db_` plus a SQLSTATE, never source text, so it is safe to put on a dashboard:
+
+```sql
+SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
+```
+
+A `failed` purge job leaves the body of revoked evidence in the database (still unreadable through the API). The service cannot queue a second job of the same kind for the same evidence (`UNIQUE (kind, evidence_id)`), so after fixing the cause, `kb_owner` sets that row back to `pending` with `attempts = 0` (**manual**).
+
+### Maintainer rights
+
+- **Code.** `.github/CODEOWNERS` makes the lead maintainer in [MAINTAINERS.md](../MAINTAINERS.md) the owner of every path, `migrations/` and `contracts/` included. Changes go through a pull request to `main` and are squash merged ([CONTRIBUTING.md](../CONTRIBUTING.md)).
+- **Contract.** A minor change needs schema, Rust types, an example and parity tests in one PR. A major change needs a new `v2/` directory and a coordinated client update ([ADR 0002](adr/0002-versioned-contract.md)).
+- **Runtime.** Only `kb_owner` creates repositories, bindings and clients, sets a binding's recipient rules and a client's purposes and audiences, and runs migrations. Day-to-day operation does not need its credentials; keep them apart from those of `kb_api` and `kb_worker`.
+
+### Known limits
+
+- The revocation ledger is in the same database as the data (C10, above).
+- The policy epoch is per repository, not per source object or scope.
+- There is no endpoint to register repositories, bindings or clients, and no org operator endpoint for inventory or health.
+- All client kinds share the `kb_api` role. A defect in the service's role check is not stopped by the database.
+- `relations` has no writer yet, and a query that names `snapshot` or `revision` returns no items and the gap `snapshot_unavailable`.
+- No connector exists, so a stale permission is denied but never rechecked live against a source.
+- There is no cache.
+- The append-only triggers stop accidents, not a table owner who disables them.
+- The lineage walk holds an exclusive lock per repository; its production cost is unmeasured.
+- A customer-hosted installation repeats every upgrade, migration, backup and recovery drill ([ADR 0001](adr/0001-standalone-kb-service.md)).
+
+**Planned (snapshots and rebuild, issue #9).** Migration 0005 is expected to add `snapshots`, an `operator` client and `POST /v1/rebuild`, and `build_snapshot` jobs in `outbox`. A build job runs in one transaction and, at its end, purges any evidence of its generation that was revoked while it ran. Ready generations never change. Update the components table, the job list and the limits above when it merges.
+
+## 繁體中文
+
+給負責部署、升級或還原服務的人。內容以 migration 0001–0004 和 #51 時的 `crates/kb-service` 程式為準。標成**手動**的步驟沒有自動化，也沒有測試。
+
+### 元件
+
+| 執行檔 | 角色 | 環境變數 | 說明 |
+|---|---|---|---|
+| `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | 套用建置時內嵌的 migration，完成後結束 |
+| `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | 處理 `outbox` 裡的 `index` 和 `purge` 工作。可以同時跑多個：工作用 `FOR UPDATE SKIP LOCKED` 認領，有測試同時跑兩個 |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`、`KB_API_LISTEN`（預設 `127.0.0.1:8080`）、`KB_QUERY_MAX_MS`（預設 `5000`） | 提供 `POST /v1/query`、`/v1/ingest`、`/v1/revoke` |
+
+`kb-api` 和 `kb-worker` 收到 SIGTERM 或 ctrl-c 會正常結束。`kb-api` 不處理 TLS，也沒有標頭讀取逾時、連線數上限和流量限制。前面的反向代理一定要做這四件事。
+
+### 部署
+
+1. **建立角色和資料庫，只做一次。** 三個可登入的角色 `kb_owner`、`kb_api`、`kb_worker`，用部署環境自己的認證方式；資料庫的擁有者是 `kb_owner`；`PUBLIC` 在資料庫上什麼權限都沒有；schema `public` 的 `CREATE` 只給 `kb_owner`。`scripts/db/init-roles.sql` 列出了這些語句，但它建的角色沒有密碼，只能用在本機開發和 CI。
+2. **跑 migration。** 執行 `kb-migrate`。再跑一次什麼都不會改。sqlx 跑 migration 時會鎖住資料庫，兩個同時跑也不會重複套用。每個檔案各自在一個交易裡執行，失敗就回復那個檔案並停下。有兩個 migration 會刻意拒絕執行：
+   - 0001：`kb_api` 或 `kb_worker` 還能在 schema `public` 建立物件（跳過了步驟 1，或是 PostgreSQL 14 以前的版本）。
+   - 0003：既有的 `evidence.derivation` 指向不存在的證據、別的 repo 或 binding 的證據，或指向自己。錯誤訊息只有筆數；修好資料再跑一次。
+3. **先啟動 `kb-worker`，再啟動 `kb-api`。** 兩者啟動時都不檢查 schema 版本。啟動新版執行檔前，要先跑新版的 `kb-migrate`，否則查詢碰到還不存在的欄位就會失敗。
+4. **用 `kb_owner` 登記 repo、binding 和用戶端。** 這些沒有端點可用。用戶端那一列只存 token 的 SHA-256。新資料一律從最嚴格的預設值開始：binding 不允許外部模型、沒有模型區域；用戶端在 owner 列出之前，用途和收件對象一個都不能用。
+
+### Migration 只能往前
+
+- 沒有 down migration。`migrations/` 只有往前的檔案，每個檔案都寫明「Forward only」。
+- 已經套用的檔案不要改。已套用 migration 的 checksum 和檔案不同時，sqlx 會拒絕執行（`VersionMismatch`）。要改就新增一個編號的檔案；0004 開頭就註明不修改 0001–0003。
+- 舊版 `kb-migrate` 遇到資料庫裡有它不認得的 migration 會拒絕執行（`VersionMissing`）。不要關掉這個檢查。
+- 有些步驟跑回舊程式也還原不了。例如 0002 把 `source_bindings.purpose` 複製到新的 `purposes` 清單後，就刪掉了舊欄位。
+
+為了保留回退的可能，會破壞相容性的 schema 變更要分兩個版本做：先新增（新欄位、新資料表，新舊程式都讀得懂），等到執行中的程式都不再讀舊的部分，再移除。
+
+### 回退
+
+1. **預設往前修。** 出一個新的 migration 和新的執行檔。
+2. **只回退執行檔。** 前提是舊版之後的每個 migration 都只有新增，而且舊程式會略過這些新增的部分。回退前先逐一檢查中間的 migration。
+3. **schema 要回退，只能還原備份。** 沒有別的方法。還原要遵守下面的撤權規則，所以 schema 回退同時也是一次撤權重播。
+
+### 備份與還原
+
+資料庫裡有來源內容（`evidence.body`）、token 雜湊、衍生關係和撤權紀錄。每份備份都要當成客戶資料處理：區域、保存期限和加密都和資料庫本身一樣。備份、dump 和連線字串都不能放進這個 repo。
+
+**還原前的條件。** 三個角色要先建好，因為權限設定裡寫著它們的名字。要還原到跑 migration 時的同一個 schema 名稱（部署環境是 `public`）。trigger 和 purge 函式建立時，把 schema 名稱直接寫進了函式內容和 `search_path`，換成別的名稱還原，它們仍會指向原本的 schema。
+
+**撤權規則（決策 C10）。** 還原絕對不能讓已撤銷的內容回來，也不能丟掉備份之後新增的撤權紀錄。撤權紀錄指的是 `revocations` 和 `revoked_evidence`；重播時沿著走的是衍生關係（`evidence_basis`）。已決定的程序是：先在隔離狀態下還原，重播目前的撤權紀錄，逐一向來源重新確認每個 binding 的權限，之後才開放查詢。如果無法確認備份之後的撤權紀錄是完整的，還原的資料就一直保持隔離。
+
+**目前狀況。** 還沒實作。撤權紀錄和資料在同一個資料庫，每次完整備份都會包含它。直接還原舊備份，會讓之後撤銷的證據連同內文、搜尋索引和候選邊一起回來，各 repo 的 `policy_epoch` 也會變小。migration 0003 已把這點列為已知限制。
+
+**實作前的手動程序**（沒有自動化，也沒有測試）：
+
+1. 還原到用戶端連不到的資料庫。不要在用戶端呼叫得到的地方啟動 `kb-api`。`kb-worker` 可以跑，讓備份裡還沒做完的 purge 工作做完。
+2. 用 `kb_owner` 從正式資料庫（或另外保存、不在資料備份裡的撤權紀錄副本）讀出 `revocations`：每個 repo 中，`policy_epoch` 大於還原後 `repositories.policy_epoch` 的那些列。兩個來源都沒有，或無法確認完整，就停在這裡，資料保持隔離。
+3. 在還原主機上只監聽 loopback 啟動 `kb-api`。缺少的每一列依 epoch 順序，用綁定該 repo 的 policy 用戶端送 `POST /v1/revoke`：binding key、撤銷對象、物件和原因都相同，`effective_at` 用原本的值。每次呼叫都會在還原後的資料上重新找出衍生證據，並排入 purge 工作。每次都會取得新的 epoch 和新的 `recorded_at`。
+4. 等到 `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` 變成 0。有 `failed` 的列就查原因（見 [outbox 工作](#outbox-工作)）。
+5. 逐一向來源重新確認每個 binding 的權限。目前還沒有 connector，由 repo 負責人向來源負責人確認。
+6. 確認後才讓用戶端連到 `kb-api`。
+
+用戶端在還原前看過的 policy epoch，還原後可能再次出現，但內容不同。用戶端不能跨還原用 epoch 當快取依據。
+
+### Outbox 工作
+
+工作失敗後 5 秒重試，之後每次加倍，最多等一小時；失敗 5 次就不再重試。內文太長、無法建索引的，會直接以 `body_too_large` 失敗。`last_error_code` 只會是固定的代碼，或 `db_` 加上 SQLSTATE，不會有來源文字，可以直接放上監控面板：
+
+```sql
+SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
+```
+
+purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透過 API 仍然讀不到）。同一筆證據、同一種工作，服務不能再排第二個（`UNIQUE (kind, evidence_id)`），所以排除原因之後，要由 `kb_owner` 把那一列改回 `pending`、`attempts = 0`（**手動**）。
+
+### 維護者權限
+
+- **程式碼。** `.github/CODEOWNERS` 把所有路徑（包括 `migrations/` 和 `contracts/`）都指給 [MAINTAINERS.md](../MAINTAINERS.md) 裡的主要維護者。變更一律開 PR 到 `main`，用 squash merge 合併（[CONTRIBUTING.md](../CONTRIBUTING.md)）。
+- **契約。** 小版本變更要在同一個 PR 裡改 schema、Rust 型別、範例和一致性測試。大版本變更要開新的 `v2/` 目錄，並和使用端協調更新（[ADR 0002](adr/0002-versioned-contract.md)）。
+- **執行環境。** 只有 `kb_owner` 能建立 repo、binding 和用戶端，設定 binding 的收件規則和用戶端的用途、收件對象，以及跑 migration。日常維運不需要它的憑證；要和 `kb_api`、`kb_worker` 的憑證分開保管。
+
+### 已知限制
+
+- 撤權紀錄和資料在同一個資料庫（C10，見上文）。
+- policy epoch 以 repo 為單位，不是以來源物件或範圍為單位。
+- 沒有登記 repo、binding 或用戶端的端點，也沒有給組織管理者看盤點和健康狀態的端點。
+- 所有用戶端類型共用 `kb_api` 角色。服務的角色檢查如果有錯，資料庫擋不住。
+- `relations` 目前沒有程式寫入；查詢帶了 `snapshot` 或 `revision` 時，不回項目，只回缺口 `snapshot_unavailable`。
+- 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
+- 沒有快取。
+- 只能新增的 trigger 防的是失誤，擋不住會停用 trigger 的資料表擁有者。
+- 尋找衍生證據時，每個 repo 會持有一個獨占鎖；正式環境的成本還沒量過。
+- 客戶自架時，每次升級、migration、備份和復原演練都要每套各做一次（[ADR 0001](adr/0001-standalone-kb-service.md)）。
+
+**規劃中（快照與重建，issue #9）。** 預計由 migration 0005 新增 `snapshots`、`operator` 用戶端與 `POST /v1/rebuild`，以及 `outbox` 裡的 `build_snapshot` 工作。建置工作在一個交易裡完成，並在最後清除這個世代中、建置期間撤銷的證據。已經 ready 的世代不再變動。合併後要一併更新上面的元件表、工作說明和限制清單。

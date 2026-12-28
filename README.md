@@ -46,6 +46,8 @@ Authorization applies throughout the pipeline. The three stores illustrate logic
 
 The first milestone is a GitHub-only comparison of local and KB-assisted review. The review tool stays usable offline. Jira, Azure DevOps, Confluence and selected Slack or LINE discussions come later.
 
+Decisions already made are recorded as ADRs: the [standalone service](design-docs/adr/0001-standalone-kb-service.md), the [versioned contract](design-docs/adr/0002-versioned-contract.md) and [permission checks and revocation](design-docs/adr/0003-permission-and-revocation.md). The [data flow](design-docs/data-flow.md) shows who reads and writes which data. [Operations](design-docs/operations.md) covers deployment, migrations, rollback and backup.
+
 ## 繁體中文
 
 假設訂單事件把 `orderId` 改成 `order_id`，哪些程式還在讀舊欄位？平台會依指定版本找出相關程式碼和當初的設計決策，附上讀者有權查看的出處。如果接收端已經支援兩種欄位名稱，審查時就能排除這個疑慮。
@@ -60,3 +62,5 @@ The first milestone is a GitHub-only comparison of local and KB-assisted review.
 圖中的三個 KB 代表邏輯上隔離的資料範圍。從匯入到輸出，每個步驟都要檢查權限。這個 repo 用來維護平台設計、程式、契約和合成測試資料。客戶資料、憑證與執行時的索引只留在核准的環境。
 
 第一個里程碑是以同一份 GitHub 變更，比較純本機審查與使用 KB 的結果。審查工具仍可離線使用。後續才會接入 Jira、Azure DevOps、Confluence，以及經核准的 Slack 討論串和 LINE 訊息。
+
+已經拍板的決策寫在 ADR 裡：[獨立服務](design-docs/adr/0001-standalone-kb-service.md#繁體中文)、[有版本的契約](design-docs/adr/0002-versioned-contract.md#繁體中文)、[權限檢查與撤權](design-docs/adr/0003-permission-and-revocation.md#繁體中文)。誰能讀寫哪些資料，見[資料流](design-docs/data-flow.md#繁體中文)；部署、migration、回退和備份，見[維運](design-docs/operations.md#繁體中文)。
