@@ -739,3 +739,15 @@ fn a_fixture_that_writes_gitattributes_is_refused_before_writing() {
         assert!(!stderr.contains("UTF-7"), "{stderr}");
     }
 }
+
+#[test]
+fn a_fixture_with_gitattributes_can_still_be_built_for_scoring() {
+    // Only `prepare` refuses attributes; `build` and `check` keep their contract from #46.
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    add_write(&cases, ".gitattributes", "*.txt -text\n");
+    let case = kb_baseline::case::LoadedCase::load(&cases.join(CASE)).expect("case loads");
+    // The added file changes the SHAs, so only the build itself is asserted here.
+    kb_baseline::gitbuild::build(&case, &root.join("built"), Some(&case.case.as_of))
+        .expect("build succeeds");
+}

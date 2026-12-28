@@ -101,7 +101,11 @@ fn build_steps(
     steps: Vec<&Step>,
     screen: Option<&Screen<'_>>,
 ) -> Result<Built, Error> {
-    refuse_attributes(&steps)?;
+    // Only a build for review (with a screen) refuses attributes and verifies its trees: what the
+    // reviewer gets must be what was screened. `build` and `check` keep their contract.
+    if screen.is_some() {
+        refuse_attributes(&steps)?;
+    }
     let sources = read_sources(&case.dir, &steps)?;
     let texts = match screen {
         Some(screen) => {
@@ -114,7 +118,7 @@ fn build_steps(
     prepare_out(out)?;
     let sandbox = out.join(SANDBOX_DIR);
     let result = Builder::new(case, out, &sandbox)
-        .and_then(|builder| builder.run(&steps, &sources))
+        .and_then(|builder| builder.run(&steps, &sources, screen.is_some()))
         .map(|built| Built { texts, ..built });
     // Best effort: the sandbox only holds an empty home and config.
     let _ = std::fs::remove_dir_all(&sandbox);
@@ -282,7 +286,7 @@ impl<'a> Builder<'a> {
         Ok(Self { case, repo, git })
     }
 
-    fn run(&self, steps: &[&Step], sources: &Sources) -> Result<Built, Error> {
+    fn run(&self, steps: &[&Step], sources: &Sources, verify: bool) -> Result<Built, Error> {
         self.git(
             &[
                 "init",
@@ -304,7 +308,11 @@ impl<'a> Builder<'a> {
             let sha = self.apply(step, &built, sources)?;
             built.push((step.name.clone(), sha));
         }
-        let expected = expected_trees(steps, sources);
+        let expected = if verify {
+            expected_trees(steps, sources)
+        } else {
+            HashMap::new()
+        };
         for (name, sha) in &built {
             if let Some(tree) = expected.get(name.as_str()) {
                 treecheck::verify(&self.git, sha, tree)?;
