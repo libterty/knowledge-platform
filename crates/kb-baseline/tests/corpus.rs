@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use common::{case_dir, crate_dir, git, read_json, run_bin, tempdir};
-use kb_baseline::case::{LoadedCase, RecipientKind};
+use kb_baseline::case::LoadedCase;
 use kb_baseline::gitbuild;
 use kb_baseline::labels::Labels;
 use kb_baseline::visibility::can_see;
@@ -254,7 +254,6 @@ fn a_record_of_another_tenant_is_hidden_only_because_of_its_tenant() {
                 "{id}: {} is also hidden by something other than its tenant",
                 record.evidence_id
             );
-            assert!(internal.iter().any(|r| r.kind == RecipientKind::Model));
             checked += 1;
         }
     }

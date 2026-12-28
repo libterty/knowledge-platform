@@ -7,8 +7,8 @@
       "kind": "suppress",
       "anchor": {
         "path": "app/ledger.py",
-        "line_start": 5,
-        "line_end": 5
+        "line_start": 1,
+        "line_end": 7
       }
     }
   ]

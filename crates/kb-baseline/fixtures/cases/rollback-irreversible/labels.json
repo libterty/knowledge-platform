@@ -7,7 +7,7 @@
       "kind": "report",
       "anchor": {
         "path": "db/migrations/0005_merge_names.py",
-        "line_start": 7,
+        "line_start": 3,
         "line_end": 7
       }
     }

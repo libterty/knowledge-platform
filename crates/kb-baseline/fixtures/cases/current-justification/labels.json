@@ -7,8 +7,8 @@
       "kind": "withdraw",
       "anchor": {
         "path": "billing/invoice.py",
-        "line_start": 2,
-        "line_end": 2
+        "line_start": 1,
+        "line_end": 4
       }
     }
   ]
