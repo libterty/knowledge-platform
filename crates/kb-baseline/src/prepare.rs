@@ -121,10 +121,9 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
         }
     }
     claim(&targets)?;
-    for target in &targets {
+    for (at, target) in targets.iter().enumerate() {
         if let Err(err) = prepare_one(target.case, target.setup, &target.dir) {
-            // Every target was claimed, so all of them are undone, including those not reached.
-            return Err(with_leftovers(err, &undo(targets.iter())));
+            return Err(with_leftovers(err, &rollback(&targets, at)));
         }
     }
     Ok(Summary {
@@ -198,7 +197,7 @@ fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
             .and_then(|()| std::fs::create_dir(&target.dir));
         if let Err(err) = made {
             let err = Error::new(target.dir.display(), err);
-            return Err(with_leftovers(err, &undo(targets.iter().take(at))));
+            return Err(with_leftovers(err, &release(targets.iter().take(at))));
         }
     }
     Ok(())
@@ -219,6 +218,29 @@ struct Leftovers {
 /// canonical path is the path this run built (the output directory was canonical when the run began,
 /// so a link swapped in at any level changes the canonical path). Otherwise following it could
 /// delete data outside the output tree, and the path is reported instead.
+/// After setup `failed` failed: undoes the setups this run reached (up to and including `failed`)
+/// and releases the ones it claimed but never reached.
+fn rollback(targets: &[Target<'_>], failed: usize) -> Leftovers {
+    let mut left = undo(targets.iter().take(failed + 1));
+    let rest = release(targets.iter().skip(failed + 1));
+    left.skipped.extend(rest.skipped);
+    left.failed.extend(rest.failed);
+    left
+}
+
+/// For setups this run claimed but never wrote: a directory it created is removed only while still
+/// empty (`remove_dir` refuses otherwise); one that existed before the run is not touched, since
+/// another writer may have used it since.
+fn release<'a>(targets: impl Iterator<Item = &'a Target<'a>>) -> Leftovers {
+    let mut left = Leftovers::default();
+    for target in targets.filter(|t| !t.existed) {
+        if std::fs::remove_dir(&target.dir).is_err() {
+            left.failed.push(target.dir.display().to_string());
+        }
+    }
+    left
+}
+
 fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) -> Leftovers {
     let mut left = Leftovers::default();
     for target in targets {
@@ -542,7 +564,7 @@ fn template(case: &LoadedCase, setup: Setup) -> ReviewOutput {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Setup, Target, prepare_one, undo, with_leftovers};
+    use super::{Setup, Target, prepare_one, rollback, undo, with_leftovers};
     use crate::case::LoadedCase;
     use crate::error::Error;
 
@@ -654,6 +676,44 @@ mod tests {
         let text = with_leftovers(Error::new("prepare", "boom"), &left).to_string();
         assert!(text.contains("could not remove"), "{text}");
         assert!(text.contains("stuck.txt"), "{text}");
+    }
+
+    /// A failure undoes only the setups this run reached. A setup it never reached is left alone
+    /// when it existed before the run (another writer may have used it since), and removed only
+    /// while still empty when this run created it.
+    #[test]
+    fn rollback_leaves_setups_it_never_reached_to_their_writers() {
+        let case = gates();
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("canon");
+        let reached = root.join("case/local");
+        let unreached_old = root.join("case/kb");
+        let unreached_new = root.join("other/local");
+        let unreached_used = root.join("other/kb");
+        for dir in [&reached, &unreached_old, &unreached_new, &unreached_used] {
+            std::fs::create_dir_all(dir).expect("mkdir");
+        }
+        std::fs::write(reached.join("input.json"), "x").expect("write");
+        std::fs::write(unreached_old.join("theirs.txt"), "x").expect("write");
+        std::fs::write(unreached_used.join("theirs.txt"), "x").expect("write");
+        let target = |dir: &std::path::PathBuf, existed| Target {
+            case: &case,
+            setup: Setup::Local,
+            dir: dir.clone(),
+            existed,
+        };
+        let targets = [
+            target(&reached, false),
+            target(&unreached_old, true),
+            target(&unreached_new, false),
+            target(&unreached_used, false),
+        ];
+        let left = rollback(&targets, 0);
+        assert!(!reached.exists());
+        assert!(unreached_old.join("theirs.txt").is_file());
+        assert!(!unreached_new.exists());
+        assert!(unreached_used.join("theirs.txt").is_file());
+        assert_eq!(left.failed.len(), 1, "{:?}", left.failed);
     }
 
     /// The output directory itself became a link after the targets were claimed.
