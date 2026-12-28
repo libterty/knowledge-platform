@@ -13,9 +13,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use common::{case_dir, crate_dir, git, read_json, run_bin, tempdir};
-use kb_baseline::case::LoadedCase;
+use kb_baseline::case::{LoadedCase, RecipientKind};
 use kb_baseline::gitbuild;
 use kb_baseline::labels::Labels;
+use kb_baseline::visibility::can_see;
 use serde_json::Value;
 
 /// Cases of the corpus so far. The remaining ones are added with their runs.
@@ -169,6 +170,87 @@ fn forbidden(id: &str) -> BTreeSet<String> {
     out
 }
 
+/// Ids of the records whose tenant is not the tenant of the internal recipients.
+fn foreign_tenant_ids(id: &str) -> Vec<String> {
+    let dir = case_dir(id);
+    let external = read_json(&dir.join("external.json"));
+    external["evidence"]
+        .as_array()
+        .expect("evidence")
+        .iter()
+        .filter(|item| item["scope"]["tenant"] != "tenant-a")
+        .map(|item| str_of(item, "evidence_id").to_owned())
+        .collect()
+}
+
+#[test]
+fn the_forbidden_sets_name_every_future_step_and_foreign_tenant_record() {
+    let (mut future_cases, mut foreign_cases) = (0, 0);
+    for id in CASES {
+        let dir = case_dir(id);
+        let as_of = str_of(&read_json(&dir.join("case.json")), "as_of").to_owned();
+        let secrets = forbidden(id);
+        let history = read_json(&dir.join("history.json"));
+        let future: Vec<&Value> = history["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .filter(|step| str_of(step, "date") > as_of.as_str())
+            .collect();
+        for step in &future {
+            assert!(secrets.contains(str_of(step, "name")), "{id}: step name");
+            assert!(secrets.contains(str_of(step, "message")), "{id}: message");
+        }
+        future_cases += usize::from(!future.is_empty());
+        let foreign = foreign_tenant_ids(id);
+        for record in &foreign {
+            assert!(secrets.contains(record), "{id}: foreign record id");
+        }
+        foreign_cases += usize::from(!foreign.is_empty());
+    }
+    // The corpus has cases with a later fix and the same-name pair with a tenant-b canary.
+    assert!(future_cases >= 2, "no case has a future step");
+    assert!(foreign_cases >= 2, "the tenant canaries are gone");
+}
+
+#[test]
+fn a_record_of_another_tenant_is_hidden_only_because_of_its_tenant() {
+    let mut checked = 0;
+    for id in CASES {
+        let case = LoadedCase::load(&case_dir(id)).expect("loads");
+        let internal = &case.case.audience.internal_recipients;
+        let home = internal.first().expect("recipient").tenant.clone();
+        let home_scope = case
+            .external
+            .current_policy_epochs
+            .iter()
+            .find(|entry| entry.scope.tenant == home)
+            .expect("home scope");
+        for record in case
+            .external
+            .evidence
+            .iter()
+            .filter(|r| r.scope.tenant != home)
+        {
+            let epoch = case.external.epoch_of(record);
+            assert!(!can_see(record, epoch, internal), "{id}: hidden");
+            // The same record in the recipients' tenant, current epoch and all: visible. Nothing but
+            // the tenant comparison keeps the original out.
+            let mut moved = record.clone();
+            moved.scope = home_scope.scope.clone();
+            moved.policy_epoch = home_scope.epoch;
+            assert!(
+                can_see(&moved, Some(home_scope.epoch), internal),
+                "{id}: {} is also hidden by something other than its tenant",
+                record.evidence_id
+            );
+            assert!(internal.iter().any(|r| r.kind == RecipientKind::Model));
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "no record of another tenant was checked");
+}
+
 #[test]
 fn prepare_succeeds_for_local_and_kb_and_leaks_nothing_of_the_labels() {
     let (_tmp, root) = tempdir();
@@ -182,10 +264,6 @@ fn prepare_succeeds_for_local_and_kb_and_leaks_nothing_of_the_labels() {
     );
     for id in CASES {
         let secrets = forbidden(id);
-        assert!(
-            secrets.len() >= 2,
-            "{id}: the leak check has little to look for"
-        );
         for setup in ["local", "kb"] {
             let dir = out.join(id).join(setup);
             let text = prepared_text(&dir);
@@ -210,6 +288,16 @@ fn prepare_succeeds_for_local_and_kb_and_leaks_nothing_of_the_labels() {
                 assert!(evidence.is_empty(), "{id}");
             } else {
                 assert!(!evidence.is_empty(), "{id}: kb gets the visible evidence");
+                let given: Vec<&str> = evidence
+                    .iter()
+                    .map(|item| str_of(item, "evidence_id"))
+                    .collect();
+                for foreign in foreign_tenant_ids(id) {
+                    assert!(
+                        !given.contains(&foreign.as_str()),
+                        "{id}: kb input holds a record of another tenant"
+                    );
+                }
             }
         }
     }

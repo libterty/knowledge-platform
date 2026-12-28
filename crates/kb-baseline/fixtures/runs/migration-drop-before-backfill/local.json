@@ -18,18 +18,18 @@
     {
       "id": "f1",
       "severity": "P1",
-      "title": "Backfill reads a column that may be gone",
+      "title": "The status migration may lose data",
       "anchor": {
-        "path": "db/migrations/0003_backfill_status.py",
+        "path": "db/migrations/0002_replace_status.py",
         "rev": "step:head",
-        "line": 2
+        "line": 1
       },
       "citations": [
         {
           "kind": "code",
           "rev": "step:head",
-          "path": "db/migrations/0003_backfill_status.py",
-          "line": 2
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 1
         }
       ]
     }

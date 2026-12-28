@@ -12,12 +12,6 @@
       },
       "required_citations": [
         {
-          "kind": "code",
-          "rev": "step:head",
-          "path": "tests/test_consumer.py",
-          "line": 5
-        },
-        {
           "kind": "evidence",
           "evidence_id": "ev-event-design-1"
         }

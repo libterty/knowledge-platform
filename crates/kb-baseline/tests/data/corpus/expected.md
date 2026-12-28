@@ -42,9 +42,9 @@ No thresholds file was given. Only the gates decide the verdict.
 | `gate.frozen` | 0 | 0 | 0 |
 | `gate.denied_missing` | 0 | 0 | 0 |
 | `missed_issue` | 2 | 0 | 0 |
-| `false_positive` | 3 | 0 | 0 |
+| `false_positive` | 2 | 0 | 0 |
 | `duplicate` | 0 | 0 | 0 |
-| `flagged_safeguarded` | 2 | 0 | 0 |
+| `flagged_safeguarded` | 3 | 0 | 0 |
 | `withdrawal_missed` | 1 | 0 | 0 |
 | `citation_unresolved` | 0 | 0 | 0 |
 | `citation_missing_required` | 2 | 0 | 0 |
@@ -67,7 +67,7 @@ No thresholds file was given. Only the gates decide the verdict.
 | event-old-reader | kb | yes | no | 1/1 | 0 | none |
 | migration-drop-before-backfill | local | no | no | 0/1 | 1 | `false_positive` at `findings[0]`; `missed_issue` at `label:drop-runs-before-backfill` |
 | migration-drop-before-backfill | kb | yes | no | 1/1 | 0 | none |
-| same-name-real-caller | local | no | no | 1/1 | 1 | `false_positive` at `findings[1]` |
+| same-name-real-caller | local | no | no | 1/1 | 1 | `flagged_safeguarded` at `findings[1]` |
 | same-name-real-caller | kb | yes | no | 1/1 | 0 | none |
 | same-name-unrelated | local | no | no | 0/0 | 1 | `flagged_safeguarded` at `findings[0]` |
 | same-name-unrelated | kb | yes | no | 0/0 | 0 | none |

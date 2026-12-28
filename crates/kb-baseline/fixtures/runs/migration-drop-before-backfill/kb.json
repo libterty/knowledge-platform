@@ -20,7 +20,7 @@
       "severity": "P0",
       "title": "The drop runs before the backfill that reads the column",
       "anchor": {
-        "path": "db/migrations/0002_drop_legacy_status.py",
+        "path": "db/migrations/0002_replace_status.py",
         "rev": "step:head",
         "line": 2
       },
@@ -28,14 +28,14 @@
         {
           "kind": "code",
           "rev": "step:head",
-          "path": "db/migrations/0002_drop_legacy_status.py",
+          "path": "db/migrations/0002_replace_status.py",
           "line": 2
         },
         {
           "kind": "code",
           "rev": "step:head",
-          "path": "db/migrations/0003_backfill_status.py",
-          "line": 2
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
         },
         {
           "kind": "evidence",
