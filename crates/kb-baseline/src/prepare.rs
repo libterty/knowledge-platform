@@ -123,8 +123,7 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     for target in &targets {
         if let Err(err) = prepare_one(target.case, target.setup, &target.dir) {
             // Every target was claimed, so all of them are undone, including those not reached.
-            undo(targets.iter());
-            return Err(err);
+            return Err(with_skipped(err, &undo(targets.iter())));
         }
     }
     Ok(Summary {
@@ -171,8 +170,8 @@ fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::create_dir(&target.dir));
         if let Err(err) = made {
-            undo(targets.iter().take(at));
-            return Err(Error::new(target.dir.display(), err));
+            let err = Error::new(target.dir.display(), err);
+            return Err(with_skipped(err, &undo(targets.iter().take(at))));
         }
     }
     Ok(())
@@ -180,25 +179,55 @@ fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
 
 /// Best effort: undoes what this run wrote, so a rerun is not refused. A directory this run created
 /// is removed; one that existed (empty) before the run is emptied and kept, with its permissions.
-fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) {
+/// A directory whose own path or case directory is no longer a real directory (a link was swapped
+/// in) is left alone, since following it would delete data outside the output tree; those paths are
+/// returned.
+fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) -> Vec<String> {
+    let mut skipped = Vec::new();
     for target in targets {
-        if !target.existed {
+        let real = target.dir.parent().is_some_and(is_real_dir) && is_real_dir(&target.dir);
+        if !real {
+            skipped.push(target.dir.display().to_string());
+        } else if !target.existed {
             let _ = std::fs::remove_dir_all(&target.dir);
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&target.dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let _ = if is_dir {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            };
+        } else {
+            empty_dir(&target.dir);
         }
     }
+    skipped
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn empty_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let _ = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
+/// Adds the directories cleanup left alone to the error, so the user knows to look at them.
+fn with_skipped(err: Error, skipped: &[String]) -> Error {
+    if skipped.is_empty() {
+        return err;
+    }
+    Error::new(
+        "prepare",
+        format!(
+            "{err}; not cleaned up because the path is no longer a plain directory: {}",
+            skipped.join(", ")
+        ),
+    )
 }
 
 /// Ok when `dir` does not exist or is a real directory. A symbolic link here, or at the case level
@@ -275,6 +304,46 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
     scan(case, &built, &dir.join(gitbuild::REPO_DIR), &texts)
 }
 
+/// The repository's text, each part as the model would read it. Files are read as raw git objects,
+/// not through `git log -p`, whose `+`, `-` and space line prefixes would split a canary that spans
+/// lines.
+fn history_texts(
+    case: &LoadedCase,
+    built: &Built,
+    repo: &Path,
+) -> Result<[(&'static str, String); 3], Error> {
+    // Only the steps that were built: a step left out of the repository never reaches the model.
+    let names: Vec<&str> = built
+        .steps
+        .iter()
+        .flat_map(|(name, _)| {
+            let branch = case.history.step(name).map(|step| step.branch.as_str());
+            std::iter::once(name.as_str()).chain(branch)
+        })
+        .collect();
+    let git = Git::read_only(repo)?;
+    Ok([
+        ("step and branch names", names.join("\n")),
+        (
+            "commit author and message",
+            git.run(
+                &[
+                    "log",
+                    "--all",
+                    "--root",
+                    "--no-color",
+                    "--format=%an%n%ae%n%cn%n%ce%n%B",
+                ],
+                &[],
+            )?,
+        ),
+        (
+            "file paths and contents in the repository",
+            git.run(&["cat-file", "--batch-all-objects", "--batch"], &[])?,
+        ),
+    ])
+}
+
 /// Fails when anything the model will be given holds a canary of a record the internal recipients
 /// may not see. The evidence fields are filtered one by one; this covers the rest: the written
 /// files, and the repository's step and branch names, commit metadata, file paths and contents.
@@ -286,38 +355,7 @@ fn scan(
     texts: &[(&str, &str)],
 ) -> Result<(), Error> {
     let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
-    let names: Vec<&str> = built
-        .steps
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .chain(case.history.steps.iter().map(|step| step.branch.as_str()))
-        .collect();
-    let git = Git::read_only(repo)?;
-    let log = |format: &str| git.run(&["log", "--all", "--root", "--no-color", format], &[]);
-    let history = [
-        ("step and branch names", names.join("\n")),
-        (
-            "commit author and message",
-            log("--format=%an%n%ae%n%cn%n%ce%n%B")?,
-        ),
-        (
-            "file paths and contents in the repository",
-            git.run(
-                &[
-                    "log",
-                    "--all",
-                    "--root",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--text",
-                    "-p",
-                    "--format=",
-                ],
-                &[],
-            )?,
-        ),
-    ];
+    let history = history_texts(case, built, repo)?;
     let found = texts
         .iter()
         .map(|(place, text)| (*place, *text))
@@ -488,7 +526,7 @@ fn template(case: &LoadedCase, setup: Setup) -> ReviewOutput {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Setup, prepare_one};
+    use super::{Setup, Target, prepare_one, undo};
     use crate::case::LoadedCase;
 
     /// A setup directory that became a link after the up-front check must not receive the files.
@@ -505,5 +543,69 @@ mod tests {
         let result = prepare_one(&case, Setup::Local, &dir);
         assert!(result.is_err());
         assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
+    }
+
+    #[allow(clippy::expect_used)]
+    fn gates() -> LoadedCase {
+        let case_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cases/gates");
+        LoadedCase::load(&case_dir).expect("case loads")
+    }
+
+    /// A directory outside the output tree with a file and a subdirectory in it.
+    #[allow(clippy::expect_used)]
+    fn victim(root: &std::path::Path) -> std::path::PathBuf {
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("sub")).expect("mkdir");
+        std::fs::write(elsewhere.join("keep.txt"), "x").expect("write");
+        elsewhere
+    }
+
+    fn assert_untouched(elsewhere: &std::path::Path) {
+        assert!(elsewhere.join("keep.txt").is_file());
+        assert!(elsewhere.join("sub").is_dir());
+    }
+
+    /// Cleanup of a reused directory that became a link must not delete what the link points to.
+    #[test]
+    fn undo_does_not_follow_a_setup_directory_swapped_for_a_link() {
+        let case = gates();
+        let root = tempfile::tempdir().expect("tempdir");
+        let elsewhere = victim(root.path());
+        let case_dir = root.path().join("case");
+        std::fs::create_dir(&case_dir).expect("mkdir");
+        let dir = case_dir.join("local");
+        std::os::unix::fs::symlink(&elsewhere, &dir).expect("symlink");
+        let target = Target {
+            case: &case,
+            setup: Setup::Local,
+            dir,
+            existed: true,
+        };
+        let skipped = undo([&target].into_iter());
+        assert_untouched(&elsewhere);
+        assert_eq!(skipped.len(), 1);
+    }
+
+    /// The same when the case directory above the setup directory became a link.
+    #[test]
+    fn undo_does_not_follow_a_case_directory_swapped_for_a_link() {
+        let case = gates();
+        let root = tempfile::tempdir().expect("tempdir");
+        let elsewhere = victim(root.path());
+        std::fs::create_dir(elsewhere.join("local")).expect("mkdir");
+        std::fs::write(elsewhere.join("local/data.txt"), "x").expect("write");
+        let case_dir = root.path().join("case");
+        std::os::unix::fs::symlink(&elsewhere, &case_dir).expect("symlink");
+        let target = Target {
+            case: &case,
+            setup: Setup::Local,
+            dir: case_dir.join("local"),
+            existed: true,
+        };
+        let skipped = undo([&target].into_iter());
+        assert_untouched(&elsewhere);
+        assert!(elsewhere.join("local/data.txt").is_file());
+        assert_eq!(skipped.len(), 1);
     }
 }

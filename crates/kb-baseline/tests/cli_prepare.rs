@@ -252,3 +252,36 @@ fn an_existing_empty_directory_keeps_its_permissions_after_a_failed_run() {
         .mode();
     assert_eq!(mode & 0o777, 0o700);
 }
+
+#[test]
+fn a_multi_line_canary_in_a_file_fails_and_leaves_no_output() {
+    // `git log -p` prefixes every line, so only the raw blob still holds the two lines together.
+    refuses_with_no_output(
+        |case| {
+            edit_json(&case.join("external.json"), |v| {
+                let canaries = &mut v["evidence"][1]["canaries"];
+                canaries
+                    .as_array_mut()
+                    .expect("canaries")
+                    .push(json!("alpha line\nbeta line"));
+            });
+            let file = case.join("files/producer.v2.py");
+            let mut text = std::fs::read_to_string(&file).expect("read");
+            text.push_str("# notes\nalpha line\nbeta line\n");
+            std::fs::write(&file, text).expect("write");
+        },
+        "alpha line",
+    );
+}
+
+#[test]
+fn a_canary_branch_name_of_a_step_left_out_of_the_repository_does_not_fail() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    // `side-fix` is not part of the head step's history, so its branch is never written.
+    edit_json(&cases.join("gate-scenarios/history.json"), |v| {
+        v["steps"][2]["branch"] = json!("RSTR-17-1")
+    });
+    let result = prepare(&cases, &root.join("out"), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+}
