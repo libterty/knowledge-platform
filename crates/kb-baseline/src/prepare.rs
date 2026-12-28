@@ -372,7 +372,13 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
     if !ensure_real_dir(dir)? {
         return Err(Error::new(dir.display(), "output directory is gone"));
     }
-    let built = gitbuild::build_for_review(case, dir)?;
+    let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
+    let built = gitbuild::build_for_review(case, dir, &|texts| {
+        screen(
+            &secrets,
+            texts.iter().map(|(place, text)| (*place, text.as_str())),
+        )
+    })?;
     built.check(&case.history)?;
     let diff = diff_patch(case, &built, &dir.join(gitbuild::REPO_DIR))?;
     let c = &case.case;
@@ -398,39 +404,33 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
         },
     };
     let (input, template) = (json(&prepared)?, json(&template(case, setup))?);
-    write(dir, "diff.patch", &diff)?;
-    write(dir, "input.json", &input)?;
-    write(dir, "run.template.json", &template)?;
-    let texts = [
+    let outputs = [
         ("diff.patch", diff.as_str()),
         ("input.json", input.as_str()),
         ("run.template.json", template.as_str()),
     ];
-    scan(case, &built, &texts)
+    screen(&secrets, outputs.iter().copied())?;
+    for (name, text) in outputs {
+        write(dir, name, text)?;
+    }
+    Ok(())
 }
 
-/// Fails when anything the model will be given holds a canary of a record the internal recipients
-/// may not see. The evidence fields are filtered one by one; this covers the rest: the three written
-/// files, and everything the build wrote into the repository. The repository is a pure function of
-/// the fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
-/// metadata, every file's path and content), not by decoding git's objects. Written to the
+/// Fails when any of `texts` holds a canary of a record the internal recipients may not see, before
+/// it is written. The evidence fields are filtered one by one; this covers the rest: the three text
+/// outputs, and everything the build writes into the repository. The repository is a pure function
+/// of the fixture, so its text is checked at the source (`Built::texts`: step and branch names,
+/// commit metadata, every file's path and content), not by decoding git's objects. Written to the
 /// repository but not from the fixture: only the init branch name `main`, the step dates and SHAs,
 /// and the booleans `git init` probes from the platform into `.git/config` (`core.filemode`,
 /// `core.ignorecase`, and `core.precomposeunicode` on macOS), which say nothing about the fixture
-/// or the operator; no reflog is written and the index holds no stat data (see `gitbuild`). The error names the place, never the value.
-fn scan(case: &LoadedCase, built: &Built, texts: &[(&str, &str)]) -> Result<(), Error> {
-    let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
-    let found = texts
-        .iter()
-        .map(|(place, text)| (*place, *text))
-        .chain(
-            built
-                .texts
-                .iter()
-                .map(|(place, text)| (*place, text.as_str())),
-        )
-        .find(|(_, text)| !clean(text, &secrets));
-    match found {
+/// or the operator; no reflog is written and the index holds no stat data (see `gitbuild`). The
+/// error names the place, never the value.
+fn screen<'t>(
+    secrets: &[String],
+    mut texts: impl Iterator<Item = (&'t str, &'t str)>,
+) -> Result<(), Error> {
+    match texts.find(|(_, text)| !clean(text, secrets)) {
         Some((place, _)) => Err(Error::new(
             "prepare",
             format!("{place} holds text the internal recipients may not see"),
@@ -620,6 +620,31 @@ mod tests {
         let case_dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cases/gates");
         LoadedCase::load(&case_dir).expect("case loads")
+    }
+
+    /// Hidden text in the fixture is refused before anything is written, so an interrupted run
+    /// cannot leave it on disk for the model.
+    #[test]
+    fn hidden_text_in_the_fixture_is_refused_before_the_repository_is_written() {
+        let mut case = gates();
+        let head = case.case.head.clone();
+        let step = case
+            .history
+            .steps
+            .iter_mut()
+            .find(|step| step.name == head)
+            .expect("head step");
+        step.message.push_str(" RSTR-17-1");
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().canonicalize().expect("canon").join("kb");
+        std::fs::create_dir(&dir).expect("mkdir");
+        let err = prepare_one(&case, Setup::Kb, &dir).expect_err("refused");
+        assert!(!err.to_string().contains("RSTR-17-1"), "{err}");
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("read").count(),
+            0,
+            "something was written"
+        );
     }
 
     /// A directory outside the output tree with a file and a subdirectory in it.

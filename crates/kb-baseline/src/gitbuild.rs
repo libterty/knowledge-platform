@@ -63,13 +63,22 @@ pub fn build(case: &LoadedCase, out: &Path, up_to: Option<&Timestamp>) -> Result
         .iter()
         .filter(|step| up_to.is_none_or(|limit| step.date <= *limit))
         .collect();
-    build_steps(case, out, steps, false)
+    build_steps(case, out, steps, None)
 }
+
+/// Checks what a build will write, given as (place, text) pairs, before it is written.
+pub type Screen<'a> = dyn Fn(&[(&'static str, String)]) -> Result<(), Error> + 'a;
 
 /// Builds what a reviewer may see: the head step and its ancestors dated at or before `as_of`.
 /// A step on another branch is left out even when it is dated before `as_of`, because it is not part
 /// of the reviewed change's history.
-pub fn build_for_review(case: &LoadedCase, out: &Path) -> Result<Built, Error> {
+/// `screen` sees what will be written (see [`Built::texts`]) before anything is: an error there
+/// leaves `out` untouched.
+pub fn build_for_review(
+    case: &LoadedCase,
+    out: &Path,
+    screen: &Screen<'_>,
+) -> Result<Built, Error> {
     let steps = case
         .history
         .steps
@@ -80,7 +89,7 @@ pub fn build_for_review(case: &LoadedCase, out: &Path) -> Result<Built, Error> {
                 .is_ancestor_or_self(&step.name, &case.case.head)
         })
         .collect();
-    build_steps(case, out, steps, true)
+    build_steps(case, out, steps, Some(screen))
 }
 
 /// With `with_texts`, also lists what is written (see [`Built::texts`]) and refuses a fixture file
@@ -89,13 +98,16 @@ fn build_steps(
     case: &LoadedCase,
     out: &Path,
     steps: Vec<&Step>,
-    with_texts: bool,
+    screen: Option<&Screen<'_>>,
 ) -> Result<Built, Error> {
     let sources = read_sources(&case.dir, &steps)?;
-    let texts = if with_texts {
-        source_texts(case, &steps, &sources)?
-    } else {
-        Vec::new()
+    let texts = match screen {
+        Some(screen) => {
+            let texts = source_texts(case, &steps, &sources)?;
+            screen(&texts)?;
+            texts
+        }
+        None => Vec::new(),
     };
     prepare_out(out)?;
     let sandbox = out.join(SANDBOX_DIR);

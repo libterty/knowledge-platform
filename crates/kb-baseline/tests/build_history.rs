@@ -393,7 +393,7 @@ fn review_build_keeps_only_the_head_and_its_ancestors_dated_by_as_of() {
     let loaded = common::load_gates();
     let (_dir, root) = tempdir();
     let out = root.join("out");
-    let built = build_for_review(&loaded, &out).expect("build");
+    let built = build_for_review(&loaded, &out, &|_| Ok(())).expect("build");
     let names: Vec<&str> = built.steps.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["init", "head"]);
     built.check(&loaded.history).expect("locked SHAs");
