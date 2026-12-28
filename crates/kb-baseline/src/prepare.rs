@@ -104,8 +104,8 @@ pub fn run(request: &Request<'_>) -> Result<Summary, Vec<String>> {
 fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
     let cases = load_cases(request.cases_dir)?;
+    apart_from_cases(&planned_path(request.out_dir)?, request.cases_dir)?;
     let out_dir = canonical_out_dir(request.out_dir)?;
-    apart_from_cases(&out_dir, request.cases_dir)?;
     let _lock = OutLock::take(&out_dir)?;
     let mut targets = Vec::new();
     for case in &cases {
@@ -144,6 +144,31 @@ fn canonical_out_dir(out: &Path) -> Result<PathBuf, Error> {
     }
     out.canonicalize()
         .map_err(|err| Error::new(out.display(), err))
+}
+
+/// Where `path` will resolve once created: its nearest existing ancestor, canonicalized, with the
+/// rest appended. Lets the output be checked before anything is created.
+fn planned_path(path: &Path) -> Result<PathBuf, Error> {
+    let mut existing = path;
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+            }
+            _ => break,
+        }
+    }
+    let mut planned = existing
+        .canonicalize()
+        .map_err(|err| Error::new(path.display(), err))?;
+    planned.extend(rest.iter().rev());
+    Ok(planned)
 }
 
 /// The output must not sit inside the cases (next to `labels.json` and `external.json`) or around
@@ -458,9 +483,9 @@ fn write_screened(
 /// metadata including each step's date as written and as Unix seconds, every file's path and
 /// content), not by decoding git's objects. Written to the repository but not from the fixture:
 /// only the init branch name `main`, the step SHAs, and the booleans `git init` probes from the
-/// platform into `.git/config` (`core.filemode`, `core.ignorecase`, and `core.precomposeunicode`
-/// on macOS), which say nothing about the fixture or the operator; no reflog is written and the
-/// index holds no stat data (see `gitbuild`). The error names the place, never the value.
+/// platform into `.git/config` (`core.filemode`, `core.ignorecase`), which say nothing about the
+/// fixture or the operator. `gitbuild` sets the rest: no reflog, no stat data in the index, and
+/// `core.precomposeunicode = false` so names keep the fixture's bytes (no NFC on macOS). The error names the place, never the value.
 fn screen<'t>(
     secrets: &[String],
     mut texts: impl Iterator<Item = (&'t str, &'t str)>,

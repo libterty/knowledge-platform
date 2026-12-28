@@ -672,5 +672,20 @@ fn an_output_directory_inside_or_around_the_cases_directory_is_refused() {
         assert_eq!(result.status.code(), Some(1), "{}", out.display());
         assert!(!cases.join(CASE).join("kb").exists(), "{}", out.display());
         assert!(!cases.join("out").join(CASE).exists(), "{}", out.display());
+        assert!(!cases.join("out").exists(), "{} left behind", out.display());
     }
+}
+
+#[test]
+fn the_prepared_repository_keeps_names_in_the_bytes_the_fixture_has() {
+    // On macOS git turns names into NFC unless told not to; the screen compares the fixture's own
+    // bytes, so the repository must hold exactly those bytes.
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    let config =
+        std::fs::read_to_string(setup_dir(&out, "kb").join("repo/.git/config")).expect("config");
+    assert!(
+        config.contains("precomposeunicode = false"),
+        "core.precomposeunicode is not off:\n{config}"
+    );
 }
