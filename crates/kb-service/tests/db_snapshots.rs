@@ -739,3 +739,51 @@ async fn asking_for_a_snapshot_queues_its_build_and_records_the_binding() {
     assert_eq!(jobs, 1);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn reserving_the_generations_of_the_live_database_after_a_restore_keeps_numbers_unique() {
+    // The restored database knows no generation of this repository (a backup from before the
+    // first rebuild); the live one had issued 3. The operations guide has the owner reserve them.
+    let w = world().await;
+    sqlx::query(
+        "INSERT INTO snapshots (repository_id, git_sha) \
+         SELECT $1, repeat('0', 40) FROM generate_series(1, 3)",
+    )
+    .bind(w.repository)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    let reserved = sqlx::query(
+        "UPDATE snapshots SET state = 'fenced' WHERE repository_id = $1 AND git_sha = repeat('0', 40)",
+    )
+    .bind(w.repository)
+    .execute(&w.db.owner)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(reserved, 3);
+    let (counter, states): (i64, Vec<String>) = (
+        sqlx::query_scalar("SELECT last_generation FROM repositories WHERE repository_id = $1")
+            .bind(w.repository)
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap(),
+        sqlx::query_scalar("SELECT DISTINCT state FROM snapshots")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(counter, 3);
+    assert_eq!(states, ["fenced"], "no reserved generation can answer");
+    // The next rebuild gets the next number, so a replay pinned to 2 never finds another build.
+    assert_eq!(snapshot(&w, SHA).await, 4);
+    let mut conn = w.db.api.acquire().await.unwrap();
+    assert!(
+        latest_ready(&w.scope, &mut conn, w.repository)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(conn);
+    w.db.finish().await;
+}

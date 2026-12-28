@@ -24,9 +24,9 @@ use crate::TenantScope;
 use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, Generation, MAX_LIMIT, MAX_RELATED, Window, apply_recheck,
-    as_of_is_future, database_now, excerpt, find_gaps, find_related_rows, find_rows, policy_epoch,
-    recheck, repository_id,
+    Filter, GAP_PERMISSION_UNVERIFIED, Generation, MAX_LIMIT, MAX_RELATED, Neighborhood, Window,
+    apply_recheck, as_of_is_future, database_now, excerpt, find_gaps, find_related_rows, find_rows,
+    policy_epoch, recheck, repository_id,
 };
 use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
 use crate::share::{BodySource, ShareContext, attach_bodies, share_by};
@@ -368,7 +368,10 @@ fn reply(items: Vec<kb_contract::QueryItem>, gaps: Vec<&'static str>) -> QueryRe
 /// What the guarded read found.
 struct Read {
     rows: Vec<EvidenceRow>,
+    /// The gaps of what the query found itself.
     gaps: Vec<&'static str>,
+    /// The gaps that only the neighbors caused. They go with the neighbors when these are dropped.
+    neighbor_gaps: Vec<&'static str>,
     /// Evidence that is there because an edge of the snapshot touches a requested object.
     related: HashSet<String>,
     /// The generation of an unpinned query was fenced during the read: it is not reported.
@@ -422,8 +425,10 @@ async fn read_guarded(
             let related = std::mem::take(&mut read.related);
             read.rows.retain(|row| !related.contains(&row.evidence_id));
             read.fenced = true;
-            if !read.gaps.contains(&GAP_RELATIONS_UNAVAILABLE) {
-                read.gaps.push(GAP_RELATIONS_UNAVAILABLE);
+            read.neighbor_gaps.clear();
+            // A query with no object reads no neighbors, so it has nothing to report.
+            if request.objects.as_ref().is_some_and(|o| !o.is_empty()) {
+                read.neighbor_gaps.push(GAP_RELATIONS_UNAVAILABLE);
             }
         }
     }
@@ -486,19 +491,16 @@ async fn related_rows(
     budget.arm(conn).await?;
     // One row more than the cap shows whether the cap cut something off. No allowance, no read.
     let fetch = if cap == 0 { 0 } else { cap + 1 };
-    let mut rows = find_related_rows(
-        scope,
-        conn,
-        filter,
-        &nodes,
-        &Generation {
+    let around = Neighborhood {
+        nodes: &nodes,
+        generation: Generation {
             number: pin.generation_db,
             git_sha: &pin.git_sha,
         },
-        &exclude,
-        fetch,
-    )
-    .await?;
+        exclude: &exclude,
+        recipients: request.recipients.as_deref().unwrap_or_default(),
+    };
+    let mut rows = find_related_rows(scope, conn, filter, &around, fetch).await?;
     let cut = rows.len() > usize::try_from(cap).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
     // Only the service's own cap is reported: a cut at the caller's `limit` is the caller's choice.
@@ -534,17 +536,49 @@ async fn read_permissions(
     let items = find_rows(scope, conn, &filter).await?;
     budget.arm(conn).await?;
     let mut gaps = find_gaps(scope, conn, &filter).await?;
-    let (related, related_gaps) = match pin {
+    let (related, mut neighbor_gaps) = match pin {
         Some(pin) => related_rows(scope, conn, budget, request, &filter, pin, &items).await?,
         None => (Vec::new(), Vec::new()),
     };
-    gaps.extend(related_gaps);
     let related_ids: HashSet<String> = related.iter().map(|row| row.evidence_id.clone()).collect();
+    let direct_before = items.len();
     let items: Vec<EvidenceRow> = items.into_iter().chain(related).collect();
+    let before = items.len();
+    let rows = recheck_items(scope, conn, budget, request, &window, items).await?;
+    // A direct hit dropped by the recheck is a gap of the query itself; if only neighbors were
+    // dropped, the gap goes with them.
+    let direct_kept = rows
+        .iter()
+        .filter(|row| !related_ids.contains(&row.evidence_id))
+        .count();
+    if direct_kept < direct_before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
+        gaps.push(GAP_PERMISSION_UNVERIFIED);
+    } else if rows.len() < before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
+        neighbor_gaps.push(GAP_PERMISSION_UNVERIFIED);
+    }
+    Ok(Read {
+        rows,
+        gaps,
+        neighbor_gaps,
+        related: related_ids,
+        fenced: false,
+    })
+}
+
+/// The second permission read, with a fresh clock, for the rows of the first. Gives the rows that
+/// passed, with the settings it saw.
+async fn recheck_items(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    window: &Window,
+    items: Vec<EvidenceRow>,
+) -> Result<Vec<EvidenceRow>, Stop> {
     budget.arm(conn).await?;
     let recheck_window = Window {
         now: database_now(conn).await?,
-        ..window
+        ..*window
     };
     let ids: Vec<String> = items.iter().map(|row| row.evidence_id.clone()).collect();
     budget.arm(conn).await?;
@@ -553,21 +587,11 @@ async fn read_permissions(
         conn,
         &request.repo,
         &recheck_window,
-        filter.purpose,
+        request.purpose.as_str(),
         &ids,
     )
     .await?;
-    let before = items.len();
-    let rows = apply_recheck(items, checked);
-    if rows.len() < before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
-        gaps.push(GAP_PERMISSION_UNVERIFIED);
-    }
-    Ok(Read {
-        rows,
-        gaps,
-        related: related_ids,
-        fenced: false,
-    })
+    Ok(apply_recheck(items, checked))
 }
 
 fn share_context<'a>(scope: &'a TenantScope, request: &'a QueryRequest) -> ShareContext<'a> {
@@ -629,9 +653,15 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
     let Read {
         rows,
         mut gaps,
+        neighbor_gaps,
         related,
         fenced: _,
     } = read;
+    for gap in neighbor_gaps {
+        if !gaps.contains(&gap) {
+            gaps.push(gap);
+        }
+    }
     let ctx = share_context(scope, request);
     let shared = share_by(rows, &ctx, |row| {
         if related.contains(&row.evidence_id) {

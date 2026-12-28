@@ -833,3 +833,77 @@ async fn without_a_pin_the_latest_ready_generation_gives_the_relations_and_the_t
     assert_eq!(ids, ["a", "b", "late"]);
     w.db.finish().await;
 }
+
+/// `a` and `b` are readable and open to a model of `example-region`; only the evidence `k` claims
+/// the edge `a -> b`. Returns `k`.
+async fn model_open_edge_by_k(w: &World) -> String {
+    ingest(w, "a").await;
+    ingest(w, "b").await;
+    let k = ingest(w, "k").await;
+    claims(w, &k, "a", "b").await;
+    sqlx::query(
+        "UPDATE source_bindings SET external_model = true, model_regions = '{example-region}'",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    k
+}
+
+async fn ids_for(w: &World, g: i64, recipient: &Value) -> Vec<String> {
+    let mut ids = native_ids(
+        &ask(
+            w,
+            &json!({"snapshot": {"generation": g}, "objects": [object("a")], "recipients": [recipient]}),
+        )
+        .await,
+    );
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_neighbor_is_not_followed_when_the_evidence_of_its_edge_is_closed_to_the_recipient() {
+    let w = world().await;
+    let k = model_open_edge_by_k(&w).await;
+    // The evidence of the edge lives in a binding that is closed to models.
+    let closed =
+        w.db.binding(
+            w.repository,
+            "tracker-west",
+            ("tracker", "tracker-west.example.invalid"),
+            3600,
+        )
+        .await;
+    sqlx::query("UPDATE evidence SET binding_id = $1 WHERE evidence_id = $2")
+        .bind(closed)
+        .bind(&k)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let g = ready(&w, SHA).await;
+    let model = json!({"type": "model", "region": "example-region"});
+    let person = json!({"type": "person"});
+    // The model could read b, but it would learn the link a -> b from what only k says.
+    assert_eq!(ids_for(&w, g, &model).await, ["a"]);
+    assert_eq!(ids_for(&w, g, &person).await, ["a", "b"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_neighbor_is_not_followed_when_the_evidence_of_its_edge_is_restricted() {
+    let w = world().await;
+    let k = model_open_edge_by_k(&w).await;
+    sqlx::query("UPDATE acl_state SET sensitivity = 'restricted' WHERE evidence_id = $1")
+        .bind(&k)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let g = ready(&w, SHA).await;
+    assert_eq!(
+        ids_for(&w, g, &json!({"type": "person"})).await,
+        ["a"],
+        "no excerpt may come from k, so its edge is not shown either"
+    );
+    w.db.finish().await;
+}

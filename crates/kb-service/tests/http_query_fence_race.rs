@@ -44,6 +44,11 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with(0).await
+}
+
+/// The generation holds the edge 43 -> 42 and `more` further edges into 42.
+async fn world_with(more: usize) -> World {
     let db = TestDb::migrated().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
@@ -85,6 +90,36 @@ async fn world() -> World {
     .execute(&db.api)
     .await
     .unwrap();
+    for n in 0..more {
+        let item = serde_json::from_value(ingest_item(
+            &format!("n{n:02}"),
+            &format!("content of n{n:02}"),
+        ))
+        .unwrap();
+        let claim = write_evidence(&scope, &db.api, binding, &item)
+            .await
+            .unwrap()
+            .evidence_id;
+        sqlx::query(
+            "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 1)",
+        )
+        .bind(&claim)
+        .bind(repository)
+        .execute(&db.api)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, \
+                 rel_type, resolution, confidence, evidence_id, claim_set) \
+             VALUES ($1, 'issue', $2, 'issue', '42', 'refers_to', 'resolved', 1, $3, 1)",
+        )
+        .bind(repository)
+        .bind(format!("n{n:02}"))
+        .bind(&claim)
+        .execute(&db.api)
+        .await
+        .unwrap();
+    }
     let mut tx = db.api.begin().await.unwrap();
     let generation = create_building(&scope, &mut tx, repository, SHA, None)
         .await
@@ -140,6 +175,8 @@ async fn world() -> World {
 enum Ask {
     Pinned,
     Unpinned,
+    /// A text query: it reads no neighbors.
+    Text,
 }
 
 fn request(generation: i64, ask: Ask) -> serde_json::Value {
@@ -147,8 +184,9 @@ fn request(generation: i64, ask: Ask) -> serde_json::Value {
         Ask::Pinned => {
             json!({"recipients": [{"type": "person"}], "snapshot": {"generation": generation}})
         }
-        Ask::Unpinned => json!({"recipients": [{"type": "person"}], "objects": [
+        Ask::Unpinned => json!({"recipients": [{"type": "person"}], "limit": 100, "objects": [
             {"type": "issue", "native_id": "42", "revision": "3"}]}),
+        Ask::Text => json!({"recipients": [{"type": "person"}], "text": "content"}),
     };
     query_request("repo-17", &extra)
 }
@@ -164,6 +202,16 @@ fn gaps(response: &QueryResponse) -> Vec<&str> {
 /// Runs a pinned query that stops at the pause, optionally fences the snapshot while it is
 /// stopped, lets it go on, and returns its answer.
 async fn query_with_the_pause(w: &World, fence: bool, ask: Ask) -> QueryResponse {
+    query_with_the_pause_and(w, fence, ask, None).await
+}
+
+/// Like [`query_with_the_pause`]; `during` is a statement the owner runs while the query is stopped.
+async fn query_with_the_pause_and(
+    w: &World,
+    fence: bool,
+    ask: Ask,
+    during: Option<&str>,
+) -> QueryResponse {
     sqlx::query("UPDATE hook SET calls = 0")
         .execute(&w.db.owner)
         .await
@@ -205,6 +253,12 @@ async fn query_with_the_pause(w: &World, fence: bool, ask: Ask) -> QueryResponse
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     assert_eq!(waiting, 1, "the query never reached the pause");
+    if let Some(statement) = during {
+        sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+            .execute(&w.db.owner)
+            .await
+            .unwrap();
+    }
     if fence {
         sqlx::query("UPDATE snapshots SET state = 'fenced' WHERE generation = $1")
             .bind(w.generation)
@@ -265,6 +319,44 @@ async fn an_unpinned_query_keeps_its_own_hits_when_the_generation_is_fenced_and_
     assert_eq!(ids, ["42"]);
     assert!(response.snapshot.is_none());
     assert!(!response.complete);
+    assert_eq!(gaps(&response), ["relations_unavailable"]);
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_text_query_reports_nothing_about_a_fenced_generation_because_it_reads_no_neighbors() {
+    let w = world().await;
+    let response = query_with_the_pause(&w, true, Ask::Text).await;
+    assert_eq!(response.items.len(), 2);
+    assert!(response.complete, "{:?}", response.gaps);
+    assert!(gaps(&response).is_empty());
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn dropping_the_neighbors_of_a_fenced_generation_also_drops_the_cut_they_caused() {
+    // 51 neighbors of 42: one more than the cap, so an unfenced answer says relations_truncated.
+    let w = world_with(50).await;
+    let response = query_with_the_pause(&w, false, Ask::Unpinned).await;
+    assert_eq!(gaps(&response), ["relations_truncated"]);
+    let response = query_with_the_pause(&w, true, Ask::Unpinned).await;
+    assert_eq!(response.items.len(), 1);
+    assert_eq!(gaps(&response), ["relations_unavailable"]);
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_neighbor_that_fails_the_second_check_leaves_no_gap_once_the_neighbors_are_dropped() {
+    let w = world().await;
+    // While the query is stopped, the check of the evidence of issue 43 (the neighbor) turns stale
+    // and the generation is fenced. Nothing the query found itself was lost.
+    let stale = "UPDATE acl_state SET acl_checked_at = now() - interval '2 hours' \
+                 WHERE evidence_id IN (SELECT evidence_id FROM evidence WHERE native_id = '43')";
+    let response = query_with_the_pause_and(&w, true, Ask::Unpinned, Some(stale)).await;
+    assert_eq!(response.items.len(), 1);
     assert_eq!(gaps(&response), ["relations_unavailable"]);
     w.hooked.close().await;
     w.db.finish().await;

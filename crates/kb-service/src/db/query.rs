@@ -31,7 +31,8 @@
 
 use super::evidence::EvidenceRow;
 use crate::TenantScope;
-use kb_contract::{CODE_OBJECT_TYPES, Object, RepoRef, Timestamp};
+use crate::share::shareable;
+use kb_contract::{CODE_OBJECT_TYPES, Object, Recipient, RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
 use time::OffsetDateTime;
 
@@ -314,12 +315,14 @@ pub const MAX_RELATED: u32 = 50;
 /// far as the reader may use them: the evidence the edge cites (`e`) passes every rule of
 /// [`FRESH_SQL`] (tenant, window, retention, permission age, revocation, purpose), the same as
 /// the evidence a query returns. An edge is visible only when its own evidence is, whichever end
-/// the node is. Parameters as in [`RELATED_SQL`]. The hash next to each equality is what
+/// the node is. It also gives the settings the sharing rules decide with. Parameters as in
+/// [`RELATED_SQL`]. The hash next to each equality is what
 /// `relations_from_idx` and `relations_to_idx` hold.
 macro_rules! visible_edges {
     ($end_kind:literal, $end_id:literal) => {
         concat!(
-            "SELECT rel.evidence_id, rel.from_kind, rel.from_id, rel.to_kind, rel.to_id \
+            "SELECT rel.evidence_id, rel.from_kind, rel.from_id, rel.to_kind, rel.to_id, \
+                    a.sensitivity, b.external_model, b.model_regions \
              FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
              JOIN relations rel ON rel.generation = $9 \
               AND hashtextextended(rel.", $end_kind, ", hashtextextended(rel.", $end_id, ", 0)) \
@@ -343,7 +346,8 @@ macro_rules! visible_edges {
 /// with the same rules as [`FRESH_SQL`] again. Parameters: `$1` to `$6` as in [`scope_where`], `$7`
 /// the purpose, `$8` evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs
 /// of the nodes, `$12` the limit, `$13` the revision the generation was built for, `$14` the code
-/// object types.
+/// object types, `$15` the evidence of the outgoing edges that may be followed (see
+/// [`EDGE_SETTINGS_SQL`]).
 ///
 /// The edge lookups name the repository by the scope condition (through `r`) and refer to nothing
 /// of the outer query, so each runs once and the planner can start from the indexes. A subquery
@@ -362,6 +366,7 @@ const RELATED_SQL: &str = concat!(
     " JOIN evidence e ON e.repository_id = r.repository_id \
          AND e.object_type = p.to_kind AND e.native_id = p.to_id \
          AND (e.object_type <> ALL($14::text[]) OR e.revision = $13) \
+         WHERE p.evidence_id = ANY($15::text[]) \
      ) \
      SELECT ",
     effective_columns!(),
@@ -382,6 +387,22 @@ const RELATED_SQL: &str = concat!(
      ORDER BY e.evidence_id LIMIT $12"
 );
 
+/// The sharing settings of the evidence of the outgoing edges of the requested nodes, from the same
+/// [`visible_edges`] as [`RELATED_SQL`]. Parameters as in [`RELATED_SQL`] up to `$11`.
+const EDGE_SETTINGS_SQL: &str = concat!(
+    "WITH pointed_to AS (",
+    visible_edges!("from_kind", "from_id"),
+    ") SELECT DISTINCT evidence_id, sensitivity, external_model, model_regions FROM pointed_to"
+);
+
+#[derive(sqlx::FromRow)]
+struct EdgeSettings {
+    evidence_id: String,
+    sensitivity: String,
+    external_model: bool,
+    model_regions: Vec<String>,
+}
+
 /// A generation of a repository's snapshots, as the neighbor read needs it.
 #[derive(Debug, Clone, Copy)]
 pub struct Generation<'a> {
@@ -390,9 +411,19 @@ pub struct Generation<'a> {
     pub git_sha: &'a str,
 }
 
-/// The evidence one hop from `nodes` in `generation`, at most `limit` rows, ordered by evidence ID,
-/// without the evidence in `exclude` (what was found directly). The caller chooses which objects
-/// are nodes of the generation (see the handler: a code object at another revision is not).
+/// What [`find_related_rows`] looks around: the caller chooses which objects are nodes of the
+/// generation (see the handler: a code object at another revision is not).
+#[derive(Debug, Clone, Copy)]
+pub struct Neighborhood<'a> {
+    pub nodes: &'a [Object],
+    pub generation: Generation<'a>,
+    /// What was found directly, left out.
+    pub exclude: &'a [String],
+    /// Who the answer is for: the evidence of an outgoing edge must be shareable with all of them.
+    pub recipients: &'a [Recipient],
+}
+
+/// The evidence one hop from the nodes of `around`, at most `limit` rows, ordered by evidence ID.
 ///
 /// # Errors
 /// Fails when the database refuses the statement or a timestamp is out of range.
@@ -400,17 +431,42 @@ pub async fn find_related_rows(
     scope: &TenantScope,
     conn: &mut PgConnection,
     filter: &Filter<'_>,
-    nodes: &[Object],
-    generation: &Generation<'_>,
-    exclude: &[String],
+    around: &Neighborhood<'_>,
     limit: u32,
 ) -> Result<Vec<EvidenceRow>, sqlx::Error> {
+    let Neighborhood {
+        nodes,
+        generation,
+        exclude,
+        recipients,
+    } = *around;
     if nodes.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let params = ScopeParams::new(scope, filter.repo, filter.window)?;
     let kinds: Vec<&str> = nodes.iter().map(|o| o.object_type.as_str()).collect();
     let ids: Vec<&str> = nodes.iter().map(|o| o.native_id.as_str()).collect();
+    let settings: Vec<EdgeSettings> =
+        bind_scope!(sqlx::query_as::<_, EdgeSettings>(EDGE_SETTINGS_SQL), params)
+            .bind(filter.purpose)
+            .bind(exclude)
+            .bind(generation.number)
+            .bind(&kinds)
+            .bind(&ids)
+            .fetch_all(&mut *conn)
+            .await?;
+    let followable: Vec<&str> = settings
+        .iter()
+        .filter(|e| {
+            shareable(
+                &e.sensitivity,
+                e.external_model,
+                &e.model_regions,
+                recipients,
+            )
+        })
+        .map(|e| e.evidence_id.as_str())
+        .collect();
     bind_scope!(sqlx::query_as::<_, EvidenceRow>(RELATED_SQL), params)
         .bind(filter.purpose)
         .bind(exclude)
@@ -420,6 +476,7 @@ pub async fn find_related_rows(
         .bind(i64::from(limit))
         .bind(generation.git_sha)
         .bind(CODE_OBJECT_TYPES.as_slice())
+        .bind(&followable)
         .fetch_all(conn)
         .await
 }

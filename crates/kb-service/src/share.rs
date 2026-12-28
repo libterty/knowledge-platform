@@ -172,8 +172,24 @@ pub fn excerpt_budget(max_excerpt_chars: Option<u32>) -> usize {
 /// receive it. Decided from metadata, before any body is read.
 #[must_use]
 pub fn excerpt_eligible(row: &EvidenceRow, recipients: &[Recipient]) -> bool {
-    excerpt_allowed_at(&row.sensitivity)
-        && recipients_allowed(recipients, row.external_model, &row.model_regions)
+    shareable(
+        &row.sensitivity,
+        row.external_model,
+        &row.model_regions,
+        recipients,
+    )
+}
+
+/// Whether evidence with these settings may be shared with every recipient: the rule an excerpt
+/// follows, also applied to the evidence behind an edge that brings a neighbor into an answer.
+#[must_use]
+pub fn shareable(
+    sensitivity: &str,
+    external_model: bool,
+    model_regions: &[String],
+    recipients: &[Recipient],
+) -> bool {
+    excerpt_allowed_at(sensitivity) && recipients_allowed(recipients, external_model, model_regions)
 }
 
 /// Where bodies come from: the database in the service, a stand-in in a test.
