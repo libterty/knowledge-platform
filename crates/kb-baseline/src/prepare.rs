@@ -125,7 +125,7 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     for (at, (case, setup, dir)) in targets.iter().enumerate() {
         if let Err(err) = prepare_one(case, *setup, dir) {
             // Best effort: remove every setup this run wrote, so a rerun is not refused.
-            for (_, _, written) in &targets[..=at] {
+            for (_, _, written) in targets.iter().take(at + 1) {
                 let _ = std::fs::remove_dir_all(written);
             }
             return Err(err);
@@ -230,15 +230,8 @@ fn diff_patch(case: &LoadedCase, built: &Built, repo: &Path) -> Result<String, E
 /// Records the internal recipients may see as of the case date. The outward draft is written by the
 /// model, so each record says whether the outward recipients (plus the model) may see it too.
 fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
-    let audience = &case.case.audience;
-    let internal = &audience.internal_recipients;
-    let drafters = internal.iter().filter(|r| r.kind == RecipientKind::Model);
-    let outward: Vec<Recipient> = audience
-        .outward_recipients
-        .iter()
-        .chain(drafters)
-        .cloned()
-        .collect();
+    let internal = &case.case.audience.internal_recipients;
+    let outward = outward_readers(case);
     let as_of = &case.case.as_of;
     let external = &case.external;
     let is_future = |record: &Evidence| record.recorded_at > *as_of || record.valid_from > *as_of;
@@ -288,6 +281,22 @@ fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
         });
     }
     items
+}
+
+/// The outward draft is written by the model, so it may hold only what the outward recipients and
+/// every model among the internal recipients may see.
+fn outward_readers(case: &LoadedCase) -> Vec<Recipient> {
+    let audience = &case.case.audience;
+    let drafters = audience
+        .internal_recipients
+        .iter()
+        .filter(|r| r.kind == RecipientKind::Model);
+    audience
+        .outward_recipients
+        .iter()
+        .chain(drafters)
+        .cloned()
+        .collect()
 }
 
 /// An empty `review-output/v1` with the fields the case freezes already filled in.
