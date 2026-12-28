@@ -740,28 +740,68 @@ async fn asking_for_a_snapshot_queues_its_build_and_records_the_binding() {
     w.db.finish().await;
 }
 
+/// Step 6 of the restore procedure: placeholders for the numbers after `restored` up to `reserved`.
+async fn reserve(w: &World, restored: i64, reserved: i64) {
+    sqlx::query(
+        "INSERT INTO snapshots (repository_id, git_sha) \
+         SELECT $1, repeat('0', 40) FROM generate_series(1, $2::bigint)",
+    )
+    .bind(w.repository)
+    .bind(reserved - restored)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+}
+
+/// The fence of step 6: by the range of numbers inserted, not by `git_sha`.
+async fn fence_reserved(w: &World, restored: i64, reserved: i64) -> u64 {
+    sqlx::query(
+        "UPDATE snapshots SET state = 'fenced' WHERE repository_id = $1 AND state = 'building' \
+         AND generation > $2 AND generation <= $3",
+    )
+    .bind(w.repository)
+    .bind(restored)
+    .bind(reserved)
+    .execute(&w.db.owner)
+    .await
+    .unwrap()
+    .rows_affected()
+}
+
+#[tokio::test]
+async fn fencing_the_reserved_range_leaves_a_real_building_snapshot_with_the_placeholder_revision()
+{
+    let w = world().await;
+    // The restored database already holds a real build whose revision is forty zeros.
+    let real = snapshot(&w, &"0".repeat(40)).await;
+    assert_eq!(real, 1);
+    // The live database had issued 4: reserve 2..=4.
+    reserve(&w, 1, 4).await;
+    assert_eq!(fence_reserved(&w, 1, 4).await, 3);
+    let states: Vec<(i64, String)> =
+        sqlx::query_as("SELECT generation, state FROM snapshots ORDER BY generation")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        states,
+        [
+            (1, "building".to_owned()),
+            (2, "fenced".to_owned()),
+            (3, "fenced".to_owned()),
+            (4, "fenced".to_owned())
+        ]
+    );
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn reserving_the_generations_of_the_live_database_after_a_restore_keeps_numbers_unique() {
     // The restored database knows no generation of this repository (a backup from before the
     // first rebuild); the live one had issued 3. The operations guide has the owner reserve them.
     let w = world().await;
-    sqlx::query(
-        "INSERT INTO snapshots (repository_id, git_sha) \
-         SELECT $1, repeat('0', 40) FROM generate_series(1, 3)",
-    )
-    .bind(w.repository)
-    .execute(&w.db.owner)
-    .await
-    .unwrap();
-    let reserved = sqlx::query(
-        "UPDATE snapshots SET state = 'fenced' WHERE repository_id = $1 AND git_sha = repeat('0', 40)",
-    )
-    .bind(w.repository)
-    .execute(&w.db.owner)
-    .await
-    .unwrap()
-    .rows_affected();
-    assert_eq!(reserved, 3);
+    reserve(&w, 0, 3).await;
+    assert_eq!(fence_reserved(&w, 0, 3).await, 3);
     let (counter, states): (i64, Vec<String>) = (
         sqlx::query_scalar("SELECT last_generation FROM repositories WHERE repository_id = $1")
             .bind(w.repository)

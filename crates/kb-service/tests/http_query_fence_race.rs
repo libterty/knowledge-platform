@@ -177,6 +177,9 @@ enum Ask {
     Unpinned,
     /// A text query: it reads no neighbors.
     Text,
+    /// Asks for issue 43, which points at 42: 42 is a neighbor through the evidence of 43's edge.
+    /// The recipient is a model of `example-region`.
+    Outgoing,
 }
 
 fn request(generation: i64, ask: Ask) -> serde_json::Value {
@@ -187,6 +190,10 @@ fn request(generation: i64, ask: Ask) -> serde_json::Value {
         Ask::Unpinned => json!({"recipients": [{"type": "person"}], "limit": 100, "objects": [
             {"type": "issue", "native_id": "42", "revision": "3"}]}),
         Ask::Text => json!({"recipients": [{"type": "person"}], "text": "content"}),
+        Ask::Outgoing => json!({
+            "recipients": [{"type": "model", "region": "example-region"}],
+            "snapshot": {"generation": generation},
+            "objects": [{"type": "issue", "native_id": "43", "revision": "3"}]}),
     };
     query_request("repo-17", &extra)
 }
@@ -358,6 +365,104 @@ async fn a_neighbor_that_fails_the_second_check_leaves_no_gap_once_the_neighbors
     let response = query_with_the_pause_and(&w, true, Ask::Unpinned, Some(stale)).await;
     assert_eq!(response.items.len(), 1);
     assert_eq!(gaps(&response), ["relations_unavailable"]);
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+/// Opens every binding to models of `example-region` and moves the evidence of issue 43, which
+/// carries the edge 43 -> 42, into a binding of its own, so a change to the edge's settings leaves
+/// the settings of 42 alone.
+async fn open_to_models_with_the_edge_in_its_own_binding(w: &World) -> i64 {
+    let repository: i64 = sqlx::query_scalar("SELECT min(repository_id) FROM repositories")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    let edge_binding =
+        w.db.binding(
+            repository,
+            "tracker-west",
+            ("tracker", "tracker-west.example.invalid"),
+            3600,
+        )
+        .await;
+    sqlx::query(
+        "UPDATE source_bindings SET external_model = true, model_regions = '{example-region}'",
+    )
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE evidence SET binding_id = $1 WHERE native_id = '43'")
+        .bind(edge_binding)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    edge_binding
+}
+
+fn native_ids(response: &QueryResponse) -> Vec<&str> {
+    response
+        .items
+        .iter()
+        .map(|i| i.evidence.object.native_id.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_neighbor_through_an_edge_that_stays_shareable_is_returned() {
+    let w = world().await;
+    open_to_models_with_the_edge_in_its_own_binding(&w).await;
+    let response = query_with_the_pause(&w, false, Ask::Outgoing).await;
+    assert_eq!(native_ids(&response), ["43", "42"], "{:?}", response.gaps);
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_neighbor_is_dropped_when_the_edge_evidence_is_closed_to_models_between_the_checks() {
+    let w = world().await;
+    let edge_binding = open_to_models_with_the_edge_in_its_own_binding(&w).await;
+    let closed = format!(
+        "UPDATE source_bindings SET external_model = false WHERE binding_id = {edge_binding}"
+    );
+    let response = query_with_the_pause_and(&w, false, Ask::Outgoing, Some(&closed)).await;
+    assert!(
+        !native_ids(&response).contains(&"42"),
+        "{:?}",
+        native_ids(&response)
+    );
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_neighbor_is_dropped_when_the_edge_evidence_is_restricted_between_the_checks() {
+    let w = world().await;
+    open_to_models_with_the_edge_in_its_own_binding(&w).await;
+    let restricted = "UPDATE acl_state SET sensitivity = 'restricted' \
+                      WHERE evidence_id IN (SELECT evidence_id FROM evidence WHERE native_id = '43')";
+    let response = query_with_the_pause_and(&w, false, Ask::Outgoing, Some(restricted)).await;
+    assert!(
+        !native_ids(&response).contains(&"42"),
+        "{:?}",
+        native_ids(&response)
+    );
+    w.hooked.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_neighbor_is_dropped_when_the_edge_evidence_goes_stale_between_the_checks() {
+    let w = world().await;
+    open_to_models_with_the_edge_in_its_own_binding(&w).await;
+    let stale = "UPDATE acl_state SET acl_checked_at = now() - interval '2 hours' \
+                 WHERE evidence_id IN (SELECT evidence_id FROM evidence WHERE native_id = '43')";
+    let response = query_with_the_pause_and(&w, false, Ask::Outgoing, Some(stale)).await;
+    assert!(
+        native_ids(&response).is_empty(),
+        "{:?}",
+        native_ids(&response)
+    );
+    assert!(gaps(&response).contains(&"permission_unverified"));
     w.hooked.close().await;
     w.db.finish().await;
 }

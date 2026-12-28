@@ -24,22 +24,22 @@ use crate::TenantScope;
 use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, Generation, MAX_LIMIT, MAX_RELATED, Neighborhood, Window,
-    apply_recheck, as_of_is_future, database_now, excerpt, find_gaps, find_related_rows, find_rows,
-    policy_epoch, recheck, repository_id,
+    Filter, GAP_PERMISSION_UNVERIFIED, Generation, MAX_EDGE_EVIDENCE, MAX_LIMIT, MAX_RELATED,
+    Neighborhood, Rechecked, RelatedRow, Window, apply_recheck, as_of_is_future, database_now,
+    excerpt, find_gaps, find_related_rows, find_rows, policy_epoch, recheck, repository_id,
 };
 use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
-use crate::share::{BodySource, ShareContext, attach_bodies, share_by};
+use crate::share::{BodySource, ShareContext, attach_bodies, share_by, shareable};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
 use kb_contract::{
-    CodeRevision, NonEmpty, Object, QueryRequest, QueryResponse, SnapshotRef, Timestamp,
+    CodeRevision, NonEmpty, Object, QueryRequest, QueryResponse, Recipient, SnapshotRef, Timestamp,
 };
 use sqlx::postgres::PgConnection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -451,6 +451,39 @@ fn window_of(request: &QueryRequest, now: Timestamp, pin: Option<&Pin>) -> Resul
     Ok(Window { as_of, now })
 }
 
+/// The neighbors found, with what is needed to check them again, and the gaps that say what they
+/// leave out.
+struct Neighbors {
+    rows: Vec<EvidenceRow>,
+    /// For a neighbor found through outgoing edges: the evidence of those edges. It is read again
+    /// with the neighbors, and the neighbor stays only if one of them still may be shared.
+    via: HashMap<String, Vec<String>>,
+    gaps: Vec<&'static str>,
+}
+
+/// The rows, and for those found through outgoing edges the evidence of the edges.
+fn split_via(related: Vec<RelatedRow>) -> (Vec<EvidenceRow>, HashMap<String, Vec<String>>) {
+    let mut via = HashMap::new();
+    let mut rows = Vec::with_capacity(related.len());
+    for neighbor in related {
+        if !neighbor.via.is_empty() {
+            via.insert(neighbor.row.evidence_id.clone(), neighbor.via);
+        }
+        rows.push(neighbor.row);
+    }
+    (rows, via)
+}
+
+impl Neighbors {
+    fn none(gaps: Vec<&'static str>) -> Self {
+        Self {
+            rows: Vec::new(),
+            via: HashMap::new(),
+            gaps,
+        }
+    }
+}
+
 /// The neighbors of the requested objects in the generation of `pin`, and the gaps that say what
 /// they leave out. Nothing is read, and nothing is reported, when no object is requested.
 ///
@@ -468,12 +501,12 @@ async fn related_rows(
     filter: &Filter<'_>,
     pin: &Pin,
     direct: &[EvidenceRow],
-) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), Stop> {
+) -> Result<Neighbors, Stop> {
     let Some(objects) = filter.objects.filter(|objects| !objects.is_empty()) else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Neighbors::none(Vec::new()));
     };
     if request.as_of.is_some_and(|as_of| as_of < pin.built_at) {
-        return Ok((Vec::new(), vec![GAP_RELATIONS_UNAVAILABLE]));
+        return Ok(Neighbors::none(vec![GAP_RELATIONS_UNAVAILABLE]));
     }
     let nodes: Vec<Object> = objects
         .iter()
@@ -499,15 +532,21 @@ async fn related_rows(
         },
         exclude: &exclude,
         recipients: request.recipients.as_deref().unwrap_or_default(),
+        max_edge_evidence: MAX_EDGE_EVIDENCE,
     };
-    let mut rows = find_related_rows(scope, conn, filter, &around, fetch).await?;
-    let cut = rows.len() > usize::try_from(cap).unwrap_or(usize::MAX);
-    rows.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
+    let found = find_related_rows(scope, conn, filter, &around, fetch).await?;
+    let mut related = found.rows;
+    let service_cap = cap == MAX_RELATED;
+    let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+    let cut = related.len() > cap;
+    related.truncate(cap);
     // Only the service's own cap is reported: a cut at the caller's `limit` is the caller's choice.
-    if cut && cap == MAX_RELATED {
+    // A cut of the edges read is the service's too.
+    if (cut && service_cap) || found.edges_truncated {
         gaps.push(GAP_RELATIONS_TRUNCATED);
     }
-    Ok((rows, gaps))
+    let (rows, via) = split_via(related);
+    Ok(Neighbors { rows, via, gaps })
 }
 
 /// Both reads of permission: `find` (and, for a query with objects and a snapshot, the evidence
@@ -536,15 +575,20 @@ async fn read_permissions(
     let items = find_rows(scope, conn, &filter).await?;
     budget.arm(conn).await?;
     let mut gaps = find_gaps(scope, conn, &filter).await?;
-    let (related, mut neighbor_gaps) = match pin {
+    let neighbors = match pin {
         Some(pin) => related_rows(scope, conn, budget, request, &filter, pin, &items).await?,
-        None => (Vec::new(), Vec::new()),
+        None => Neighbors::none(Vec::new()),
     };
-    let related_ids: HashSet<String> = related.iter().map(|row| row.evidence_id.clone()).collect();
+    let mut neighbor_gaps = neighbors.gaps;
+    let related_ids: HashSet<String> = neighbors
+        .rows
+        .iter()
+        .map(|row| row.evidence_id.clone())
+        .collect();
     let direct_before = items.len();
-    let items: Vec<EvidenceRow> = items.into_iter().chain(related).collect();
+    let items: Vec<EvidenceRow> = items.into_iter().chain(neighbors.rows).collect();
     let before = items.len();
-    let rows = recheck_items(scope, conn, budget, request, &window, items).await?;
+    let rows = recheck_items(scope, conn, budget, request, &window, items, &neighbors.via).await?;
     // A direct hit dropped by the recheck is a gap of the query itself; if only neighbors were
     // dropped, the gap goes with them.
     let direct_kept = rows
@@ -565,8 +609,11 @@ async fn read_permissions(
     })
 }
 
-/// The second permission read, with a fresh clock, for the rows of the first. Gives the rows that
-/// passed, with the settings it saw.
+/// The second permission read, with a fresh clock, for the rows of the first and for the evidence
+/// of the outgoing edges that brought some of them (`via`). Gives the rows that passed, with the
+/// settings it saw. A neighbor found through outgoing edges stays only if the evidence of one of
+/// them still passes, and may still be shared with the recipients (the edge's own settings are the
+/// ones read now, not the ones the first read saw).
 async fn recheck_items(
     scope: &TenantScope,
     conn: &mut PgConnection,
@@ -574,13 +621,17 @@ async fn recheck_items(
     request: &QueryRequest,
     window: &Window,
     items: Vec<EvidenceRow>,
+    via: &HashMap<String, Vec<String>>,
 ) -> Result<Vec<EvidenceRow>, Stop> {
     budget.arm(conn).await?;
     let recheck_window = Window {
         now: database_now(conn).await?,
         ..*window
     };
-    let ids: Vec<String> = items.iter().map(|row| row.evidence_id.clone()).collect();
+    let mut ids: Vec<String> = items.iter().map(|row| row.evidence_id.clone()).collect();
+    ids.extend(via.values().flatten().cloned());
+    ids.sort_unstable();
+    ids.dedup();
     budget.arm(conn).await?;
     let checked = recheck(
         scope,
@@ -591,7 +642,29 @@ async fn recheck_items(
         &ids,
     )
     .await?;
+    let recipients = request.recipients.as_deref().unwrap_or_default();
+    let followable: HashSet<&str> = checked
+        .iter()
+        .filter(|c| shareable_now(c, recipients))
+        .map(|c| c.evidence_id.as_str())
+        .collect();
+    let items: Vec<EvidenceRow> = items
+        .into_iter()
+        .filter(|row| {
+            via.get(&row.evidence_id)
+                .is_none_or(|edges| edges.iter().any(|edge| followable.contains(edge.as_str())))
+        })
+        .collect();
     Ok(apply_recheck(items, checked))
+}
+
+fn shareable_now(checked: &Rechecked, recipients: &[Recipient]) -> bool {
+    shareable(
+        &checked.sensitivity,
+        checked.external_model,
+        &checked.model_regions,
+        recipients,
+    )
 }
 
 fn share_context<'a>(scope: &'a TenantScope, request: &'a QueryRequest) -> ShareContext<'a> {

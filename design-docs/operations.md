@@ -57,15 +57,16 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 3. Start `kb-api` on loopback on the restore host. For each missing row, in epoch order, send `POST /v1/revoke` with a policy client bound to that repository: the same binding key, target, object and reason, and the original `effective_at`. Each call walks the lineage of the restored data again and queues purge jobs. Each one takes a new epoch and a new `recorded_at`.
 4. Wait until `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` is 0. Investigate any `failed` row (see [outbox jobs](#outbox-jobs)).
 5. Snapshot states. The ledger copy holds only `revocations` and `revoked_evidence`, so it cannot say which snapshots were fenced or purged after the backup; only the live database can. With the live database, as `kb_owner` fence again every snapshot that is `fenced` or `purged` there and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)). Without it, or when its snapshot table cannot be confirmed to be complete, fail closed: fence every restored `building` or `ready` snapshot, and ask for new rebuilds after the service is open.
-6. Generation numbers. The restore rolled each repository's `last_generation` back, so a rebuild would reuse numbers the live database already issued, and a replay pinned to such a number would get a different generation with no gap. Before any rebuild is requested, as `kb_owner` (a login that is a member of `kb_owner` and not of `kb_worker`), reserve the numbers and fence them. With the live database, read each repository's `last_generation` there. Insert placeholder snapshots (`git_sha` any valid 40-digit hex) until the restored counter reaches it, then fence them all:
+6. Generation numbers. The restore rolled each repository's `last_generation` back, so a rebuild would reuse numbers the live database already issued, and a replay pinned to such a number would get a different generation with no gap. Before any rebuild is requested, as `kb_owner` (a login that is a member of `kb_owner` and not of `kb_worker`), reserve the numbers and fence them. With the live database, read each repository's `last_generation` there, after stopping rebuild requests on the live service if you can (revoke or disable the operator client that calls `POST /v1/rebuild`; the number is taken when the request commits, not when the worker builds): a request that commits after the read takes a number the restored database would give out again. If you cannot stop them, add a generous margin (for example 10,000) to the value you read. Insert placeholder snapshots (`git_sha` any valid 40-digit hex) until the restored counter reaches that number, then fence exactly the generations you inserted, by number and not by their `git_sha`, since a real build can have the same revision:
 
    ```sql
    INSERT INTO snapshots (repository_id, git_sha)
    SELECT <repository_id>, repeat('0', 40)
-   FROM generate_series(1, <live last_generation> - <restored last_generation>);
+   FROM generate_series(1, <reserved last_generation> - <restored last_generation>);
 
    UPDATE snapshots SET state = 'fenced'
-   WHERE repository_id = <repository_id> AND git_sha = repeat('0', 40) AND state = 'building';
+   WHERE repository_id = <repository_id> AND state = 'building'
+     AND generation > <restored last_generation> AND generation <= <reserved last_generation>;
    ```
 
    Without the live database, do the same for a generous range (for example 1,000,000 numbers per repository) and accept that the numbers jump. A number inside the reserved range answers `snapshot_fenced`; the next real rebuild gets the number after it. The insert takes the next number by itself, and the fence is the ordinary one of step 5, so no trigger needs to be bypassed.
@@ -125,7 +126,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - The binding a rebuild names is recorded only; every build covers the whole repository.
 - Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
 - A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
-- The evidence that cites an edge is checked in the neighbor read only; the second check with a fresh clock covers the evidence the answer returns, not the edge's. A revocation is still caught by the policy epoch guard; an edge whose permission check turns stale during the query is not.
+- The sharing settings of at most 1,000 outgoing-edge evidence rows per query are read; beyond that the rest are not followed and the answer has the gap `relations_truncated`. The cut is by evidence ID, and edge evidence that fails the sharing rules counts toward the 1,000.
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
@@ -188,15 +189,16 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 3. 在還原主機上只監聽 loopback 啟動 `kb-api`。缺少的每一列依 epoch 順序，用綁定該 repo 的 policy 用戶端送 `POST /v1/revoke`：binding key、撤銷對象、物件和原因都相同，`effective_at` 用原本的值。每次呼叫都會在還原後的資料上重新找出衍生證據，並排入 purge 工作。每次都會取得新的 epoch 和新的 `recorded_at`。
 4. 等到 `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` 變成 0。有 `failed` 的列就查原因（見 [outbox 工作](#outbox-工作)）。
 5. 快照狀態。撤權紀錄副本只有 `revocations` 和 `revoked_evidence`，看不出備份之後哪些快照被封存或清除，只有正式資料庫看得出來。拿得到正式資料庫時，用 `kb_owner` 找出在正式資料庫是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。拿不到，或無法確認它的快照資料表是完整的，就一律從嚴處理：把還原後所有 `building` 或 `ready` 的快照都封存，開放服務後再重新要求重建。
-6. 世代編號。還原讓每個 repo 的 `last_generation` 倒退，重建會重用正式資料庫已經發過的編號，釘在那個編號的重播會拿到另一個世代，而且沒有缺口。要求任何重建之前，用 `kb_owner`（屬於 `kb_owner`、不屬於 `kb_worker` 的登入）把編號保留下來並封存。拿得到正式資料庫時，先讀出各 repo 在那裡的 `last_generation`，再插入佔位快照（`git_sha` 用任一個合法的 40 位十六進位字串），直到還原後的計數追上，然後全部封存：
+6. 世代編號。還原讓每個 repo 的 `last_generation` 倒退，重建會重用正式資料庫已經發過的編號，釘在那個編號的重播會拿到另一個世代，而且沒有缺口。要求任何重建之前，用 `kb_owner`（屬於 `kb_owner`、不屬於 `kb_worker` 的登入）把編號保留下來並封存。拿得到正式資料庫時，先讀出各 repo 在那裡的 `last_generation`；能的話，先停掉正式服務上的重建要求（撤銷或停用呼叫 `POST /v1/rebuild` 的維運用戶端；編號是在要求提交時取得，不是 worker 建置時）再讀，因為讀完才提交的要求，會拿走還原後的資料庫之後又會發出的編號。停不下來，就在讀到的值上加一段足夠的餘裕（例如 10,000）。再插入佔位快照（`git_sha` 用任一個合法的 40 位十六進位字串），直到還原後的計數追上這個編號，然後只封存剛插入的那些世代，用編號範圍選，不用 `git_sha`，因為真正的建置也可能是同一個版本：
 
    ```sql
    INSERT INTO snapshots (repository_id, git_sha)
    SELECT <repository_id>, repeat('0', 40)
-   FROM generate_series(1, <正式資料庫的 last_generation> - <還原後的 last_generation>);
+   FROM generate_series(1, <保留到的 last_generation> - <還原後的 last_generation>);
 
    UPDATE snapshots SET state = 'fenced'
-   WHERE repository_id = <repository_id> AND git_sha = repeat('0', 40) AND state = 'building';
+   WHERE repository_id = <repository_id> AND state = 'building'
+     AND generation > <還原後的 last_generation> AND generation <= <保留到的 last_generation>;
    ```
 
    拿不到正式資料庫時，改成保留一大段範圍（例如每個 repo 1,000,000 個編號），編號會跳號，這是預期的結果。保留範圍內的編號會回 `snapshot_fenced`，下一次真正的重建拿到範圍之後的編號。插入時編號由資料庫自己取，封存用的就是步驟 5 的一般封存，不需要繞過任何 trigger。
@@ -256,7 +258,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
 - 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。
 - 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
-- 引用邊的證據只在讀取相鄰證據那一步檢查；用新時鐘做的第二次檢查，涵蓋的是回覆裡的證據，不含邊本身的證據。撤權仍由 policy epoch 的比對攔得到；邊的權限檢查在查詢途中才變成過期，則攔不到。
+- 每次查詢最多讀 1,000 筆出發邊證據的分享設定；超過的邊不追，回覆帶缺口 `relations_truncated`。依證據 ID 截斷，不符合分享規則的邊證據也算在這 1,000 筆內。
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。

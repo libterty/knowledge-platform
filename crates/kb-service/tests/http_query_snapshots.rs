@@ -16,8 +16,12 @@ use common::TestDb;
 use common::http::{ago, app, ingest_item, post_json, query_request};
 use kb_contract::QueryResponse;
 use kb_contract::schema_tag::decode;
+use kb_contract::{NonEmpty, Object, Recipient, RepoRef};
 use kb_service::TenantScope;
 use kb_service::db::evidence::write_evidence;
+use kb_service::db::query::{
+    Filter, Generation, Neighborhood, Window, database_now, find_related_rows,
+};
 use kb_service::db::snapshots::create_building;
 use kb_service::worker::{Outcome, run_once};
 use serde_json::{Value, json};
@@ -905,5 +909,104 @@ async fn a_neighbor_is_not_followed_when_the_evidence_of_its_edge_is_restricted(
         ["a"],
         "no excerpt may come from k, so its edge is not shown either"
     );
+    w.db.finish().await;
+}
+
+/// `hub` points at `t0..t{n}`, each edge claimed by evidence of its own (`k0..`).
+async fn hub_with_edges(w: &World, n: usize) {
+    ingest(w, "hub").await;
+    for i in 0..n {
+        ingest(w, &format!("t{i}")).await;
+        let k = ingest(w, &format!("k{i}")).await;
+        claims(w, &k, "hub", &format!("t{i}")).await;
+    }
+}
+
+fn hub_object() -> Object {
+    Object {
+        object_type: NonEmpty::parse("issue").unwrap(),
+        native_id: NonEmpty::parse("hub").unwrap(),
+        revision: NonEmpty::parse("3").unwrap(),
+        fragment: None,
+    }
+}
+
+/// Runs the neighbor read for `hub` straight against the database.
+async fn related_of_hub(
+    w: &World,
+    g: i64,
+    recipients: &[Recipient],
+    max_edge_evidence: usize,
+) -> kb_service::db::query::Related {
+    let repo = RepoRef {
+        org: NonEmpty::parse("example-org").unwrap(),
+        provider_instance: NonEmpty::parse("scm.example.invalid").unwrap(),
+        repository: NonEmpty::parse("repo-17").unwrap(),
+    };
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let window = Window {
+        as_of: None,
+        now: database_now(&mut conn).await.unwrap(),
+    };
+    let filter = Filter {
+        repo: &repo,
+        window: &window,
+        objects: None,
+        text: None,
+        purpose: "review",
+        limit: 50,
+    };
+    let nodes = [hub_object()];
+    let around = Neighborhood {
+        nodes: &nodes,
+        generation: Generation {
+            number: g,
+            git_sha: SHA,
+        },
+        exclude: &[],
+        recipients,
+        max_edge_evidence,
+    };
+    find_related_rows(&w.scope, &mut conn, &filter, &around, 50)
+        .await
+        .unwrap()
+}
+
+fn person() -> Recipient {
+    serde_json::from_value(json!({"type": "person"})).unwrap()
+}
+
+#[tokio::test]
+async fn the_edge_evidence_read_for_outgoing_neighbors_is_bounded_and_a_cut_is_reported() {
+    let w = world().await;
+    hub_with_edges(&w, 3).await;
+    let g = ready(&w, SHA).await;
+    let all = related_of_hub(&w, g, &[person()], 3).await;
+    assert!(!all.edges_truncated);
+    assert_eq!(all.rows.len(), 3);
+    let cut = related_of_hub(&w, g, &[person()], 2).await;
+    assert!(cut.edges_truncated);
+    assert_eq!(cut.rows.len(), 2, "only what the bounded edges point at");
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_query_without_recipients_follows_no_outgoing_edge_and_reports_no_gap() {
+    let w = world().await;
+    hub_with_edges(&w, 2).await;
+    let g = ready(&w, SHA).await;
+    let related = related_of_hub(&w, g, &[], 1).await;
+    assert!(related.rows.is_empty());
+    assert!(
+        !related.edges_truncated,
+        "nothing was read, so nothing was cut"
+    );
+    let response = ask(
+        &w,
+        &json!({"snapshot": {"generation": g}, "objects": [json!({"type": "issue", "native_id": "hub", "revision": "3"})], "recipients": []}),
+    )
+    .await;
+    assert_eq!(native_ids(&response), ["hub"]);
+    assert!(!gaps(&response).contains(&"relations_truncated"));
     w.db.finish().await;
 }
