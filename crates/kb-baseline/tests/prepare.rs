@@ -689,3 +689,24 @@ fn the_prepared_repository_keeps_names_in_the_bytes_the_fixture_has() {
         "core.precomposeunicode is not off:\n{config}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_case_that_links_into_the_output_directory_is_refused() {
+    // The case's labels.json would end up inside the output tree handed to the reviewer.
+    let (_dir, root) = tempdir();
+    let out = root.join("out");
+    let real = out.join(CASE);
+    copy_dir_to(&data_case_dir("gates"), &real);
+    let cases = root.join("cases");
+    std::fs::create_dir_all(&cases).expect("mkdir");
+    std::os::unix::fs::symlink(&real, cases.join(CASE)).expect("symlink");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    assert_eq!(run_bin(&args).status.code(), Some(1));
+    assert!(!real.join("kb").exists());
+    assert!(!real.join("local").exists());
+}

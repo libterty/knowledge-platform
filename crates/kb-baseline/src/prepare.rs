@@ -104,7 +104,12 @@ pub fn run(request: &Request<'_>) -> Result<Summary, Vec<String>> {
 fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
     let cases = load_cases(request.cases_dir)?;
-    apart_from_cases(&planned_path(request.out_dir)?, request.cases_dir)?;
+    let planned = planned_path(request.out_dir)?;
+    let case_roots = cases.iter().map(|case| case.dir.as_path());
+    apart_from_cases(
+        &planned,
+        std::iter::once(request.cases_dir).chain(case_roots),
+    )?;
     let out_dir = canonical_out_dir(request.out_dir)?;
     let _lock = OutLock::take(&out_dir)?;
     let mut targets = Vec::new();
@@ -173,15 +178,21 @@ fn planned_path(path: &Path) -> Result<PathBuf, Error> {
 
 /// The output must not sit inside the cases (next to `labels.json` and `external.json`) or around
 /// them: whoever is handed the output directory must not be able to reach the answers.
-fn apart_from_cases(out_dir: &Path, cases_dir: &Path) -> Result<(), Error> {
-    let cases = cases_dir
-        .canonicalize()
-        .map_err(|err| Error::new(cases_dir.display(), err))?;
-    if out_dir.starts_with(&cases) || cases.starts_with(out_dir) {
-        return Err(Error::new(
-            out_dir.display(),
-            "the output directory must not be inside the cases directory or contain it",
-        ));
+/// Each case directory is checked by its canonical path too, since a case entry may be a link.
+fn apart_from_cases<'p>(
+    out_dir: &Path,
+    case_paths: impl Iterator<Item = &'p Path>,
+) -> Result<(), Error> {
+    for path in case_paths {
+        let cases = path
+            .canonicalize()
+            .map_err(|err| Error::new(path.display(), err))?;
+        if out_dir.starts_with(&cases) || cases.starts_with(out_dir) {
+            return Err(Error::new(
+                out_dir.display(),
+                "the output directory must not be inside a case or the cases directory, or contain them",
+            ));
+        }
     }
     Ok(())
 }
