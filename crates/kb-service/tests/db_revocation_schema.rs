@@ -105,7 +105,7 @@ async fn a_policy_client_is_bound_to_a_repository_and_the_old_kinds_still_work()
     let (_, hash) = random_token_hash(&f.db.owner).await;
     let error = sqlx::query(
         "INSERT INTO api_clients (tenant_key, kind, repository_id, token_sha256) \
-         VALUES ('tenant-a', 'operator', $1, $2)",
+         VALUES ('tenant-a', 'admin', $1, $2)",
     )
     .bind(f.repository)
     .bind(hash)

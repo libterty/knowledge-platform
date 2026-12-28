@@ -9,6 +9,9 @@
 //! commit. The row stays locked until the transaction ends. If the worker crashes or drops the
 //! transaction, the lock goes away and the row is due again, so no lease or timer is needed.
 
+use super::evidence::KIND_INDEX;
+use super::revoke::KIND_PURGE;
+use super::snapshots::KIND_BUILD_SNAPSHOT;
 use crate::TenantScope;
 use sqlx::postgres::PgConnection;
 use std::fmt;
@@ -24,8 +27,37 @@ pub struct OutboxJob {
     pub outbox_id: i64,
     pub repository_id: i64,
     pub kind: String,
-    pub evidence_id: String,
+    /// The evidence of an `index` or `purge` job. None for a `build_snapshot` job.
+    pub evidence_id: Option<String>,
+    /// The generation of a `build_snapshot` job. None for the others.
+    pub generation: Option<i64>,
     pub attempts: i32,
+}
+
+/// What a job asks for, read from its kind and the column that kind uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job<'a> {
+    Index(&'a str),
+    Purge(&'a str),
+    BuildSnapshot(i64),
+    /// A kind this worker does not know, or a row whose columns do not fit its kind.
+    Unknown,
+}
+
+impl OutboxJob {
+    #[must_use]
+    pub fn job(&self) -> Job<'_> {
+        match (
+            self.kind.as_str(),
+            self.evidence_id.as_deref(),
+            self.generation,
+        ) {
+            (KIND_INDEX, Some(evidence_id), None) => Job::Index(evidence_id),
+            (KIND_PURGE, Some(evidence_id), None) => Job::Purge(evidence_id),
+            (KIND_BUILD_SNAPSHOT, None, Some(generation)) => Job::BuildSnapshot(generation),
+            _ => Job::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +108,7 @@ impl fmt::Display for ErrorCode {
 /// Fails when the database refuses the statement.
 pub async fn claim_next(conn: &mut PgConnection) -> Result<Option<OutboxJob>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT outbox_id, repository_id, kind, evidence_id, attempts FROM outbox \
+        "SELECT outbox_id, repository_id, kind, evidence_id, generation, attempts FROM outbox \
          WHERE state = 'pending' AND available_at <= now() \
          ORDER BY available_at, outbox_id LIMIT 1 FOR UPDATE SKIP LOCKED",
     )

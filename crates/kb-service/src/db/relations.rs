@@ -1,8 +1,8 @@
 //! Relations: edges of the code graph, stored as rows with an index on each end.
 //!
 //! A relation is visible exactly when the evidence it cites is visible (see `query`): same
-//! tenant, same time window, same permission age rule. Revoking or ageing out the evidence hides
-//! the edge too.
+//! tenant, same time window, same permission age rule, and a binding that lists the purpose.
+//! Revoking or ageing out the evidence hides the edge too.
 
 use super::query::{
     ScopeParams, Window, acl_join, bind_scope, not_revoked, repository_id, scope_where, stale_expr,
@@ -37,10 +37,11 @@ pub struct RelationRow {
     pub to_kind: String,
     pub to_id: String,
     pub rel_type: String,
-    pub path: String,
-    pub line_start: i32,
-    pub line_end: i32,
-    pub revision: String,
+    /// The place of the edge, or none for a claim about a non-code object: all four or none.
+    pub path: Option<String>,
+    pub line_start: Option<i32>,
+    pub line_end: Option<i32>,
+    pub revision: Option<String>,
     pub resolution: String,
     pub confidence: f64,
     pub evidence_id: String,
@@ -62,6 +63,23 @@ const fn resolution_text(resolution: Resolution) -> &'static str {
     }
 }
 
+/// The hash that `relations_from_idx` and `relations_to_idx` hold for an end of an edge (see
+/// migration 0005): the kind, seeded with the hash of the id. A lookup states it next to the
+/// equalities, so the index is used and a collision is dropped by them.
+macro_rules! end_hash {
+    ($prefix:literal, $kind:tt, $id:tt) => {
+        concat!(
+            "hashtextextended(",
+            $prefix,
+            $kind,
+            ", hashtextextended(",
+            $prefix,
+            $id,
+            ", 0))"
+        )
+    };
+}
+
 macro_rules! neighbors_sql {
     ($kind:literal, $id:literal) => {
         concat!(
@@ -73,13 +91,15 @@ macro_rules! neighbors_sql {
              JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
              JOIN source_bindings b ON b.binding_id = e.binding_id ", acl_join!(), " \
              WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(), " AND NOT ", stale_expr!("$6"),
-            " AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
+            " AND $10 = ANY(b.purposes) AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
+             AND ", end_hash!("rel.", $kind, $id), " = ", end_hash!("", "$8", "$9"), " \
              ORDER BY rel.relation_pk LIMIT 1000"
         )
     };
 }
 
-/// Edges that start at a node, at most 1000. Parameters: see `query` (`$1` to `$6`), then generation, kind, ID.
+/// Edges that start at a node, at most 1000. Parameters: see `query` (`$1` to `$6`), then
+/// generation, kind, ID and the purpose.
 pub const SQL_OUTGOING: &str = neighbors_sql!("from_kind", "from_id");
 /// Edges that end at a node. Same parameters as [`SQL_OUTGOING`].
 pub const SQL_INCOMING: &str = neighbors_sql!("to_kind", "to_id");
@@ -194,15 +214,17 @@ pub async fn insert_relation(
     .await
 }
 
-/// The edges at one end of a node, in one generation, that the caller may see.
+/// The edges at one end of a node, in one generation, that the caller may see for `purpose`.
 ///
 /// # Errors
 /// Fails when the database refuses the statement, or `generation` is above `i64::MAX`.
+#[allow(clippy::too_many_arguments)] // the scope, the window, what is asked for and where: no part is optional
 pub async fn neighbors(
     scope: &TenantScope,
     conn: &mut PgConnection,
     repo: &RepoRef,
     window: &Window,
+    purpose: &str,
     generation: u64,
     direction: Direction,
     node: &NodeRef,
@@ -217,6 +239,7 @@ pub async fn neighbors(
         .bind(generation)
         .bind(node.kind.as_str())
         .bind(node.id.as_str())
+        .bind(purpose)
         .fetch_all(conn)
         .await
 }

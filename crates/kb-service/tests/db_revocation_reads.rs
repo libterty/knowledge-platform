@@ -298,10 +298,19 @@ fn relation(evidence_id: &str, from: &str) -> NewRelation {
 async fn edges(w: &World, direction: Direction, node: &NodeRef) -> usize {
     let window = now_window(w, None).await;
     let mut conn = w.db.api.acquire().await.unwrap();
-    neighbors(&w.scope, &mut conn, &repo(), &window, 1, direction, node)
-        .await
-        .unwrap()
-        .len()
+    neighbors(
+        &w.scope,
+        &mut conn,
+        &repo(),
+        &window,
+        "review",
+        1,
+        direction,
+        node,
+    )
+    .await
+    .unwrap()
+    .len()
 }
 
 #[tokio::test]

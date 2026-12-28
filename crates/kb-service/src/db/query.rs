@@ -307,6 +307,76 @@ pub async fn find(
     Ok(Found { items, gaps })
 }
 
+/// The most related rows one call of [`find_related_rows`] returns.
+pub const MAX_RELATED: i64 = 50;
+
+/// The evidence cited by the edges of a generation that touch the requested nodes, in either
+/// direction. An edge is visible exactly when the evidence it cites is, so the evidence is read
+/// with the same rules as [`FRESH_SQL`] (tenant, window, retention, permission age, revocation,
+/// purpose). Parameters: `$1` to `$6` as in [`scope_where`], `$7` the purpose, `$8` evidence to
+/// leave out, `$9` the generation, `$10` and `$11` the kinds and IDs of the nodes, `$12` the limit.
+/// The hash next to each equality is what `relations_from_idx` and `relations_to_idx` hold.
+const RELATED_SQL: &str = concat!(
+    "SELECT ",
+    effective_columns!(),
+    " FROM evidence e \
+     JOIN repositories r ON r.repository_id = e.repository_id \
+     JOIN source_bindings b ON b.binding_id = e.binding_id ",
+    acl_join!(),
+    " WHERE ",
+    scope_where!(),
+    " AND ",
+    window_where!(),
+    " AND ",
+    not_revoked!(),
+    " AND NOT ",
+    stale_expr!("$6"),
+    " AND $7 = ANY(b.purposes) AND NOT (e.evidence_id = ANY($8::text[])) \
+     AND e.evidence_id IN ( \
+        SELECT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+        JOIN relations rel ON rel.repository_id = r.repository_id AND rel.generation = $9 \
+         AND hashtextextended(rel.from_kind, hashtextextended(rel.from_id, 0)) \
+             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+         AND rel.from_kind = n.kind AND rel.from_id = n.id \
+        UNION \
+        SELECT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+        JOIN relations rel ON rel.repository_id = r.repository_id AND rel.generation = $9 \
+         AND hashtextextended(rel.to_kind, hashtextextended(rel.to_id, 0)) \
+             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+         AND rel.to_kind = n.kind AND rel.to_id = n.id) \
+     ORDER BY e.evidence_id LIMIT $12"
+);
+
+/// The evidence one hop from the objects of the filter in `generation`, at most [`MAX_RELATED`],
+/// ordered by evidence ID, without the evidence in `exclude` (what was found directly). Empty
+/// when the filter names no objects.
+///
+/// # Errors
+/// Fails when the database refuses the statement or a timestamp is out of range.
+pub async fn find_related_rows(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    filter: &Filter<'_>,
+    generation: i64,
+    exclude: &[String],
+) -> Result<Vec<EvidenceRow>, sqlx::Error> {
+    let Some(objects) = filter.objects.filter(|objects| !objects.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let params = ScopeParams::new(scope, filter.repo, filter.window)?;
+    let kinds: Vec<&str> = objects.iter().map(|o| o.object_type.as_str()).collect();
+    let ids: Vec<&str> = objects.iter().map(|o| o.native_id.as_str()).collect();
+    bind_scope!(sqlx::query_as::<_, EvidenceRow>(RELATED_SQL), params)
+        .bind(filter.purpose)
+        .bind(exclude)
+        .bind(generation)
+        .bind(&kinds)
+        .bind(&ids)
+        .bind(MAX_RELATED)
+        .fetch_all(conn)
+        .await
+}
+
 const RECHECK_SQL: &str = concat!(
     "SELECT e.evidence_id, a.sensitivity, b.external_model, b.model_regions FROM evidence e \
      JOIN repositories r ON r.repository_id = e.repository_id \

@@ -25,16 +25,18 @@ use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
     Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, as_of_is_future, database_now,
-    excerpt, find_gaps, find_rows, policy_epoch, recheck, repository_id,
+    excerpt, find_gaps, find_related_rows, find_rows, policy_epoch, recheck, repository_id,
 };
-use crate::share::{BodySource, ShareContext, attach_bodies, share};
+use crate::db::snapshots::{SnapshotRow, get, latest_ready, latest_ready_for_revision};
+use crate::share::{BodySource, ShareContext, attach_bodies, share_by};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
-use kb_contract::{NonEmpty, QueryRequest, QueryResponse};
+use kb_contract::{CodeRevision, NonEmpty, QueryRequest, QueryResponse, SnapshotRef, Timestamp};
 use sqlx::postgres::PgConnection;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -45,7 +47,13 @@ const STATEMENT_TIMEOUT_SQLSTATE: &str = "57014";
 /// How much later than the deadline the outer timer fires, so the database's cancellation wins.
 const OUTER_GRACE: Duration = Duration::from_millis(100);
 const GAP_DEADLINE_EXCEEDED: &str = "deadline_exceeded";
+/// No snapshot can answer: it does not exist (in this repository), is still building, or is not the
+/// one built for the revision asked for. The same gap for all of them.
 const GAP_SNAPSHOT_UNAVAILABLE: &str = "snapshot_unavailable";
+/// The snapshot was fenced or purged. It answers nothing: no item, no locator.
+const GAP_SNAPSHOT_FENCED: &str = "snapshot_fenced";
+/// Why an item is in the answer when it is there for the edges of the graph, not asked for.
+const REASON_RELATION: &str = "relation";
 /// A revocation of the repository was committed while the query ran. What was read under the old
 /// policy is dropped, so the answer holds nothing a revocation might have withdrawn.
 const GAP_POLICY_CHANGED: &str = "policy_changed";
@@ -192,17 +200,106 @@ async fn answer(
     let request: QueryRequest = decode_request(bytes)?;
     let repository = authorize(&mut tx, budget, &principal, &request).await?;
     authorized.store(true, Ordering::Relaxed);
-    if request.snapshot.is_some() || request.revision.is_some() {
-        // No snapshot exists yet, and a revision is never answered from the default branch.
-        return Ok(reply(Vec::new(), vec![GAP_SNAPSHOT_UNAVAILABLE]));
-    }
-    let Some((rows, gaps)) =
-        read_guarded(&principal.scope, &mut tx, budget, &request, repository).await?
+    // A revision is never answered from the default branch: with no snapshot for it, a gap.
+    let pin =
+        match resolve_snapshot(&principal.scope, &mut tx, budget, &request, repository).await? {
+            Resolved::Gap(gap) => return Ok(reply(Vec::new(), vec![gap])),
+            Resolved::Snapshot(pin) => Some(pin),
+            Resolved::NoSnapshot => None,
+        };
+    let Some(read) = read_guarded(
+        &principal.scope,
+        &mut tx,
+        budget,
+        &request,
+        repository,
+        pin.as_ref(),
+    )
+    .await?
     else {
         return Ok(reply(Vec::new(), vec![GAP_POLICY_CHANGED]));
     };
     tx.commit().await?;
-    Ok(share_rows(&principal.scope, &request, rows, gaps))
+    let mut response = share_rows(&principal.scope, &request, read);
+    if let Some(pin) = pin {
+        response.snapshot = Some(SnapshotRef {
+            generation: pin.generation,
+        });
+        response.revision = pin.revision;
+    }
+    Ok(response)
+}
+
+/// The snapshot a query is answered from.
+struct Pin {
+    generation: u64,
+    /// The generation as the database holds it.
+    generation_db: i64,
+    /// Set when the caller named a snapshot or a revision: the replay cutoff of the snapshot. A
+    /// query that names neither reads the relations of the latest generation and is not replayed.
+    cutoff: Option<Timestamp>,
+    /// The revision the snapshot was built for, reported when the caller pinned.
+    revision: Option<CodeRevision>,
+}
+
+enum Resolved {
+    /// The query names a snapshot or revision that can not answer.
+    Gap(&'static str),
+    Snapshot(Pin),
+    /// Nothing was named and no generation is ready: a plain answer, without relations.
+    NoSnapshot,
+}
+
+fn pin_of(row: &SnapshotRow, pinned: bool) -> Result<Pin, Stop> {
+    let generation = u64::try_from(row.generation).map_err(|_| internal("snapshot_generation"))?;
+    Ok(Pin {
+        generation,
+        generation_db: row.generation,
+        cutoff: pinned.then(|| Timestamp::from_unix(row.cutoff_at.unix_timestamp())),
+        revision: pinned
+            .then(|| CodeRevision::parse(&row.git_sha).ok())
+            .flatten(),
+    })
+}
+
+/// Which snapshot answers. A snapshot is looked up in the caller's repository only, so the number of
+/// another repository's generation is a missing one. Only a `ready` snapshot answers; a fenced or
+/// purged one has its own gap. A revision with a snapshot must be the revision it was built for.
+async fn resolve_snapshot(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    repository: i64,
+) -> Result<Resolved, Stop> {
+    budget.arm(conn).await?;
+    let revision = request.revision.as_ref().map(CodeRevision::as_str);
+    let row = match (&request.snapshot, revision) {
+        (None, None) => {
+            return match latest_ready(scope, conn, repository).await? {
+                Some(row) => Ok(Resolved::Snapshot(pin_of(&row, false)?)),
+                None => Ok(Resolved::NoSnapshot),
+            };
+        }
+        (None, Some(revision)) => {
+            latest_ready_for_revision(scope, conn, repository, revision).await?
+        }
+        (Some(snapshot), _) => match i64::try_from(snapshot.generation) {
+            Ok(generation) => get(scope, conn, repository, generation).await?,
+            Err(_) => None,
+        },
+    };
+    let Some(row) = row else {
+        return Ok(Resolved::Gap(GAP_SNAPSHOT_UNAVAILABLE));
+    };
+    Ok(match row.state.as_str() {
+        "ready" if revision.is_some_and(|r| r != row.git_sha) => {
+            Resolved::Gap(GAP_SNAPSHOT_UNAVAILABLE)
+        }
+        "ready" => Resolved::Snapshot(pin_of(&row, true)?),
+        "fenced" | "purged" => Resolved::Gap(GAP_SNAPSHOT_FENCED),
+        _ => Resolved::Gap(GAP_SNAPSHOT_UNAVAILABLE),
+    })
 }
 
 /// The first check: the role, the repository and the purpose and audience. A repository of another
@@ -250,6 +347,14 @@ fn reply(items: Vec<kb_contract::QueryItem>, gaps: Vec<&'static str>) -> QueryRe
     }
 }
 
+/// What the guarded read found.
+struct Read {
+    rows: Vec<EvidenceRow>,
+    gaps: Vec<&'static str>,
+    /// Evidence that is there because an edge of the snapshot touches a requested object.
+    related: HashSet<String>,
+}
+
 /// Everything the answer is built from: [`read_permissions`], then the excerpts, guarded by the
 /// policy epoch of the repository, read before the first read and again as the very last statement
 /// of the transaction. A revocation commits its epoch together with everything it revoked, so if
@@ -263,39 +368,64 @@ async fn read_guarded(
     budget: Budget,
     request: &QueryRequest,
     repository: i64,
-) -> Result<Option<(Vec<EvidenceRow>, Vec<&'static str>)>, Stop> {
+    pin: Option<&Pin>,
+) -> Result<Option<Read>, Stop> {
     budget.arm(conn).await?;
     let before = policy_epoch(scope, conn, repository).await?;
-    let (mut rows, gaps) = read_permissions(scope, conn, budget, request).await?;
-    fetch_excerpts(scope, conn, budget, request, &mut rows).await?;
+    let mut read = read_permissions(scope, conn, budget, request, pin).await?;
+    fetch_excerpts(scope, conn, budget, request, &mut read.rows).await?;
     budget.arm(conn).await?;
     if policy_epoch(scope, conn, repository).await? != before {
         return Ok(None);
     }
-    Ok(Some((rows, gaps)))
+    Ok(Some(read))
 }
 
-/// Both reads of permission: `find`, then `recheck` with a fresh clock. Returns the rows that
-/// passed both, with the binding settings and sensitivity the second read saw, and the gaps found
-/// on the way. Each statement gets what is left of the deadline.
-async fn read_permissions(
-    scope: &TenantScope,
-    conn: &mut PgConnection,
-    budget: Budget,
-    request: &QueryRequest,
-) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), Stop> {
-    budget.arm(conn).await?;
-    let now = database_now(conn).await?;
+/// The time to look at: the request's `as_of` (never in the future), and for a pinned query no
+/// later than the cutoff of its snapshot.
+fn window_of(request: &QueryRequest, now: Timestamp, pin: Option<&Pin>) -> Result<Window, Stop> {
     if request
         .as_of
         .is_some_and(|as_of| as_of_is_future(as_of, now))
     {
         return Err(ApiError::InvalidRequest.into());
     }
-    let window = Window {
-        as_of: request.as_of,
-        now,
+    let as_of = match pin.and_then(|pin| pin.cutoff) {
+        Some(cutoff) => Some(request.as_of.unwrap_or(now).min(cutoff)),
+        None => request.as_of,
     };
+    Ok(Window { as_of, now })
+}
+
+/// The evidence one hop from the requested objects in the pinned generation, leaving out what the
+/// direct read found.
+async fn related_rows(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    filter: &Filter<'_>,
+    pin: &Pin,
+    direct: &[EvidenceRow],
+) -> Result<Vec<EvidenceRow>, Stop> {
+    let exclude: Vec<String> = direct.iter().map(|row| row.evidence_id.clone()).collect();
+    budget.arm(conn).await?;
+    Ok(find_related_rows(scope, conn, filter, pin.generation_db, &exclude).await?)
+}
+
+/// Both reads of permission: `find` (and, for a query with objects and a snapshot, the evidence
+/// one hop away in its relations), then `recheck` with a fresh clock. Returns the rows that passed
+/// both, with the binding settings and sensitivity the second read saw, and the gaps found on the
+/// way. A pinned query is replayed no later than the cutoff of its snapshot. Each statement gets
+/// what is left of the deadline.
+async fn read_permissions(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    pin: Option<&Pin>,
+) -> Result<Read, Stop> {
+    budget.arm(conn).await?;
+    let window = window_of(request, database_now(conn).await?, pin)?;
     let filter = Filter {
         repo: &request.repo,
         window: &window,
@@ -308,6 +438,12 @@ async fn read_permissions(
     let items = find_rows(scope, conn, &filter).await?;
     budget.arm(conn).await?;
     let mut gaps = find_gaps(scope, conn, &filter).await?;
+    let related = match pin {
+        Some(pin) => related_rows(scope, conn, budget, &filter, pin, &items).await?,
+        None => Vec::new(),
+    };
+    let related_ids: HashSet<String> = related.iter().map(|row| row.evidence_id.clone()).collect();
+    let items: Vec<EvidenceRow> = items.into_iter().chain(related).collect();
     budget.arm(conn).await?;
     let recheck_window = Window {
         now: database_now(conn).await?,
@@ -329,7 +465,11 @@ async fn read_permissions(
     if rows.len() < before && !gaps.contains(&GAP_PERMISSION_UNVERIFIED) {
         gaps.push(GAP_PERMISSION_UNVERIFIED);
     }
-    Ok((rows, gaps))
+    Ok(Read {
+        rows,
+        gaps,
+        related: related_ids,
+    })
 }
 
 fn share_context<'a>(scope: &'a TenantScope, request: &'a QueryRequest) -> ShareContext<'a> {
@@ -387,13 +527,20 @@ impl BodySource for PgBodies<'_> {
     }
 }
 
-fn share_rows(
-    scope: &TenantScope,
-    request: &QueryRequest,
-    rows: Vec<EvidenceRow>,
-    mut gaps: Vec<&'static str>,
-) -> QueryResponse {
-    let shared = share(rows, &share_context(scope, request));
+fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryResponse {
+    let Read {
+        rows,
+        mut gaps,
+        related,
+    } = read;
+    let ctx = share_context(scope, request);
+    let shared = share_by(rows, &ctx, |row| {
+        if related.contains(&row.evidence_id) {
+            REASON_RELATION
+        } else {
+            ctx.reason
+        }
+    });
     for gap in shared.gaps {
         if !gaps.contains(&gap) {
             gaps.push(gap);

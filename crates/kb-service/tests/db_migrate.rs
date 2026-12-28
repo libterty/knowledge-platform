@@ -42,6 +42,7 @@ async fn migrating_an_empty_database_creates_the_tables() {
             "repositories",
             "revocations",
             "revoked_evidence",
+            "snapshots",
             "source_bindings"
         ]
     );
@@ -57,7 +58,7 @@ async fn a_second_migration_does_nothing() {
             .fetch_all(&db.owner)
             .await
             .unwrap();
-    assert_eq!(before.len(), 4);
+    assert_eq!(before.len(), 5);
 
     kb_service::db::migrate(&db.owner).await.unwrap();
     let after: Vec<(i64, String)> =

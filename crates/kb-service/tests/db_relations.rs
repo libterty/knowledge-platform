@@ -129,6 +129,7 @@ async fn found(
         &mut conn,
         &repo(),
         &window(),
+        "review",
         generation,
         direction,
         n,
@@ -355,6 +356,7 @@ async fn both_directions_use_their_index() {
             .bind(1_i64)
             .bind("symbol")
             .bind("pkg::from_7")
+            .bind("review")
             .fetch_all(&mut *conn)
             .await
             .unwrap();
@@ -420,5 +422,81 @@ async fn the_same_relation_from_another_tenant_is_not_a_duplicate_to_return() {
         None
     );
     conn.commit().await.unwrap();
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_edge_of_a_binding_that_does_not_list_the_purpose_is_not_a_neighbor() {
+    let w = world().await;
+    let mut conn = w.db.worker.begin().await.unwrap();
+    insert_relation(&w.scope, &mut conn, &repo(), &relation(&w.evidence_id, 1))
+        .await
+        .unwrap();
+    conn.commit().await.unwrap();
+    let from = node("symbol", "pkg::caller");
+    let mut api = w.db.api.acquire().await.unwrap();
+    let mut count = Vec::new();
+    for purpose in ["review", "onboarding"] {
+        let rows = neighbors(
+            &w.scope,
+            &mut api,
+            &repo(),
+            &window(),
+            purpose,
+            1,
+            Direction::From,
+            &from,
+        )
+        .await
+        .unwrap();
+        count.push(rows.len());
+    }
+    assert_eq!(count, [1, 0]);
+    drop(api);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_relation_with_an_end_longer_than_an_index_entry_is_found_by_that_end() {
+    let w = world().await;
+    let long: String = sqlx::query_scalar(
+        "SELECT string_agg(encode(sha256(g::text::bytea), 'hex'), '') FROM generate_series(1, 1600) g",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
+             resolution, confidence, evidence_id) \
+         SELECT repository_id, 1, 'symbol', 'pkg::caller', 'symbol', $1, 'calls', 'resolved', 1, evidence_id \
+         FROM evidence",
+    )
+    .bind(&long)
+    .execute(&w.db.worker)
+    .await
+    .unwrap();
+    let mut conn = w.db.api.acquire().await.unwrap();
+    let to = NodeRef {
+        kind: ne("symbol"),
+        id: NonEmpty::parse(&long).unwrap(),
+    };
+    let rows = neighbors(
+        &w.scope,
+        &mut conn,
+        &repo(),
+        &window(),
+        "review",
+        1,
+        Direction::To,
+        &to,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].path, None,
+        "an edge without a location reads back as one"
+    );
+    drop(conn);
     w.db.finish().await;
 }

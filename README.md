@@ -46,6 +46,10 @@ Authorization applies throughout the pipeline. The three stores illustrate logic
 
 The first milestone is a GitHub-only comparison of local and KB-assisted review. The review tool stays usable offline. Jira, Azure DevOps, Confluence and selected Slack or LINE discussions come later.
 
+### Snapshots
+
+An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code revision). The service numbers a new generation of the repository's relation graph and a worker builds it from the claims stored up to that moment, so a query can later repeat against the same generation. A reader pins a generation with `snapshot` or `revision`; a pinned query never reads past the generation's cutoff, still checks current permissions, and a revoked item disappears from it at once. A generation that is still building, missing, or for another revision answers with a gap, and a fenced or purged one answers with `snapshot_fenced` and no content. A query with objects also returns the evidence one hop away in the graph, marked with the reason `relation`.
+
 ## 繁體中文
 
 假設訂單事件把 `orderId` 改成 `order_id`，哪些程式還在讀舊欄位？平台會依指定版本找出相關程式碼和當初的設計決策，附上讀者有權查看的出處。如果接收端已經支援兩種欄位名稱，審查時就能排除這個疑慮。
@@ -60,3 +64,7 @@ The first milestone is a GitHub-only comparison of local and KB-assisted review.
 圖中的三個 KB 代表邏輯上隔離的資料範圍。從匯入到輸出，每個步驟都要檢查權限。這個 repo 用來維護平台設計、程式、契約和合成測試資料。客戶資料、憑證與執行時的索引只留在核准的環境。
 
 第一個里程碑是以同一份 GitHub 變更，比較純本機審查與使用 KB 的結果。審查工具仍可離線使用。後續才會接入 Jira、Azure DevOps、Confluence，以及經核准的 Slack 討論串和 LINE 訊息。
+
+### 快照
+
+維運人員可以要求重建（`POST /v1/rebuild`，帶上 repo 和程式碼版本）。服務會替該 repo 的關聯圖編下一個世代，由背景 worker 依當時已存的宣告建出來，之後查詢就能對同一個世代重跑。讀取端用 `snapshot` 或 `revision` 指定世代：指定後的查詢不會讀到世代截止時間之後的資料，仍然套用當下的權限，被撤權的項目會立刻從結果消失。世代還在建置中、不存在，或對應的是別的版本時，回覆會帶缺口；已封存或已清除的世代回 `snapshot_fenced`，不含任何內容。查詢指定物件時，也會附上關聯圖中相隔一步的出處，理由標為 `relation`。

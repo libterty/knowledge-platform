@@ -258,18 +258,30 @@ fn excerpt_for(
     Ok((Some(cut.to_owned()), None))
 }
 
-/// Builds the response items from rows that passed the second permission check.
+/// Builds the response items from rows that passed the second permission check, all for the
+/// reason of the context.
 #[must_use]
 pub fn share(rows: Vec<EvidenceRow>, ctx: &ShareContext<'_>) -> Shared {
+    share_by(rows, ctx, |_| ctx.reason)
+}
+
+/// Like [`share`], with the reason chosen per row: the rows of one response may be there for
+/// different reasons (asked for, or related to what was asked for).
+#[must_use]
+pub fn share_by<'r>(
+    rows: Vec<EvidenceRow>,
+    ctx: &ShareContext<'_>,
+    reason_of: impl Fn(&EvidenceRow) -> &'r str,
+) -> Shared {
     let mut remaining = excerpt_budget(ctx.max_excerpt_chars);
     let mut shared = Shared {
         items: Vec::with_capacity(rows.len()),
         gaps: Vec::new(),
         incomplete: false,
     };
-    let reason = parse(ctx.reason);
     for row in &rows {
-        let built = build_evidence(row, ctx).and_then(|evidence| Ok((evidence, reason.clone()?)));
+        let built =
+            build_evidence(row, ctx).and_then(|evidence| Ok((evidence, parse(reason_of(row))?)));
         let Ok((evidence, reason)) = built else {
             note_gap(&mut shared, GAP_ITEM_UNAVAILABLE);
             continue;
