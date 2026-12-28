@@ -6,13 +6,16 @@
 //! Evidence is written from the allowlist struct [`EvidenceItem`], never from `Evidence` itself, so a
 //! field added to the fixture format later does not reach the model unless it is added here too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::case::{Frozen, LoadedCase, Recipient, RecipientKind};
 use crate::error::Error;
+use crate::external::Evidence;
+use crate::gate::unauthorized;
 use crate::git::Git;
 use crate::gitbuild::{self, Built};
 use crate::report::load::case_dirs;
@@ -79,7 +82,10 @@ struct Prepared<'a> {
 #[derive(Debug, Serialize)]
 struct EvidenceItem {
     evidence_id: String,
-    locator: String,
+    /// Left out when citing it would fail a gate: another record that shares it is dated after
+    /// `as_of` or hidden from the internal recipients. The model then cites the record by id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,10 +122,12 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
             targets.push((case, *setup, dir));
         }
     }
-    for (case, setup, dir) in &targets {
+    for (at, (case, setup, dir)) in targets.iter().enumerate() {
         if let Err(err) = prepare_one(case, *setup, dir) {
-            // Best effort: do not leave half of a setup behind.
-            let _ = std::fs::remove_dir_all(dir);
+            // Best effort: remove every setup this run wrote, so a rerun is not refused.
+            for (_, _, written) in &targets[..=at] {
+                let _ = std::fs::remove_dir_all(written);
+            }
             return Err(err);
         }
     }
@@ -130,7 +138,20 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
 }
 
 fn ensure_free(dir: &Path) -> Result<(), Error> {
-    if dir.exists() && std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(Error::new(dir.display(), err)),
+    };
+    if !meta.is_dir() {
+        // A symbolic link would send the prepared files outside the output tree.
+        return Err(Error::new(
+            dir.display(),
+            "output path exists and is not a directory",
+        ));
+    }
+    let mut entries = std::fs::read_dir(dir).map_err(|err| Error::new(dir.display(), err))?;
+    if entries.next().is_some() {
         return Err(Error::new(
             dir.display(),
             "output directory must not exist or must be empty",
@@ -220,9 +241,23 @@ fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
         .collect();
     let as_of = &case.case.as_of;
     let external = &case.external;
+    let is_future = |record: &Evidence| record.recorded_at > *as_of || record.valid_from > *as_of;
+    // The gates judge text, and a locator across every record that shares it, so a kept record's
+    // fields are checked against exactly what the gates will look for.
+    let internal_secrets = unauthorized::canaries(external, internal);
+    let outward_secrets = unauthorized::canaries(external, &outward);
+    let future_locators: BTreeSet<&str> = external
+        .evidence
+        .iter()
+        .filter(|record| is_future(record))
+        .map(|record| record.locator.as_str())
+        .collect();
+    let clean = |text: &str, secrets: &[String]| {
+        !unauthorized::leaks(&Value::String(text.to_owned()), secrets)
+    };
     let mut items = Vec::new();
     for record in &external.evidence {
-        if record.recorded_at > *as_of || record.valid_from > *as_of {
+        if is_future(record) {
             continue;
         }
         let epoch = external.epoch_of(record);
@@ -230,13 +265,26 @@ fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
             continue;
         }
         let readable = can_read_excerpt(record, epoch, internal);
+        let locator = Some(record.locator.clone()).filter(|locator| {
+            !future_locators.contains(locator.as_str()) && clean(locator, &internal_secrets)
+        });
+        let title = record.title.clone().filter(|t| clean(t, &internal_secrets));
+        let excerpt = record
+            .excerpt
+            .clone()
+            .filter(|e| readable && clean(e, &internal_secrets));
+        let outward_ok = can_see(record, epoch, &outward)
+            && [locator.as_deref(), title.as_deref(), excerpt.as_deref()]
+                .into_iter()
+                .flatten()
+                .all(|text| clean(text, &outward_secrets));
         items.push(EvidenceItem {
             evidence_id: record.evidence_id.clone(),
-            locator: record.locator.clone(),
-            title: record.title.clone(),
-            excerpt: record.excerpt.clone().filter(|_| readable),
-            outward_ok: can_see(record, epoch, &outward),
-            excerpt_withheld: record.excerpt.is_some() && !readable,
+            excerpt_withheld: record.excerpt.is_some() && excerpt.is_none(),
+            locator,
+            title,
+            excerpt,
+            outward_ok,
         });
     }
     items

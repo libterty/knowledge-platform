@@ -359,3 +359,122 @@ fn nothing_a_reviewer_must_not_see_is_in_any_output_file_or_git_object() {
         }
     }
 }
+
+/// A run that cites every prepared item exactly as `input.json` gives it (id, plus the locator when
+/// one is given) and repeats each item's title and excerpt in a finding title; the outward draft
+/// repeats only the items marked `outward_ok`.
+fn run_using_everything(kb: &Value) -> ReviewOutput {
+    let mut output = common::run("kb-ok");
+    let template = output.findings[0].clone();
+    let mut outward = Vec::new();
+    output.findings = kb["evidence"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| {
+            let texts: Vec<&str> = ["locator", "title", "excerpt"]
+                .iter()
+                .filter_map(|field| item.get(*field).and_then(Value::as_str))
+                .collect();
+            if item["outward_ok"] == json!(true) {
+                outward.extend(texts.iter().map(|t| (*t).to_owned()));
+            }
+            let mut finding = template.clone();
+            finding.title = texts.join(" | ");
+            finding.citations = vec![kb_baseline::review_output::Citation::Evidence {
+                evidence_id: item["evidence_id"].as_str().expect("id").to_owned(),
+                locator: item
+                    .get("locator")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            }];
+            finding
+        })
+        .collect();
+    output.outward_draft = outward.join("\n");
+    output
+}
+
+#[test]
+fn a_run_that_uses_only_what_prepare_gave_it_passes_the_future_and_unauthorized_gates() {
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    let run = run_using_everything(&input(&out, "kb"));
+    let case = common::load_gates();
+    let unauthorized = kb_baseline::gate::unauthorized::check(&case, std::slice::from_ref(&run));
+    assert!(unauthorized.is_empty(), "{unauthorized:?}");
+    let built = kb_baseline::gitbuild::build(&case, &root.join("gates"), Some(&case.case.as_of))
+        .expect("build");
+    let git = kb_baseline::git::Git::read_only(&root.join("gates/repo")).expect("git");
+    let report = kb_baseline::gate::future::check(&case, &built, &git, &[run]).expect("check");
+    assert!(report.violations.is_empty(), "{:?}", report.violations);
+}
+
+#[test]
+fn a_locator_shared_with_a_record_dated_after_as_of_is_left_out() {
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    let kb = input(&out, "kb");
+    // `ev-caller-1` shares its ticket locator with `ev-dup-late-1`, recorded after as_of.
+    let caller = item(&kb, "ev-caller-1");
+    assert!(caller.get("locator").is_none(), "{caller}");
+    assert!(item(&kb, "ev-42-v3").get("locator").is_some());
+    assert!(schema("prepared").is_valid(&kb));
+}
+
+#[test]
+fn a_failure_removes_every_setup_the_run_wrote() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    // A second case, sorted after the first, whose history cannot reproduce its expected SHAs.
+    let broken = cases.join("zz-broken");
+    copy_dir_to(&data_case_dir("gates"), &broken);
+    let case_json = broken.join("case.json");
+    let mut case: Value = read_json(&case_json);
+    case["id"] = json!("zz-broken");
+    std::fs::write(
+        &case_json,
+        serde_json::to_string_pretty(&case).expect("json"),
+    )
+    .expect("write");
+    let history_json = broken.join("history.json");
+    let mut history: Value = read_json(&history_json);
+    history["steps"][0]["expected_sha"] = json!("0".repeat(40));
+    std::fs::write(
+        &history_json,
+        serde_json::to_string_pretty(&history).expect("json"),
+    )
+    .expect("write");
+    let out = root.join("out");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    assert_eq!(run_bin(&args).status.code(), Some(1));
+    for setup in ["local", "kb"] {
+        assert!(!setup_dir(&out, setup).exists(), "{setup} left behind");
+    }
+    // A rerun after fixing the input is not refused.
+    std::fs::remove_dir_all(&broken).expect("remove");
+    prepare(&root, &cases);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_path_that_is_a_symbolic_link_is_refused() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    let out = root.join("out");
+    std::fs::create_dir_all(out.join(CASE)).expect("mkdir");
+    std::os::unix::fs::symlink(&elsewhere, setup_dir(&out, "kb")).expect("symlink");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    assert_eq!(run_bin(&args).status.code(), Some(1));
+    assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
+}

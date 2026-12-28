@@ -43,7 +43,7 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["evidence_id", "locator", "outward_ok", "excerpt_withheld"],
+      "required": ["evidence_id", "outward_ok", "excerpt_withheld"],
       "properties": {
         "evidence_id": {"$ref": "#/$defs/text"},
         "locator": {"$ref": "#/$defs/text"},
