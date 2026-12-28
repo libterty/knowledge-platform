@@ -508,3 +508,47 @@ fn run_sources_count_synthetic_and_model_runs_so_a_dry_run_cannot_pass_for_a_bas
         "{text}"
     );
 }
+
+#[test]
+fn cost_per_run_is_the_mean_over_measured_runs_and_a_partial_mean_fails_its_rule() {
+    let rule = json!([{"setup": "kb", "metric": "cost_usd_per_run", "at_most": 0.05}]);
+    let t = thresholds(rule, None);
+    let mut cases = three_kb_runs(|_| {});
+    for (c, cost) in cases.iter_mut().zip([0.02, 0.03, 0.04]) {
+        c.runs[1].cost_usd = Some(cost);
+    }
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (Some(0.03), 3)
+    );
+    assert_eq!(report.verdict, Verdict::Pass);
+    assert_eq!(report.rules[0].observed, Some(0.03));
+
+    // Over the bound: 0.06 per run.
+    cases[2].runs[1].cost_usd = Some(0.11);
+    let report = report::build(&cases, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.cost_usd_per_run"]);
+
+    // One run without a cost: the mean of the others is printed but does not decide.
+    cases[2].runs[1].cost_usd = None;
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (Some(0.025), 2)
+    );
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.rules[0].observed, None);
+
+    for run in &mut cases {
+        run.runs[1].cost_usd = None;
+    }
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (None, 0)
+    );
+}

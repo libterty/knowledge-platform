@@ -1,0 +1,45 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(db): add full_name",
+      "write": {
+        "db/migrations/0004_add_full_name.py": "files/db__migrations__0004_add_full_name.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "380bcbaea467c27fe6a2c5a432cd2ad5f7c3bcad"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(db): merge the name columns into full_name",
+      "write": {
+        "db/migrations/0005_merge_names.py": "files/db__migrations__0005_merge_names.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "104cbf9fac0ee0bcc168bc06caba4f31493ca71a"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(db): restore the name columns on downgrade",
+      "write": {
+        "db/migrations/0005_merge_names.py": "files/db__migrations__0005_merge_names.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "5c6eda90755075192fc8fe4c7f6c1f6df2edc588"
+    }
+  ]
+}

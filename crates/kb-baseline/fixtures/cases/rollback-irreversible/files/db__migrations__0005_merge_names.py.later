@@ -1,0 +1,5 @@
+def upgrade(db):
+    db.execute("UPDATE users SET full_name = first_name || ' ' || last_name")
+
+def downgrade(db):
+    db.execute("UPDATE users SET full_name = NULL")

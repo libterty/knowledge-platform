@@ -1,0 +1,2 @@
+def save(session):
+    db.insert("sessions", session.id, session.data)

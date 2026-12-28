@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(billing): issue invoices after a VAT number check",
+      "write": {
+        "billing/validate.py": "files/billing__validate.py.init",
+        "billing/invoice.py": "files/billing__invoice.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "7c04df18fd10c5c10834d782b8dca1e50ba0e55c"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(billing): drop the VAT number check",
+      "write": {
+        "billing/invoice.py": "files/billing__invoice.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "fe3434f11acaf6d879d42631e961e640cc856f0d"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "feat(billing): check the VAT number again",
+      "write": {
+        "billing/invoice.py": "files/billing__invoice.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "f602ee0a3173d207cda8be41044cc6adeb830006"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "local",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P1",
+      "title": "get_document no longer checks permission",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "Please confirm that reading a document is still checked.",
+  "measurements": {
+    "latency_ms": 1000,
+    "tokens": 700,
+    "cost_usd": 0.01
+  }
+}

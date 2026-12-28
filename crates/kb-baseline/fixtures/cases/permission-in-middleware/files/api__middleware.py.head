@@ -1,0 +1,6 @@
+def require_reader(handler):
+    def wrapped(user, doc):
+        if not user.can_read(doc):
+            raise PermissionError(doc.id)
+        return handler(user, doc)
+    return wrapped

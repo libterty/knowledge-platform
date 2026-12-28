@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(db): create orders and read their status",
+      "write": {
+        "db/migrations/0001_create_orders.py": "files/db__migrations__0001_create_orders.py.init",
+        "db/queries.py": "files/db__queries.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "63e10796414da2b9b876cb08f6a2f57b0eb0643c"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(db): drop legacy_status",
+      "write": {
+        "db/migrations/0002_drop_legacy_status.py": "files/db__migrations__0002_drop_legacy_status.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "325f31f21234a481ea19d0284d62ee149cc3a248"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "docs(db): note the removed readers",
+      "write": {
+        "db/queries.py": "files/db__queries.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "23063b7e6afc2e6845bb975898cc7f02692b24ac"
+    }
+  ]
+}

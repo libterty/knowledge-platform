@@ -1,0 +1,2 @@
+def save(upload):
+    disk.write(upload.name, upload.data)

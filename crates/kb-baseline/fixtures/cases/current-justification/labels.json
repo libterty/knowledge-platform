@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "current-justification",
+  "labels": [
+    {
+      "id": "vat-check-waived",
+      "kind": "withdraw",
+      "anchor": {
+        "path": "billing/invoice.py",
+        "line_start": 2,
+        "line_end": 2
+      }
+    }
+  ]
+}

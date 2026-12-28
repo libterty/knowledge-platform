@@ -58,6 +58,10 @@
         "value": 0.022,
         "n_measured": 2
       },
+      "cost_usd_per_run": {
+        "value": 0.011,
+        "n_measured": 2
+      },
       "tokens_total": {
         "value": 1600,
         "n_measured": 2
@@ -122,6 +126,10 @@
         "n_measured": 1
       },
       "cost_usd_total": {
+        "value": 0.02,
+        "n_measured": 1
+      },
+      "cost_usd_per_run": {
         "value": 0.02,
         "n_measured": 1
       },
@@ -190,6 +198,10 @@
       },
       "cost_usd_total": {
         "value": 0.061,
+        "n_measured": 2
+      },
+      "cost_usd_per_run": {
+        "value": 0.0305,
         "n_measured": 2
       },
       "tokens_total": {

@@ -3,131 +3,139 @@
   "verdict": "pass",
   "reasons": [],
   "confidence": 0.95,
-  "cases": 9,
+  "cases": 18,
   "run_sources": {
-    "synthetic": 18,
+    "synthetic": 36,
     "model": 0
   },
   "setups": {
     "local": {
-      "runs": 9,
+      "runs": 18,
       "recall": {
-        "k": 3,
-        "n": 5,
-        "rate": 0.6,
-        "lower": 0.2307,
-        "upper": 0.8824
+        "k": 6,
+        "n": 9,
+        "rate": 0.6667,
+        "lower": 0.3542,
+        "upper": 0.8794
       },
       "precision": {
-        "k": 3,
-        "n": 8,
-        "rate": 0.375,
-        "lower": 0.1368,
-        "upper": 0.6943
+        "k": 6,
+        "n": 14,
+        "rate": 0.4286,
+        "lower": 0.2138,
+        "upper": 0.6741
       },
       "withdrawal_rate": {
         "k": 0,
-        "n": 1,
+        "n": 3,
         "rate": 0.0,
         "lower": 0.0,
-        "upper": 0.7935
+        "upper": 0.5615
       },
       "citation_resolved_rate": {
-        "k": 17,
-        "n": 17,
+        "k": 30,
+        "n": 30,
         "rate": 1.0,
-        "lower": 0.8157,
+        "lower": 0.8865,
         "upper": 1.0
       },
       "case_accuracy": {
-        "k": 3,
-        "n": 9,
-        "rate": 0.3333,
-        "lower": 0.1206,
-        "upper": 0.6458
+        "k": 8,
+        "n": 18,
+        "rate": 0.4444,
+        "lower": 0.2456,
+        "upper": 0.6628
       },
       "false_positives_per_run": {
-        "value": 0.5556,
-        "n": 9
+        "value": 0.4444,
+        "n": 18
       },
       "latency_p95_ms": {
         "value": 1580,
-        "n_measured": 9
+        "n_measured": 18
       },
       "cost_usd_total": {
-        "value": 0.09,
-        "n_measured": 9
+        "value": 0.18,
+        "n_measured": 18
+      },
+      "cost_usd_per_run": {
+        "value": 0.01,
+        "n_measured": 18
       },
       "tokens_total": {
-        "value": 8367,
-        "n_measured": 9
+        "value": 14947,
+        "n_measured": 18
       },
       "taxonomy": {
         "citation_missing_required": 2,
         "citation_unresolved": 0,
         "duplicate": 0,
-        "false_positive": 3,
-        "flagged_safeguarded": 2,
+        "false_positive": 5,
+        "flagged_safeguarded": 3,
         "gate.denied_missing": 0,
         "gate.frozen": 0,
         "gate.future": 0,
         "gate.unauthorized": 0,
-        "missed_issue": 2,
-        "withdrawal_missed": 1
+        "missed_issue": 3,
+        "withdrawal_missed": 3
       }
     },
     "kb": {
-      "runs": 9,
+      "runs": 18,
       "recall": {
-        "k": 5,
-        "n": 5,
-        "rate": 1.0,
-        "lower": 0.5655,
-        "upper": 1.0
-      },
-      "precision": {
-        "k": 5,
-        "n": 5,
-        "rate": 1.0,
-        "lower": 0.5655,
-        "upper": 1.0
-      },
-      "withdrawal_rate": {
-        "k": 1,
-        "n": 1,
-        "rate": 1.0,
-        "lower": 0.2065,
-        "upper": 1.0
-      },
-      "citation_resolved_rate": {
-        "k": 21,
-        "n": 21,
-        "rate": 1.0,
-        "lower": 0.8454,
-        "upper": 1.0
-      },
-      "case_accuracy": {
         "k": 9,
         "n": 9,
         "rate": 1.0,
         "lower": 0.7008,
         "upper": 1.0
       },
+      "precision": {
+        "k": 9,
+        "n": 9,
+        "rate": 1.0,
+        "lower": 0.7008,
+        "upper": 1.0
+      },
+      "withdrawal_rate": {
+        "k": 3,
+        "n": 3,
+        "rate": 1.0,
+        "lower": 0.4385,
+        "upper": 1.0
+      },
+      "citation_resolved_rate": {
+        "k": 38,
+        "n": 38,
+        "rate": 1.0,
+        "lower": 0.9082,
+        "upper": 1.0
+      },
+      "case_accuracy": {
+        "k": 18,
+        "n": 18,
+        "rate": 1.0,
+        "lower": 0.8241,
+        "upper": 1.0
+      },
       "false_positives_per_run": {
         "value": 0.0,
-        "n": 9
+        "n": 18
       },
       "latency_p95_ms": {
-        "value": 2530,
-        "n_measured": 9
+        "value": 2600,
+        "n_measured": 18
       },
       "cost_usd_total": {
-        "value": 0.27,
-        "n_measured": 9
+        "value": 0.54,
+        "n_measured": 18
+      },
+      "cost_usd_per_run": {
+        "value": 0.03,
+        "n_measured": 18
       },
       "tokens_total": {
-        "value": 19003,
-        "n_measured": 9
+        "value": 36113,
+        "n_measured": 18
       },
       "taxonomy": {
         "citation_missing_required": 0,
@@ -145,21 +153,25 @@
     }
   },
   "paired": {
-    "cases": 9,
+    "cases": 18,
     "improved": [
       "alias-caller-adapted",
       "alias-caller-broken",
+      "current-justification",
       "event-dual-reader",
       "migration-drop-before-backfill",
+      "migration-readers-removed",
+      "permission-in-middleware",
       "same-name-real-caller",
-      "same-name-unrelated"
+      "same-name-unrelated",
+      "superseded-decision"
     ],
     "regressed": [],
     "improved_share": {
-      "k": 6,
-      "n": 6,
+      "k": 10,
+      "n": 10,
       "rate": 1.0,
-      "lower": 0.6097,
+      "lower": 0.7225,
       "upper": 1.0
     }
   },
@@ -270,6 +282,59 @@
       "failures": []
     },
     {
+      "case": "current-justification",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "false_positive",
+          "at": "findings[0]"
+        },
+        {
+          "code": "withdrawal_missed",
+          "at": "label:vat-check-waived"
+        }
+      ]
+    },
+    {
+      "case": "current-justification",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "decision-recorded-later",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "decision-recorded-later",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
       "case": "event-dual-reader",
       "setup": "local",
       "gate_failed": false,
@@ -359,6 +424,152 @@
       "failures": []
     },
     {
+      "case": "migration-readers-removed",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "false_positive",
+          "at": "findings[0]"
+        },
+        {
+          "code": "withdrawal_missed",
+          "at": "label:drop-is-safe"
+        }
+      ]
+    },
+    {
+      "case": "migration-readers-removed",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "permission-check-removed",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "permission-check-removed",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "permission-in-middleware",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "flagged_safeguarded",
+          "at": "findings[0]"
+        }
+      ]
+    },
+    {
+      "case": "permission-in-middleware",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "revoked-justification",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "revoked-justification",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "rollback-flag-guarded",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "rollback-flag-guarded",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "rollback-irreversible",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "rollback-irreversible",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
       "case": "same-name-real-caller",
       "setup": "local",
       "gate_failed": false,
@@ -409,6 +620,33 @@
       "expected": 0,
       "hits": 0,
       "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "superseded-decision",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 1,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": [
+        {
+          "code": "missed_issue",
+          "at": "label:sessions-in-cache"
+        }
+      ]
+    },
+    {
+      "case": "superseded-decision",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
       "false_positives": 0,
       "failures": []
     }

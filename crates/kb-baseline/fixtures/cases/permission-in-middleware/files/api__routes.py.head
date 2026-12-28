@@ -1,0 +1,4 @@
+from api.documents import get_document
+from api.middleware import require_reader
+
+ROUTES = {"/documents": require_reader(get_document)}

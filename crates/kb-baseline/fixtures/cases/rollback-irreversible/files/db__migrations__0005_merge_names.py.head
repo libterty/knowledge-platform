@@ -1,0 +1,7 @@
+def upgrade(db):
+    db.execute("UPDATE users SET full_name = first_name || ' ' || last_name")
+    db.execute("ALTER TABLE users DROP COLUMN first_name")
+    db.execute("ALTER TABLE users DROP COLUMN last_name")
+
+def downgrade(db):
+    raise NotImplementedError("the old name columns are gone")

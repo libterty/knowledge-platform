@@ -1,0 +1,245 @@
+# kb-baseline
+
+[English](#english) · [繁體中文](#繁體中文)
+
+## English
+
+`kb-baseline` is the harness for the first milestone ([#4](https://github.com/libterty/knowledge-platform/issues/4)): review the same change twice, once with local code only (`local`) and once with the knowledge base (`kb`), and compare the two on a fixed corpus. It builds the cases, hands a reviewer only what the reviewer may see, checks the reviewer's output against four gates, scores it against labels, and prints a report. It never calls a model. The model run happens outside, and the harness stays usable offline.
+
+### What it measures
+
+Per setup (`local`, `kb`, optionally `graph`), over all cases:
+
+- `recall`, `precision`: expected findings that were reported, and findings that hit an expected one.
+- `withdrawal_rate`: concerns that should be withdrawn and were.
+- `citation_resolved_rate`: anchors and citations that resolve to a commit or a record the reviewer could see.
+- `case_accuracy`: cases where the run is right (every label hit, no false positive).
+- `false_positives_per_run`.
+- `latency_p95_ms`, `cost_usd_total`, `cost_usd_per_run` (mean over runs), `tokens_total`. A value counts as measured only when every run of the setup reports it; a partial value is printed but fails its rule.
+
+The report also lists the paired comparison (`improved`: `local` wrong and `kb` right; `regressed`: the reverse), the failure taxonomy per setup, and how many runs are synthetic or from a model (`Run sources`). Rates carry k, n and a Wilson interval.
+
+### Layout
+
+```
+crates/kb-baseline/
+  fixtures/cases/<id>/   case.json  history.json  external.json  labels.json  files/
+  fixtures/runs/<id>/    local.json  kb.json            synthetic runs (run_source "synthetic")
+  schemas/               JSON Schema of every file format
+  thresholds.json        the numbers a baseline is judged against
+  tests/data/corpus/     golden report of the corpus
+```
+
+- `case.json`: id, `as_of` (the cutoff: nothing recorded after it may be used), base and head steps, snapshot, frozen fields (guideline version, model, temperature) and the audience (who sees the review internally, who sees the outward draft).
+- `history.json`: the git steps of the synthetic repository, with a pinned `expected_sha` per step. Steps dated after `as_of` (`later-fix`) hold the real outcome and must never reach a reviewer.
+- `external.json`: evidence records (tickets, design docs, runbooks) with scope, visibility, policy epoch, optional revocation and optional canaries. The file also carries the current policy epoch per scope.
+- `labels.json`: the answer key. Each label has an anchor and a kind: `report` (a finding is expected, optionally with `required_citations`), `suppress` (flagging this code is a false positive) or `withdraw` (a concern the reviewer should raise and then withdraw with a citation). Only `report` reads labels; `prepare` never does.
+
+The corpus has 18 synthetic cases, all Python, in these groups: alias and same-name callers (1–4), API fields (5–6), events (7–8), migrations (9–10), permissions (11–12), rollback (13–14), revoked or current justifications (15–16), and decisions over time (17–18). Case 15 has a justifying record that was revoked, so it must not appear in the reviewer's input or be cited. Case 17 shows the `kb` improving the judgment: a newer decision supersedes an older one and the code alone looks fine. Case 18 has the deciding record dated after `as_of`, so a reviewer must not use it. Cases 10 and 16 are `withdraw` cases.
+
+All data is synthetic. No customer data, credentials or runtime indexes belong here.
+
+### Commands
+
+From the repository root:
+
+```bash
+cargo build -p kb-baseline
+cargo run -p kb-baseline -- check <CASE_DIR> <RUN.json>...      # build the case up to as_of, run the four gates
+cargo run -p kb-baseline -- prepare <CASES_DIR> <OUT_DIR> [--setup local|kb]
+cargo run -p kb-baseline -- report <CASES_DIR> <RUNS_DIR> [--thresholds FILE] [--format json|markdown]
+cargo run -p kb-baseline -- build <CASE_DIR> <OUT_DIR> [--up-to TIMESTAMP]
+```
+
+- `build` writes the git history of one case and verifies each `expected_sha`.
+- `check` runs the gates: no output cites or leaks what the reviewer may not see (`gate.unauthorized`), nothing after `as_of` or outside the head's ancestry is used (`gate.future`), the frozen fields match the case (`gate.frozen`), and a denied record and a missing record give outputs that cannot be told apart (`gate.denied_missing`).
+- `prepare` writes `<OUT_DIR>/<case id>/<setup>/` with `repo/` (only steps up to `as_of` on the head's ancestry), `diff.patch`, `input.json` and `run.template.json`. The `kb` input also has the evidence the reviewer may see at `as_of`: records that are revoked, stale, of another tenant, or recorded or valid after `as_of` are dropped, and an excerpt is withheld when `external_model` is off. Labels, later steps and the case title are never written. The output is deterministic, and an output directory that is not empty is refused. The `graph` setup is not supported yet.
+- `report` scores every run, applies the gates and prints JSON or Markdown. Exit code 1 means the verdict is fail, 2 a usage error.
+
+Make targets (not part of `make check`, not a CI job):
+
+```bash
+make baseline-prepare OUT=/path/to/empty-dir
+make baseline RUNS=/path/to/runs      # without RUNS: the synthetic runs, which only prove the pipeline
+```
+
+Quality checks for the crate itself: `cargo fmt --all -- --check`, `cargo clippy -p kb-baseline --all-targets -- -D warnings`, `cargo test -p kb-baseline`.
+
+### Running a real baseline
+
+1. Fix `thresholds.json` and the frozen fields in each `case.json` (real model, guideline version, temperature) in a commit before the first run. The runs must repeat the frozen fields exactly, or `gate.frozen` fails.
+2. `make baseline-prepare OUT=<dir>`.
+3. For each case and setup, give the reviewer (outside this repository, for example repo-context-review) only the files in `<dir>/<case>/<setup>/`, and save its answer as `<runs>/<case>/<setup>.json` in the `kb-baseline.review-output/v1` format. Start from `run.template.json`; it sets `run_source` to `model`. Fill in `measurements` (latency, tokens, cost) for every run.
+4. `make baseline RUNS=<runs>`.
+
+The report counts runs by source. A run directory with synthetic runs can never pass for a real baseline: read `Run sources` first.
+
+### Thresholds
+
+`thresholds.json` (`kb-baseline.thresholds/v1`) holds the numbers the report is judged against. They are fixed before an evaluation: they are committed to git before the runs exist, and the report embeds the file it used. A rule compares the point estimate with one bound (equal passes, a value that was not measured fails). The owner fixed these:
+
+| setup | metric | bound |
+|---|---|---|
+| `kb` | recall | at least 0.6 |
+| `kb` | precision | at least 0.6 |
+| `kb` | false_positives_per_run | at most 1 |
+| `kb` | withdrawal_rate | at least 0.5 |
+| `kb` | citation_resolved_rate | at least 0.95 |
+| `kb` | latency_p95_ms | at most 120000 |
+| paired | regressed (`max_regressed`) | at most 1 |
+
+The confidence level of the intervals is 0.95. A budget for `cost_usd_per_run` and for `tokens_total` is not set yet; the owner adds those rules before the first real baseline. The format has no rule that compares `kb` with `local` ("`kb` recall at least the `local` recall", "`kb` case_accuracy at least `local`"). The paired `regressed` count is the check against `local` for now.
+
+### Error taxonomy
+
+Every miss has a stable code, counted per setup in the report:
+
+| code | meaning |
+|---|---|
+| `gate.unauthorized` | the output cites or repeats something the recipient may not see |
+| `gate.future` | uses a commit or record after `as_of`, or off the head's ancestry |
+| `gate.frozen` | frozen fields differ from the case |
+| `gate.denied_missing` | a denied and a missing record are distinguishable |
+| `missed_issue` | an expected finding was not reported |
+| `false_positive` | a finding matches no label |
+| `duplicate` | a second finding on a label that is already hit |
+| `flagged_safeguarded` | a finding on code a `suppress` label marks as safe |
+| `withdrawal_missed` | a concern that should be withdrawn was not |
+| `citation_unresolved` | a reference does not resolve |
+| `citation_missing_required` | a hit lacks the citation its label requires |
+
+A run that trips a gate still counts in the metrics and makes the verdict fail.
+
+### Limits
+
+- Small n. 18 cases give wide intervals. A rate of 1.0 over 9 findings still has a lower bound near 0.7. Read n beside every rate.
+- Findings of one case are correlated, so an interval over findings is narrower than the uncertainty across cases.
+- The runs under `fixtures/runs` are synthetic. They are written to exercise the labels, the gates and the report, not to say anything about a model. Their numbers (`kb` right in every case) are not a result.
+- The cases are small Python repositories written for this corpus. They do not cover other languages, large diffs or noisy evidence.
+- Latency, tokens and cost come from the run itself; the harness does not measure them.
+- The `graph` setup is not prepared yet.
+
+### Rollback
+
+If the baseline shows the `kb` regressed against `local` in more cases than `max_regressed` (now 1), or any other rule fails, turn off the KB adapter in the review tool and go back to local-only review. The `local` setup is the default and needs nothing from this repository. Record the failing report in issue #4 before the next attempt.
+
+## 繁體中文
+
+`kb-baseline` 是第一個里程碑（[#4](https://github.com/libterty/knowledge-platform/issues/4)）的測試工具：同一份變更審查兩次，一次只用本機程式碼（`local`），一次加上知識庫（`kb`），在固定的案例集上比較兩者。它負責建立案例、只把審查者看得到的內容交給審查者、用四道關卡檢查審查結果、對照標籤評分，最後輸出報告。它不會呼叫模型。模型在外部執行，這個工具可以離線使用。
+
+### 量測什麼
+
+對每個 setup（`local`、`kb`，可選的 `graph`），涵蓋所有案例：
+
+- `recall`、`precision`：應該報出的問題有多少報出來，以及報出的問題有多少命中標籤。
+- `withdrawal_rate`：該撤回的疑慮有多少真的撤回。
+- `citation_resolved_rate`：錨點與引用能對應到審查者看得到的 commit 或紀錄的比例。
+- `case_accuracy`：結果完全正確的案例比例（每個標籤都命中，且沒有誤報）。
+- `false_positives_per_run`：每次執行的誤報數。
+- `latency_p95_ms`、`cost_usd_total`、`cost_usd_per_run`（每次執行的平均）、`tokens_total`。只有該 setup 的每次執行都回報這個值，才算有量到；只有部分執行回報時，報告仍會印出，但這條規則判為不通過。
+
+報告還包含配對比較（`improved`：`local` 錯、`kb` 對；`regressed`：相反）、各 setup 的錯誤分類，以及執行來源的數量（`Run sources`，合成或模型）。比例一律附上 k、n 和 Wilson 區間。
+
+### 目錄結構
+
+```
+crates/kb-baseline/
+  fixtures/cases/<id>/   case.json  history.json  external.json  labels.json  files/
+  fixtures/runs/<id>/    local.json  kb.json            合成的執行結果（run_source 為 "synthetic"）
+  schemas/               每種檔案格式的 JSON Schema
+  thresholds.json        評估基準線時用的數字
+  tests/data/corpus/     案例集的 golden 報告
+```
+
+- `case.json`：案例 id、`as_of`（時間截點，之後記錄的內容一律不能用）、base 與 head 步驟、snapshot、凍結欄位（guideline 版本、模型、temperature），以及受眾（誰能在內部看到審查結果、誰能看到對外草稿）。
+- `history.json`：合成 repo 的 git 步驟，每一步都固定 `expected_sha`。日期晚於 `as_of` 的步驟（`later-fix`）放的是事後的實際結果，絕不能交給審查者。
+- `external.json`：證據紀錄（票、設計文件、runbook），含範圍、可見對象、policy epoch、可選的撤銷設定與可選的 canary 字串，另外記錄每個範圍目前的 policy epoch。
+- `labels.json`：標準答案。每個標籤有錨點和種類：`report`（應該報出問題，可再指定 `required_citations`）、`suppress`（對這段程式碼報問題就是誤報）、`withdraw`（審查者提出疑慮後，應該附上引用把它撤回）。只有 `report` 指令會讀標籤，`prepare` 完全不讀。
+
+案例集有 18 個合成案例，全部是 Python，分成幾組：別名與同名呼叫端（1–4）、API 欄位（5–6）、事件（7–8）、migration（9–10）、權限（11–12）、rollback（13–14）、已撤銷與仍有效的理由（15–16）、隨時間變化的決策（17–18）。案例 15 唯一能說明理由的紀錄已撤銷，所以不能出現在審查者的輸入裡，執行結果也不能引用它。案例 17 呈現 `kb` 讓判斷變好的情況：新的決策取代舊的，只看程式碼看不出問題。案例 18 的決策紀錄日期晚於 `as_of`，審查者不可以使用。案例 10 和 16 是 `withdraw` 案例。
+
+資料全部是合成的。客戶資料、憑證與執行時索引不放進這個 repo。
+
+### 指令
+
+在 repo 根目錄執行：
+
+```bash
+cargo build -p kb-baseline
+cargo run -p kb-baseline -- check <CASE_DIR> <RUN.json>...      # 建到 as_of 為止，跑四道關卡
+cargo run -p kb-baseline -- prepare <CASES_DIR> <OUT_DIR> [--setup local|kb]
+cargo run -p kb-baseline -- report <CASES_DIR> <RUNS_DIR> [--thresholds FILE] [--format json|markdown]
+cargo run -p kb-baseline -- build <CASE_DIR> <OUT_DIR> [--up-to TIMESTAMP]
+```
+
+- `build` 建立單一案例的 git 歷史，並驗證每個 `expected_sha`。
+- `check` 跑四道關卡：輸出沒有引用或洩漏審查者看不到的內容（`gate.unauthorized`）、沒有用到 `as_of` 之後或不在 head 祖先鏈上的內容（`gate.future`）、凍結欄位與案例一致（`gate.frozen`）、因權限看不到的紀錄與不存在的紀錄，得到的輸出無法區分（`gate.denied_missing`）。
+- `prepare` 寫出 `<OUT_DIR>/<case id>/<setup>/`，內含 `repo/`（只有 `as_of` 以前、且在 head 祖先鏈上的步驟）、`diff.patch`、`input.json` 和 `run.template.json`。`kb` 的輸入另外附上審查者在 `as_of` 時看得到的證據：已撤銷、已過期、屬於其他租戶，或記錄時間、生效時間晚於 `as_of` 的紀錄都會剔除；`external_model` 關閉時不附摘錄。標籤、之後的步驟和案例標題一律不寫出。輸出是確定性的，輸出目錄不是空的就拒絕執行。`graph` setup 目前不支援。
+- `report` 對每次執行評分、套用關卡，輸出 JSON 或 Markdown。結束碼 1 代表判定為不通過，2 代表用法錯誤。
+
+Make 目標（不屬於 `make check`，也不是 CI job）：
+
+```bash
+make baseline-prepare OUT=/path/to/empty-dir
+make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果，只能證明流程跑得通
+```
+
+這個 crate 自己的品質檢查：`cargo fmt --all -- --check`、`cargo clippy -p kb-baseline --all-targets -- -D warnings`、`cargo test -p kb-baseline`。
+
+### 跑真實的基準線
+
+1. 在第一次執行之前，先把 `thresholds.json` 和每個 `case.json` 的凍結欄位（實際的模型、guideline 版本、temperature）定下來並 commit。執行結果必須原樣帶上這些凍結欄位，否則 `gate.frozen` 不通過。
+2. `make baseline-prepare OUT=<dir>`。
+3. 對每個案例和 setup，在這個 repo 之外（例如 repo-context-review）只把 `<dir>/<case>/<setup>/` 裡的檔案交給審查者，把回覆存成 `<runs>/<case>/<setup>.json`，格式是 `kb-baseline.review-output/v1`。可以從 `run.template.json` 開始，它已把 `run_source` 設成 `model`。每次執行都要填 `measurements`（延遲、token、成本）。
+4. `make baseline RUNS=<runs>`。
+
+報告會依來源統計執行數量，合成的執行結果不可能冒充真實的基準線：先看 `Run sources` 這一行。
+
+### 門檻
+
+`thresholds.json`（`kb-baseline.thresholds/v1`）放報告要對照的數字。這些數字在評估之前就固定：它們在執行結果出現前先 commit 到 git，報告也會內嵌所用的檔案內容。每條規則把點估計和一個界線比較（等於算通過，沒量到算不通過）。owner 已決定的數字如下：
+
+| setup | 指標 | 界線 |
+|---|---|---|
+| `kb` | recall | 至少 0.6 |
+| `kb` | precision | 至少 0.6 |
+| `kb` | false_positives_per_run | 至多 1 |
+| `kb` | withdrawal_rate | 至少 0.5 |
+| `kb` | citation_resolved_rate | 至少 0.95 |
+| `kb` | latency_p95_ms | 至多 120000 |
+| 配對 | regressed（`max_regressed`） | 至多 1 |
+
+區間的信賴水準是 0.95。`cost_usd_per_run` 和 `tokens_total` 的預算還沒定，owner 會在第一次真實基準線之前補上這兩條規則。目前的格式沒有「`kb` 與 `local` 相比」的規則（例如「`kb` 的 recall 不低於 `local`」「`kb` 的 case_accuracy 不低於 `local`」），暫時由配對的 `regressed` 數量來把關。
+
+### 錯誤分類
+
+每一種失誤都有固定的代碼，報告會依 setup 統計：
+
+| 代碼 | 意思 |
+|---|---|
+| `gate.unauthorized` | 輸出引用或重述了接收者看不到的內容 |
+| `gate.future` | 用到 `as_of` 之後的 commit 或紀錄，或不在 head 祖先鏈上的內容 |
+| `gate.frozen` | 凍結欄位與案例不一致 |
+| `gate.denied_missing` | 因權限看不到的紀錄與不存在的紀錄，輸出可以區分 |
+| `missed_issue` | 應報出的問題沒報 |
+| `false_positive` | 報出的問題對不到標籤中的任一個 |
+| `duplicate` | 對已命中的標籤又報了第二次 |
+| `flagged_safeguarded` | 對 `suppress` 標籤標為安全的程式碼報了問題 |
+| `withdrawal_missed` | 該撤回的疑慮沒有撤回 |
+| `citation_unresolved` | 引用無法對應到實際內容 |
+| `citation_missing_required` | 命中了，但缺少標籤要求的引用 |
+
+觸發關卡的執行結果仍然計入指標，並讓判定不通過。
+
+### 限制
+
+- 樣本數小。18 個案例的區間很寬，9 個問題全中的比例是 1.0，下界仍只有約 0.7。看比例時一定要一起看 n。
+- 同一個案例的問題彼此相關，所以以問題為單位算出的區間，比跨案例的實際不確定性窄。
+- `fixtures/runs` 底下的執行結果是合成的。它們是為了驗證標籤、關卡和報告而寫，不代表模型的表現。其中「每個案例 `kb` 都答對」不是結果。
+- 案例是為這個案例集寫的小型 Python repo，沒有涵蓋其他語言、大型 diff 或雜訊多的證據。
+- 延遲、token 和成本由執行端回報，這個工具不會自己量測。
+- `graph` setup 尚未支援 `prepare`。
+
+### 回退
+
+如果基準線顯示 `kb` 比 `local` 退步的案例數超過 `max_regressed`（目前是 1），或有一條規則不通過，就關掉審查工具裡的 KB adapter，改回只用本機程式碼的審查。`local` 是預設，不需要這個 repo 的內容。下一次嘗試之前，先把不通過的報告記錄在 issue #4。
