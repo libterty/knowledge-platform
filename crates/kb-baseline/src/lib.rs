@@ -15,6 +15,7 @@ pub mod gitbuild;
 pub mod history;
 pub mod labels;
 pub mod normalize;
+pub mod prepare;
 pub mod relpath;
 pub mod report;
 pub mod review_output;

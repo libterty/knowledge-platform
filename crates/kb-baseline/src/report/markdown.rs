@@ -37,6 +37,12 @@ fn header(report: &Report) -> Vec<String> {
         "{} cases. Intervals are {level}% Wilson intervals. Thresholds compare the point estimate.",
         report.cases
     ));
+    let sources = &report.run_sources;
+    out.push(String::new());
+    out.push(format!(
+        "Run sources: {} synthetic, {} model.",
+        sources.synthetic, sources.model
+    ));
     out.push(String::new());
     out.push(
         "Limitation: findings of one case are correlated, so an interval over findings is narrower \

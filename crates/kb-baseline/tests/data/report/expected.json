@@ -4,6 +4,10 @@
   "reasons": [],
   "confidence": 0.95,
   "cases": 2,
+  "run_sources": {
+    "synthetic": 5,
+    "model": 0
+  },
   "setups": {
     "local": {
       "runs": 2,

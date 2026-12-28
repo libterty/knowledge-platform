@@ -10,6 +10,7 @@ use crate::case::LoadedCase;
 use crate::check;
 use crate::error::Error;
 use crate::gitbuild;
+use crate::prepare;
 use crate::report::{Verdict, load, markdown};
 use crate::time::Timestamp;
 
@@ -49,6 +50,17 @@ enum Command {
         #[arg(long, requires = "denied")]
         missing: Option<PathBuf>,
     },
+    /// Write what a reviewer may see for each case into <OUT_DIR>/<case id>/<setup>/ and print a summary.
+    Prepare {
+        /// Directory with one sub-directory per case, each with case.json, history.json and
+        /// external.json. labels.json is never read.
+        cases_dir: PathBuf,
+        /// Output directory. Each <case id>/<setup> inside it must not exist or must be empty.
+        out_dir: PathBuf,
+        /// Setup to prepare; repeat for several. Default: all of them.
+        #[arg(long = "setup", value_enum)]
+        setups: Vec<SetupArg>,
+    },
     /// Score the runs of every case, compare the setups and print the report. Exit 1 when it fails.
     Report {
         /// Directory with one sub-directory per case, each with case.json, history.json,
@@ -65,10 +77,26 @@ enum Command {
     },
 }
 
+/// The setups `prepare` supports; `graph` is not one of them yet.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SetupArg {
+    Local,
+    Kb,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Format {
     Json,
     Markdown,
+}
+
+impl SetupArg {
+    fn matches(self, setup: prepare::Setup) -> bool {
+        matches!(
+            (self, setup),
+            (Self::Local, prepare::Setup::Local) | (Self::Kb, prepare::Setup::Kb)
+        )
+    }
 }
 
 /// What a command prints on stdout, and whether it counts as success.
@@ -142,6 +170,11 @@ fn execute(command: Command) -> Result<Outcome, Vec<String>> {
             };
             check::run(&request).map(|passed| Outcome::ok(report(&passed)))
         }
+        Command::Prepare {
+            cases_dir,
+            out_dir,
+            setups,
+        } => prepare_cases(&cases_dir, &out_dir, &setups),
         Command::Report {
             cases_dir,
             runs_dir,
@@ -165,6 +198,25 @@ fn execute(command: Command) -> Result<Outcome, Vec<String>> {
             })
         }
     }
+}
+
+fn prepare_cases(
+    cases_dir: &Path,
+    out_dir: &Path,
+    setups: &[SetupArg],
+) -> Result<Outcome, Vec<String>> {
+    let chosen: Vec<prepare::Setup> = prepare::Setup::ALL
+        .into_iter()
+        .filter(|setup| setups.is_empty() || setups.iter().any(|arg| arg.matches(*setup)))
+        .collect();
+    let request = prepare::Request {
+        cases_dir,
+        out_dir,
+        setups: &chosen,
+    };
+    let summary = prepare::run(&request)?;
+    let text = serde_json::to_string(&summary).map_err(|err| vec![format!("prepare: {err}")])?;
+    Ok(Outcome::ok(text))
 }
 
 fn report(passed: &check::Passed) -> String {

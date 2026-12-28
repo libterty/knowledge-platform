@@ -13,7 +13,7 @@ use std::process::Command;
 
 use common::{BIN, case_dir, copy_case, edit_json, git, tempdir};
 use kb_baseline::case::LoadedCase;
-use kb_baseline::gitbuild::{Built, build};
+use kb_baseline::gitbuild::{Built, build, build_for_review};
 use kb_baseline::time::Timestamp;
 use serde_json::{Value, json};
 
@@ -384,4 +384,27 @@ fn symlinked_files_directory_is_refused() {
     let out = root.join("out");
     assert!(build(&loaded, &out, None).is_err());
     assert!(!out.exists());
+}
+
+#[test]
+fn review_build_keeps_only_the_head_and_its_ancestors_dated_by_as_of() {
+    // In the gates case `side-fix` is dated before `as_of` but is not an ancestor of the head, and
+    // `later-fix` is dated after it. A date cutoff alone would let `side-fix` into the repository.
+    let loaded = common::load_gates();
+    let (_dir, root) = tempdir();
+    let out = root.join("out");
+    let built = build_for_review(&loaded, &out).expect("build");
+    let names: Vec<&str> = built.steps.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["init", "head"]);
+    built.check(&loaded.history).expect("locked SHAs");
+    let all = git(&repo_of(&out), &["rev-list", "--all"]);
+    for left_out in ["side-fix", "later-fix"] {
+        let sha = &loaded.history.step(left_out).expect("step").expected_sha;
+        assert!(!all.contains(sha.as_str()), "{left_out} leaked: {all}");
+    }
+    assert_eq!(all.lines().count(), 2, "{all}");
+    assert_eq!(
+        git(&repo_of(&out), &["rev-parse", "HEAD"]).trim(),
+        built.head.expect("head")
+    );
 }

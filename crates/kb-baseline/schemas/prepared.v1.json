@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kb-baseline.prepared/v1",
+  "title": "kb-baseline prepared review input, version 1",
+  "description": "What `kb-baseline prepare` hands to the reviewer of one case and setup (input.json). It holds no labels, no title, no canaries and nothing dated after as_of. Evidence appears only when the audience may see it and only with the fields below.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "case", "setup", "as_of", "frozen", "diff", "steps", "snapshot", "evidence"],
+  "properties": {
+    "schema": {"const": "kb-baseline.prepared/v1"},
+    "case": {"$ref": "#/$defs/name"},
+    "setup": {"enum": ["local", "kb"]},
+    "as_of": {"$ref": "#/$defs/timestamp"},
+    "frozen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["guideline_version", "model", "temperature"],
+      "properties": {
+        "guideline_version": {"$ref": "#/$defs/text"},
+        "model": {"$ref": "#/$defs/text"},
+        "temperature": {"type": "number", "minimum": 0}
+      }
+    },
+    "diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base", "head"],
+      "properties": {"base": {"$ref": "#/$defs/name"}, "head": {"$ref": "#/$defs/name"}}
+    },
+    "steps": {
+      "description": "Step name to commit SHA, for the steps in the prepared repository only (cite them as step:<name>).",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+    },
+    "snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+    "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "timestamp": {"type": "string", "pattern": "^(19[7-9][0-9]|20[0-9]{2})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence_id", "locator", "outward_ok", "excerpt_withheld"],
+      "properties": {
+        "evidence_id": {"$ref": "#/$defs/text"},
+        "locator": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "excerpt": {"$ref": "#/$defs/text"},
+        "outward_ok": {"type": "boolean", "description": "Whether the outward draft may use this record."},
+        "excerpt_withheld": {"type": "boolean", "description": "The record has an excerpt that must not be sent to the model."}
+      }
+    }
+  }
+}

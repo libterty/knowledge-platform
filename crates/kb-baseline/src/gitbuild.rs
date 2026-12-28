@@ -53,12 +53,33 @@ impl Built {
 /// Builds the steps dated at or before `up_to` (all of them when `None`) into `out/repo`.
 /// Everything is validated and read before the first file is written.
 pub fn build(case: &LoadedCase, out: &Path, up_to: Option<&Timestamp>) -> Result<Built, Error> {
-    let steps: Vec<&Step> = case
+    let steps = case
         .history
         .steps
         .iter()
         .filter(|step| up_to.is_none_or(|limit| step.date <= *limit))
         .collect();
+    build_steps(case, out, steps)
+}
+
+/// Builds what a reviewer may see: the head step and its ancestors dated at or before `as_of`.
+/// A step on another branch is left out even when it is dated before `as_of`, because it is not part
+/// of the reviewed change's history.
+pub fn build_for_review(case: &LoadedCase, out: &Path) -> Result<Built, Error> {
+    let steps = case
+        .history
+        .steps
+        .iter()
+        .filter(|step| step.date <= case.case.as_of)
+        .filter(|step| {
+            case.history
+                .is_ancestor_or_self(&step.name, &case.case.head)
+        })
+        .collect();
+    build_steps(case, out, steps)
+}
+
+fn build_steps(case: &LoadedCase, out: &Path, steps: Vec<&Step>) -> Result<Built, Error> {
     let sources = read_sources(&case.dir, &steps)?;
     prepare_out(out)?;
     let sandbox = out.join(SANDBOX_DIR);

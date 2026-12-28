@@ -43,7 +43,7 @@ fn read_thresholds(path: &Path) -> Result<Thresholds, Error> {
 }
 
 /// Sub-directories of `dir`, sorted by name so the report does not depend on the file system.
-fn case_dirs(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn case_dirs(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let entries = std::fs::read_dir(dir).map_err(|err| Error::new(dir.display(), err))?;
     let mut found = Vec::new();
     for entry in entries {
@@ -77,6 +77,7 @@ fn load_case(dir: &Path, runs_dir: &Path) -> Result<CaseResult, Error> {
     for (index, (setup, output)) in setups.iter().zip(&outputs).enumerate() {
         scored.push(ScoredRun {
             setup: *setup,
+            run_source: output.run_source,
             score: score::run(
                 &labels,
                 &case.history,
