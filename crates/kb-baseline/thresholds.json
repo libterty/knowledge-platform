@@ -3,6 +3,8 @@
   "confidence": 0.95,
   "rules": [
     {"setup": "kb", "metric": "recall", "at_least": 0.6},
+    {"setup": "kb", "metric": "recall", "at_least_setup": "local"},
+    {"setup": "kb", "metric": "case_accuracy", "at_least_setup": "local"},
     {"setup": "kb", "metric": "precision", "at_least": 0.6},
     {"setup": "kb", "metric": "false_positives_per_run", "at_most": 1},
     {"setup": "kb", "metric": "withdrawal_rate", "at_least": 0.5},

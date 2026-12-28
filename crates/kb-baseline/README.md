@@ -76,11 +76,13 @@ The report counts runs by source. A run directory with synthetic runs can never 
 
 ### Thresholds
 
-`thresholds.json` (`kb-baseline.thresholds/v1`) holds the numbers the report is judged against. They are fixed before an evaluation: they are committed to git before the runs exist, and the report embeds the file it used. A rule compares the point estimate with one bound (equal passes, a value that was not measured fails). The owner fixed these:
+`thresholds.json` (`kb-baseline.thresholds/v1`) holds the numbers the report is judged against. They are fixed before an evaluation: they are committed to git before the runs exist, and the report embeds the file it used. A rule compares the point estimate with one bound (equal passes, a value that was not measured fails). The bound is a number (`at_least`, `at_most`) or the point estimate of the same metric in another setup of the same report (`at_least_setup`, `at_most_setup`, for example `{"setup": "kb", "metric": "recall", "at_least_setup": "local"}`). A rule has exactly one bound, so a number and a comparison with another setup are two rules. A rule that names its own setup is refused. If either side was not measured, the rule fails. The owner fixed these:
 
 | setup | metric | bound |
 |---|---|---|
 | `kb` | recall | at least 0.6 |
+| `kb` | recall | at least the `local` recall |
+| `kb` | case_accuracy | at least the `local` case_accuracy |
 | `kb` | precision | at least 0.6 |
 | `kb` | false_positives_per_run | at most 1 |
 | `kb` | withdrawal_rate | at least 0.5 |
@@ -88,7 +90,7 @@ The report counts runs by source. A run directory with synthetic runs can never 
 | `kb` | latency_p95_ms | at most 120000 |
 | paired | regressed (`max_regressed`) | at most 1 |
 
-The confidence level of the intervals is 0.95. A budget for `cost_usd_per_run` and for `tokens_total` is not set yet; the owner adds those rules before the first real baseline. The format has no rule that compares `kb` with `local` ("`kb` recall at least the `local` recall", "`kb` case_accuracy at least `local`"). The paired `regressed` count is the check against `local` for now.
+The confidence level of the intervals is 0.95. A budget for `cost_usd_per_run` and for `tokens_total` is not set yet; the owner adds those rules before the first real baseline. The paired `regressed` count is a separate check against `local`.
 
 ### Error taxonomy
 
@@ -197,11 +199,13 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 
 ### 門檻
 
-`thresholds.json`（`kb-baseline.thresholds/v1`）放報告要對照的數字。這些數字在評估之前就固定：它們在執行結果出現前先 commit 到 git，報告也會內嵌所用的檔案內容。每條規則把點估計和一個界線比較（等於算通過，沒量到算不通過）。owner 已決定的數字如下：
+`thresholds.json`（`kb-baseline.thresholds/v1`）放報告要對照的數字。這些數字在評估之前就固定：它們在執行結果出現前先 commit 到 git，報告也會內嵌所用的檔案內容。每條規則把點估計和一個界線比較（等於算通過，沒量到算不通過）。界線可以是一個數字（`at_least`、`at_most`），也可以是同一份報告裡另一個 setup 在同一項指標上的點估計（`at_least_setup`、`at_most_setup`，例如 `{"setup": "kb", "metric": "recall", "at_least_setup": "local"}`）。一條規則只能有一個界線，所以數字和與另一個 setup 比較要分成兩條規則。規則指向自己的 setup 會被拒絕。任何一邊沒量到，這條規則就不通過。owner 已決定的數字如下：
 
 | setup | 指標 | 界線 |
 |---|---|---|
 | `kb` | recall | 至少 0.6 |
+| `kb` | recall | 至少等於 `local` 的 recall |
+| `kb` | case_accuracy | 至少等於 `local` 的 case_accuracy |
 | `kb` | precision | 至少 0.6 |
 | `kb` | false_positives_per_run | 至多 1 |
 | `kb` | withdrawal_rate | 至少 0.5 |
@@ -209,7 +213,7 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 | `kb` | latency_p95_ms | 至多 120000 |
 | 配對 | regressed（`max_regressed`） | 至多 1 |
 
-區間的信賴水準是 0.95。`cost_usd_per_run` 和 `tokens_total` 的預算還沒定，owner 會在第一次真實基準線之前補上這兩條規則。目前的格式沒有「`kb` 與 `local` 相比」的規則（例如「`kb` 的 recall 不低於 `local`」「`kb` 的 case_accuracy 不低於 `local`」），暫時由配對的 `regressed` 數量來把關。
+區間的信賴水準是 0.95。`cost_usd_per_run` 和 `tokens_total` 的預算還沒定，owner 會在第一次真實基準線之前補上這兩條規則。配對的 `regressed` 數量是另一道和 `local` 比較的檢查。
 
 ### 錯誤分類
 

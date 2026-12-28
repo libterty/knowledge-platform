@@ -552,3 +552,59 @@ fn cost_per_run_is_the_mean_over_measured_runs_and_a_partial_mean_fails_its_rule
         (None, 0)
     );
 }
+
+#[test]
+fn a_relative_rule_compares_kb_with_the_observed_value_of_local() {
+    let rule = |bound: &str| json!([{"setup": "kb", "metric": "recall", bound: "local"}]);
+    // local recall 0.5, kb recall 0.5: equal passes.
+    let equal = [
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+        case("b", score(1, 0, 0), score(1, 0, 0)),
+    ];
+    let t = thresholds(rule("at_least_setup"), None);
+    let report = report::build(&equal, Some(&t));
+    assert_eq!(report.verdict, Verdict::Pass);
+    assert_eq!(report.rules[0].observed, Some(0.5));
+    assert_eq!(report.rules[0].threshold, Some(0.5));
+    assert_eq!(report.rules[0].against, Some(Setup::Local));
+    let json = serde_json::to_value(&report).expect("json");
+    assert_eq!(json["rules"][0]["against"], "local");
+    assert_eq!(json["rules"][0]["bound"], "at_least_setup");
+
+    // kb below local fails, with a reason that names both setups.
+    let worse = [
+        case("a", score(1, 1, 0), score(1, 0, 0)),
+        case("b", score(1, 1, 0), score(1, 1, 0)),
+    ];
+    let report = report::build(&worse, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.recall.vs_local"]);
+
+    // at_most_setup goes the other way.
+    let t = thresholds(rule("at_most_setup"), None);
+    assert_eq!(report::build(&worse, Some(&t)).verdict, Verdict::Pass);
+    assert_eq!(report::build(&equal, Some(&t)).verdict, Verdict::Pass);
+}
+
+#[test]
+fn a_relative_rule_fails_when_either_side_is_unmeasured() {
+    let t = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least_setup": "local"}]),
+        None,
+    );
+    // kb unmeasured.
+    let cases = [case("a", score(1, 1, 0), score(0, 0, 0))];
+    assert_eq!(report::build(&cases, Some(&t)).verdict, Verdict::Fail);
+    // local unmeasured.
+    let cases = [case("a", score(0, 0, 0), score(1, 1, 0))];
+    let report = report::build(&cases, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.rules[0].threshold, None);
+    // local has no runs at all.
+    let t = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least_setup": "graph"}]),
+        None,
+    );
+    let cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    assert_eq!(report::build(&cases, Some(&t)).verdict, Verdict::Fail);
+}
