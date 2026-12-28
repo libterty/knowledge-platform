@@ -69,7 +69,7 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
      AND generation > <restored last_generation> AND generation <= <reserved last_generation>;
    ```
 
-   Without the live database, do the same for a generous range (for example 1,000,000 numbers per repository) and accept that the numbers jump. A number inside the reserved range answers `snapshot_fenced`; the next real rebuild gets the number after it. The insert takes the next number by itself, and the fence is the ordinary one of step 5, so no trigger needs to be bypassed.
+   Without the live database, do the same for a range larger than the number of rebuilds the live service can have accepted since the backup (rebuilds are operator requests, so for example 10,000 numbers per repository) and accept that the numbers jump. Each reserved number is one `snapshots` row that can never be deleted, and the insert updates the repository row once per number, so keep the range to what the rebuild rate needs. A number inside the reserved range answers `snapshot_fenced`; the next real rebuild gets the number after it. The insert takes the next number by itself, and the fence is the ordinary one of step 5, so no trigger needs to be bypassed.
 7. Recheck each binding's permissions against its source. No connector exists yet, so the repository owner confirms this with the source owner.
 8. Only then let clients reach `kb-api`.
 
@@ -201,7 +201,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
      AND generation > <還原後的 last_generation> AND generation <= <保留到的 last_generation>;
    ```
 
-   拿不到正式資料庫時，改成保留一大段範圍（例如每個 repo 1,000,000 個編號），編號會跳號，這是預期的結果。保留範圍內的編號會回 `snapshot_fenced`，下一次真正的重建拿到範圍之後的編號。插入時編號由資料庫自己取，封存用的就是步驟 5 的一般封存，不需要繞過任何 trigger。
+   拿不到正式資料庫時，改成保留一段比備份之後正式服務可能接受的重建次數更大的範圍（重建是維運人員發起的，例如每個 repo 保留 10,000 個編號），編號會跳號，這是預期的結果。每個保留的編號都是 `snapshots` 裡一列永遠刪不掉的資料，插入時每個編號也會更新一次 repo 那一列，所以範圍只要夠應付重建的頻率就好。保留範圍內的編號會回 `snapshot_fenced`，下一次真正的重建拿到範圍之後的編號。插入時編號由資料庫自己取，封存用的就是步驟 5 的一般封存，不需要繞過任何 trigger。
 7. 逐一向來源重新確認每個 binding 的權限。目前還沒有 connector，由 repo 負責人向來源負責人確認。
 8. 確認後才讓用戶端連到 `kb-api`。
 

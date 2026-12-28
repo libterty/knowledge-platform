@@ -386,8 +386,8 @@ enum Guarded {
 }
 
 /// Everything the answer is built from: [`read_permissions`], then the excerpts, guarded by the
-/// policy epoch of the repository, read before the first read and again as the very last statement
-/// of the transaction. A revocation commits its epoch together with everything it revoked, so if
+/// policy epoch of the repository, read before the first evidence read and again after the last
+/// one; the snapshot's state is the very last read of the transaction. A revocation commits its epoch together with everything it revoked, so if
 /// the two differ one was committed in between, and what was read, an excerpt included, may be
 /// what it withdrew. Then everything is dropped and the one gap `policy_changed` says why. A
 /// revocation that committed before the first read is seen by every read, and one that commits
