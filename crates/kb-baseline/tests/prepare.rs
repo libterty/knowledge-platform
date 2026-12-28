@@ -446,15 +446,17 @@ fn a_failure_removes_every_setup_the_run_wrote() {
     )
     .expect("write");
     let out = root.join("out");
+    // An empty setup directory made before the run is left in place, still empty.
+    std::fs::create_dir_all(setup_dir(&out, "kb")).expect("mkdir");
     let args = [
         "prepare",
         cases.to_str().expect("utf8"),
         out.to_str().expect("utf8"),
     ];
     assert_eq!(run_bin(&args).status.code(), Some(1));
-    for setup in ["local", "kb"] {
-        assert!(!setup_dir(&out, setup).exists(), "{setup} left behind");
-    }
+    assert!(!setup_dir(&out, "local").exists(), "local left behind");
+    let kept = setup_dir(&out, "kb");
+    assert_eq!(std::fs::read_dir(&kept).expect("kb kept").count(), 0);
     // A rerun after fixing the input is not refused.
     std::fs::remove_dir_all(&broken).expect("remove");
     prepare(&root, &cases);
