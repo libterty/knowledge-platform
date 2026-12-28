@@ -46,6 +46,8 @@ Authorization applies throughout the pipeline. The three stores illustrate logic
 
 The first milestone is a GitHub-only comparison of local and KB-assisted review. The review tool stays usable offline. Jira, Azure DevOps, Confluence and selected Slack or LINE discussions come later.
 
+Decisions already made are recorded as ADRs: the [standalone service](design-docs/adr/0001-standalone-kb-service.md), the [versioned contract](design-docs/adr/0002-versioned-contract.md) and [permission checks and revocation](design-docs/adr/0003-permission-and-revocation.md). The [data flow](design-docs/data-flow.md) shows who reads and writes which data. [Operations](design-docs/operations.md) covers deployment, migrations, rollback and backup.
+
 ### Snapshots
 
 An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code revision). The service numbers a new generation of the repository's relation graph and a worker builds it from the claims stored up to that moment, so a query can later repeat against the same generation. A reader pins a generation with `snapshot` or `revision`; a pinned query never reads past the generation's cutoff, still checks current permissions, and a revoked item disappears from it at once. A generation that is still building, missing, or for another revision answers with a gap, and a fenced or purged one answers with `snapshot_fenced` and no content. A query with objects also returns the evidence one hop away in the graph, marked with the reason `relation`.
@@ -64,6 +66,8 @@ An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code
 圖中的三個 KB 代表邏輯上隔離的資料範圍。從匯入到輸出，每個步驟都要檢查權限。這個 repo 用來維護平台設計、程式、契約和合成測試資料。客戶資料、憑證與執行時的索引只留在核准的環境。
 
 第一個里程碑是以同一份 GitHub 變更，比較純本機審查與使用 KB 的結果。審查工具仍可離線使用。後續才會接入 Jira、Azure DevOps、Confluence，以及經核准的 Slack 討論串和 LINE 訊息。
+
+已經拍板的決策寫在 ADR 裡：[獨立服務](design-docs/adr/0001-standalone-kb-service.md#繁體中文)、[有版本的契約](design-docs/adr/0002-versioned-contract.md#繁體中文)、[權限檢查與撤權](design-docs/adr/0003-permission-and-revocation.md#繁體中文)。誰能讀寫哪些資料，見[資料流](design-docs/data-flow.md#繁體中文)；部署、migration、回退和備份，見[維運](design-docs/operations.md#繁體中文)。
 
 ### 快照
 

@@ -63,6 +63,16 @@ Each row links to one design section and its tracking issue. Follow the prerequi
 | 5 | [#15](https://github.com/libterty/knowledge-platform/issues/15) | [Slack](05-conversations.md#slack) | [#11](https://github.com/libterty/knowledge-platform/issues/11) | Require a complete thread and owner review; incomplete replies are kept as gaps, with no guessed decision |
 | 5 | [#16](https://github.com/libterty/knowledge-platform/issues/16) | [LINE](05-conversations.md#line) | [#11](https://github.com/libterty/knowledge-platform/issues/11) | Honor unsend before and after delivery; once an unsend arrives, a later redelivery cannot restore the content |
 
+## Decisions and operations
+
+What is built so far, and the decisions behind it:
+
+- [ADR 0001: A standalone knowledge base service on PostgreSQL](adr/0001-standalone-kb-service.md)
+- [ADR 0002: A versioned wire contract, v1, with versioned claim sets](adr/0002-versioned-contract.md)
+- [ADR 0003: Check permission before retrieval and before sharing; revoke through a ledger](adr/0003-permission-and-revocation.md)
+- [Data flow and privileges](data-flow.md): who reads and writes which tables, and the database grants
+- [Operations, rollback and maintenance](operations.md): deploy, forward-only migrations, backup and restore with the revocation ledger, known limits
+
 ## Decisions before the pilot
 
 - **Repository owner** — Select the pilot, approved sources, history depth and expected answers, and name who approves the repository's knowledge.
