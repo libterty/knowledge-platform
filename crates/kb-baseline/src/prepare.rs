@@ -105,6 +105,7 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
     let cases = load_cases(request.cases_dir)?;
     let out_dir = canonical_out_dir(request.out_dir)?;
+    apart_from_cases(&out_dir, request.cases_dir)?;
     let _lock = OutLock::take(&out_dir)?;
     let mut targets = Vec::new();
     for case in &cases {
@@ -143,6 +144,21 @@ fn canonical_out_dir(out: &Path) -> Result<PathBuf, Error> {
     }
     out.canonicalize()
         .map_err(|err| Error::new(out.display(), err))
+}
+
+/// The output must not sit inside the cases (next to `labels.json` and `external.json`) or around
+/// them: whoever is handed the output directory must not be able to reach the answers.
+fn apart_from_cases(out_dir: &Path, cases_dir: &Path) -> Result<(), Error> {
+    let cases = cases_dir
+        .canonicalize()
+        .map_err(|err| Error::new(cases_dir.display(), err))?;
+    if out_dir.starts_with(&cases) || cases.starts_with(out_dir) {
+        return Err(Error::new(
+            out_dir.display(),
+            "the output directory must not be inside the cases directory or contain it",
+        ));
+    }
+    Ok(())
 }
 
 /// Keeps a second `prepare` out of the same output directory while this one runs: its checks and

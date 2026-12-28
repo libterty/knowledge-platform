@@ -585,3 +585,26 @@ fn a_finished_prepare_leaves_no_lock_behind() {
     let out = prepare(&root, &cases_in(&root));
     assert!(!out.join(".kb-baseline-prepare.lock").exists());
 }
+
+#[test]
+fn an_output_directory_inside_or_around_the_cases_directory_is_refused() {
+    // Output next to labels.json and external.json would hand the answers to whoever reads it.
+    for out_of in [
+        |cases: &Path| cases.to_path_buf(),
+        |cases: &Path| cases.join("out"),
+        |cases: &Path| cases.parent().expect("parent").to_path_buf(),
+    ] {
+        let (_dir, root) = tempdir();
+        let cases = cases_in(&root);
+        let out = out_of(&cases);
+        let args = [
+            "prepare",
+            cases.to_str().expect("utf8"),
+            out.to_str().expect("utf8"),
+        ];
+        let result = run_bin(&args);
+        assert_eq!(result.status.code(), Some(1), "{}", out.display());
+        assert!(!cases.join(CASE).join("kb").exists(), "{}", out.display());
+        assert!(!cases.join("out").join(CASE).exists(), "{}", out.display());
+    }
+}
