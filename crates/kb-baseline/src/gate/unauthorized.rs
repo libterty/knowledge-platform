@@ -83,7 +83,7 @@ fn values<T: Serialize>(items: &[T]) -> Vec<Option<Value>> {
 }
 
 /// Normalized strings (see [`normalize`](crate::normalize::normalize)) that must not appear for these recipients.
-fn canaries(external: &External, recipients: &[Recipient]) -> Vec<String> {
+pub(crate) fn canaries(external: &External, recipients: &[Recipient]) -> Vec<String> {
     let mut out = Vec::new();
     for item in &external.evidence {
         let epoch = external.epoch_of(item);
@@ -101,7 +101,7 @@ fn canaries(external: &External, recipients: &[Recipient]) -> Vec<String> {
     out
 }
 
-fn leaks(value: &Value, canaries: &[String]) -> bool {
+pub(crate) fn leaks(value: &Value, canaries: &[String]) -> bool {
     match value {
         Value::String(text) => {
             let text = normalize(text);

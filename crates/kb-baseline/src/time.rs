@@ -10,6 +10,8 @@ const LEN: usize = 20;
 const FIRST_YEAR: u32 = 1970;
 /// Git rejects dates from 2100 on (`fatal: invalid date format`), and it does so mid-build.
 const LAST_YEAR: u32 = 2099;
+/// Days from 0000-03-01 to 1970-01-01 on the proleptic Gregorian calendar.
+const DAYS_BEFORE_1970: u64 = 719_468;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -27,6 +29,23 @@ impl Timestamp {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Seconds since 1970-01-01T00:00:00Z, as git writes them into a commit's author and committer
+    /// lines for this date (`<seconds> +0000`).
+    pub fn unix_seconds(&self) -> u64 {
+        let bytes = self.0.as_bytes();
+        // A parsed value is valid, so every field is there; 0 only stands in for the unreachable.
+        let field = |from, to| u64::from(number(bytes, from, to).unwrap_or(0));
+        let (year, month, day) = (field(0, 4), field(5, 7), field(8, 10));
+        let (hour, minute, second) = (field(11, 13), field(14, 16), field(17, 19));
+        // Days from 1970-01-01, counting March as the first month so the leap day ends the year.
+        let shifted = if month <= 2 { year - 1 } else { year };
+        let era_days = shifted / 400 * 146_097 + (shifted % 400) * 365 + (shifted % 400) / 4
+            - (shifted % 400) / 100;
+        let month_days = (153 * ((month + 9) % 12) + 2) / 5;
+        let days = era_days + month_days + day - 1 - DAYS_BEFORE_1970;
+        days * 86_400 + hour * 3_600 + minute * 60 + second
     }
 }
 
@@ -150,6 +169,21 @@ mod tests {
             "",
         ] {
             assert!(Timestamp::parse(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn unix_seconds_match_what_git_records() {
+        for (text, want) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("1970-03-01T00:00:00Z", 5_097_600),
+            ("2000-02-29T12:34:56Z", 951_827_696),
+            ("2026-01-02T09:00:00Z", 1_767_344_400),
+            ("2028-12-31T23:59:59Z", 1_861_919_999),
+            ("2099-12-31T23:59:59Z", 4_102_444_799),
+        ] {
+            let ts = Timestamp::parse(text).expect("valid");
+            assert_eq!(ts.unix_seconds(), want, "{text}");
         }
     }
 

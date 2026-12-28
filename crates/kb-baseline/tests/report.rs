@@ -8,7 +8,7 @@
 
 use kb_baseline::gate::{Gate, Violation};
 use kb_baseline::report::{self, CaseResult, ScoredRun, Verdict};
-use kb_baseline::review_output::Setup;
+use kb_baseline::review_output::{RunSource, Setup};
 use kb_baseline::score::RunScore;
 use kb_baseline::thresholds::Thresholds;
 use serde_json::json;
@@ -36,6 +36,7 @@ fn score(expected: u64, hits: u64, fp: u64) -> RunScore {
 fn run_of(setup: Setup, score: RunScore) -> ScoredRun {
     ScoredRun {
         setup,
+        run_source: RunSource::Synthetic,
         score,
         latency_ms: None,
         cost_usd: None,
@@ -490,4 +491,20 @@ fn pair_failures_are_listed_by_case_and_counted_in_their_own_taxonomy_column() {
         "{text}"
     );
     assert!(text.contains("| pair |"), "{text}");
+}
+
+#[test]
+fn run_sources_count_synthetic_and_model_runs_so_a_dry_run_cannot_pass_for_a_baseline() {
+    let mut cases = vec![case("a", score(1, 1, 0), score(1, 1, 0))];
+    cases[0].runs[1].run_source = RunSource::Model;
+    let report = report::build(&cases, None);
+    assert_eq!(
+        serde_json::to_value(&report.run_sources).expect("json"),
+        json!({"synthetic": 1, "model": 1})
+    );
+    let text = kb_baseline::report::markdown::render(&report);
+    assert!(
+        text.contains("Run sources: 1 synthetic, 1 model."),
+        "{text}"
+    );
 }

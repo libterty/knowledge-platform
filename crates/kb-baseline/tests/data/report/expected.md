@@ -4,6 +4,8 @@ Verdict: **PASS**
 
 2 cases. Intervals are 95% Wilson intervals. Thresholds compare the point estimate.
 
+Run sources: 5 synthetic, 0 model.
+
 Limitation: findings of one case are correlated, so an interval over findings is narrower than the uncertainty across cases. Read the number of cases beside every rate.
 
 ## Metrics

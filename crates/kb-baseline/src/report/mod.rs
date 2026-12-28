@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::gate::Violation;
-use crate::review_output::Setup;
+use crate::review_output::{RunSource, Setup};
 use crate::score::RunScore;
 use crate::score::wilson::wilson;
 use crate::thresholds::{Metric, Rule, Thresholds};
@@ -38,6 +38,7 @@ pub struct CaseResult {
 #[derive(Debug)]
 pub struct ScoredRun {
     pub setup: Setup,
+    pub run_source: RunSource,
     pub score: RunScore,
     pub latency_ms: Option<u64>,
     pub cost_usd: Option<f64>,
@@ -61,6 +62,9 @@ pub struct Report {
     pub reasons: Vec<String>,
     pub confidence: f64,
     pub cases: u64,
+    /// How many scored runs were synthetic and how many came from a model. A report over synthetic
+    /// runs is a dry run of the pipeline, not a baseline. The denied/missing pair is not counted.
+    pub run_sources: RunSources,
     pub setups: BTreeMap<Setup, SetupSummary>,
     pub paired: Option<Paired>,
     pub rules: Vec<RuleResult>,
@@ -72,6 +76,23 @@ pub struct Report {
     pub pair_taxonomy: BTreeMap<&'static str, u64>,
     /// The thresholds file as it was read, so the report shows what it was judged against.
     pub thresholds: Option<Thresholds>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RunSources {
+    pub synthetic: u64,
+    pub model: u64,
+}
+
+fn count_sources(cases: &[&CaseResult]) -> RunSources {
+    let mut counts = RunSources::default();
+    for run in cases.iter().flat_map(|c| &c.runs) {
+        match run.run_source {
+            RunSource::Synthetic => counts.synthetic += 1,
+            RunSource::Model => counts.model += 1,
+        }
+    }
+    counts
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +170,7 @@ pub fn build(cases: &[CaseResult], thresholds: Option<&Thresholds>) -> Report {
         reasons,
         confidence: thresholds.map_or(DEFAULT_CONFIDENCE, |t| t.confidence),
         cases: u64::try_from(sorted.len()).unwrap_or(u64::MAX),
+        run_sources: count_sources(&sorted),
         setups,
         paired,
         rules,

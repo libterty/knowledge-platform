@@ -12,6 +12,7 @@ use crate::error::Error;
 use crate::git::Git;
 use crate::history::{History, Step};
 use crate::time::Timestamp;
+use crate::treecheck::{self, Tree};
 
 /// Name of the repository directory inside the output directory.
 pub const REPO_DIR: &str = "repo";
@@ -23,6 +24,10 @@ pub struct Built {
     pub steps: Vec<(String, String)>,
     /// SHA of the case's `head` step, if it was built.
     pub head: Option<String>,
+    /// Only for [`build_for_review`]: everything the build wrote to the repository, read from the
+    /// fixture, each as (what it is, its text): step and branch names, commit messages, author,
+    /// every file's repo-relative path and content. Empty for [`build`].
+    pub texts: Vec<(&'static str, String)>,
 }
 
 impl Built {
@@ -53,20 +58,157 @@ impl Built {
 /// Builds the steps dated at or before `up_to` (all of them when `None`) into `out/repo`.
 /// Everything is validated and read before the first file is written.
 pub fn build(case: &LoadedCase, out: &Path, up_to: Option<&Timestamp>) -> Result<Built, Error> {
-    let steps: Vec<&Step> = case
+    let steps = case
         .history
         .steps
         .iter()
         .filter(|step| up_to.is_none_or(|limit| step.date <= *limit))
         .collect();
+    build_steps(case, out, steps, None)
+}
+
+/// Checks what a build will write, given as (place, text) pairs, before it is written.
+pub type Screen<'a> = dyn Fn(&[(&'static str, String)]) -> Result<(), Error> + 'a;
+
+/// Builds what a reviewer may see: the head step and its ancestors dated at or before `as_of`.
+/// A step on another branch is left out even when it is dated before `as_of`, because it is not part
+/// of the reviewed change's history.
+/// `screen` sees what will be written (see [`Built::texts`]) before anything is: an error there
+/// leaves `out` untouched.
+pub fn build_for_review(
+    case: &LoadedCase,
+    out: &Path,
+    screen: &Screen<'_>,
+) -> Result<Built, Error> {
+    let steps = case
+        .history
+        .steps
+        .iter()
+        .filter(|step| step.date <= case.case.as_of)
+        .filter(|step| {
+            case.history
+                .is_ancestor_or_self(&step.name, &case.case.head)
+        })
+        .collect();
+    build_steps(case, out, steps, Some(screen))
+}
+
+/// With `with_texts`, also lists what is written (see [`Built::texts`]) and refuses a fixture file
+/// that is not UTF-8, before anything is written to `out`.
+fn build_steps(
+    case: &LoadedCase,
+    out: &Path,
+    steps: Vec<&Step>,
+    screen: Option<&Screen<'_>>,
+) -> Result<Built, Error> {
+    // Only a build for review (with a screen) refuses attributes and verifies its trees: what the
+    // reviewer gets must be what was screened. `build` and `check` keep their contract.
+    if screen.is_some() {
+        refuse_attributes(&steps)?;
+    }
     let sources = read_sources(&case.dir, &steps)?;
+    let texts = match screen {
+        Some(screen) => {
+            let texts = source_texts(case, &steps, &sources)?;
+            screen(&texts)?;
+            texts
+        }
+        None => Vec::new(),
+    };
     prepare_out(out)?;
     let sandbox = out.join(SANDBOX_DIR);
-    let result =
-        Builder::new(case, out, &sandbox).and_then(|builder| builder.run(&steps, &sources));
+    let result = Builder::new(case, out, &sandbox)
+        .and_then(|builder| builder.run(&steps, &sources, screen.is_some()))
+        .map(|built| Built { texts, ..built });
     // Best effort: the sandbox only holds an empty home and config.
     let _ = std::fs::remove_dir_all(&sandbox);
     result
+}
+
+/// What `Builder` writes for the steps, read from the same fixture bytes. The content of every
+/// written file must be UTF-8 (no NUL either; the error names the fixture path, never the content).
+fn source_texts(
+    case: &LoadedCase,
+    steps: &[&Step],
+    sources: &Sources,
+) -> Result<Vec<(&'static str, String)>, Error> {
+    let author = &case.history.author;
+    let mut texts = vec![
+        ("commit author", author.name.clone()),
+        ("commit author", author.email.clone()),
+    ];
+    for step in steps {
+        texts.push(("step name", step.name.clone()));
+        texts.push(("branch name", step.branch.clone()));
+        texts.push(("commit message", step.message.clone()));
+        // Git writes the date into the author and committer lines as Unix seconds.
+        texts.push(("commit date", step.date.as_str().to_owned()));
+        texts.push(("commit date", step.date.unix_seconds().to_string()));
+        texts.extend(
+            step.delete
+                .iter()
+                .map(|path| ("file path", path.as_str().to_owned())),
+        );
+        for (path, source) in &step.write {
+            let bytes = sources.get(source.as_str()).map_or(&[][..], Vec::as_slice);
+            // A NUL is how UTF-16 text without a byte order mark looks as UTF-8.
+            let content = std::str::from_utf8(bytes)
+                .ok()
+                .filter(|text| !text.contains('\0'))
+                .ok_or_else(|| {
+                    let at = case.dir.join(source.as_str());
+                    Error::new(at.display(), "fixture file is not UTF-8 text")
+                })?;
+            texts.push(("file path", path.as_str().to_owned()));
+            texts.push(("file content", content.to_owned()));
+        }
+    }
+    Ok(texts)
+}
+
+/// A `.gitattributes` file (any case, any directory) lets git store other bytes than the fixture
+/// has: a working-tree encoding, line endings or a filter turn the text the screen read into other
+/// text in the blob. Refused before anything is written; the error names the fixture path only.
+fn refuse_attributes(steps: &[&Step]) -> Result<(), Error> {
+    for step in steps {
+        let hit = step.write.keys().find(|path| {
+            path.as_str()
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".gitattributes"))
+        });
+        if let Some(path) = hit {
+            return Err(Error::new(
+                format!("history.json step {:?} write", step.name),
+                format!(
+                    "{path}: a .gitattributes file is not allowed (git could store other bytes than the fixture has)"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The files each step's commit must hold, by step name: its parent's files with the step's writes
+/// and deletes applied, as the fixture's own bytes.
+fn expected_trees<'a>(steps: &[&'a Step], sources: &'a Sources) -> HashMap<&'a str, Tree<'a>> {
+    let mut trees: HashMap<&str, Tree<'_>> = HashMap::new();
+    for step in steps {
+        let mut tree = step
+            .parent
+            .as_deref()
+            .and_then(|parent| trees.get(parent))
+            .cloned()
+            .unwrap_or_default();
+        for (path, source) in &step.write {
+            let bytes = sources.get(source.as_str()).map_or(&[][..], Vec::as_slice);
+            tree.insert(path.as_str(), bytes);
+        }
+        for path in &step.delete {
+            tree.remove(path.as_str());
+        }
+        trees.insert(step.name.as_str(), tree);
+    }
+    trees
 }
 
 type Sources = HashMap<String, Vec<u8>>;
@@ -144,7 +286,7 @@ impl<'a> Builder<'a> {
         Ok(Self { case, repo, git })
     }
 
-    fn run(&self, steps: &[&Step], sources: &Sources) -> Result<Built, Error> {
+    fn run(&self, steps: &[&Step], sources: &Sources, verify: bool) -> Result<Built, Error> {
         self.git(
             &[
                 "init",
@@ -155,10 +297,26 @@ impl<'a> Builder<'a> {
             ],
             &[],
         )?;
+        // Checkouts run without the fixture's identity, so a reflog would record the local user's
+        // name, login and host, and the reviewer model reads `.git`. Write no reflog at all.
+        self.git(&["config", "core.logAllRefUpdates", "false"], &[])?;
+        // On macOS git would turn paths, branch names and messages into NFC; keep the fixture's
+        // own bytes, which are what the screen checked.
+        self.git(&["config", "core.precomposeunicode", "false"], &[])?;
         let mut built: Vec<(String, String)> = Vec::new();
         for step in steps {
             let sha = self.apply(step, &built, sources)?;
             built.push((step.name.clone(), sha));
+        }
+        let expected = if verify {
+            expected_trees(steps, sources)
+        } else {
+            HashMap::new()
+        };
+        for (name, sha) in &built {
+            if let Some(tree) = expected.get(name.as_str()) {
+                treecheck::verify(&self.git, sha, tree)?;
+            }
         }
         let head = built
             .iter()
@@ -167,8 +325,15 @@ impl<'a> Builder<'a> {
         // Detached at the head step's SHA: a branch name could point at a later step that extends it.
         if let Some(sha) = &head {
             self.git(&["checkout", "-q", "--detach", sha], &[])?;
+            // Rebuild the index from the tree so its entries carry no stat data (time of the run,
+            // the operator's uid); the reviewer model reads `.git`.
+            self.git(&["read-tree", sha], &[])?;
         }
-        Ok(Built { steps: built, head })
+        Ok(Built {
+            steps: built,
+            head,
+            texts: Vec::new(),
+        })
     }
 
     /// Puts the repository at the step's parent, writes the step's files and commits them.
