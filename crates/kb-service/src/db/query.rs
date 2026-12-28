@@ -31,7 +31,7 @@
 
 use super::evidence::EvidenceRow;
 use crate::TenantScope;
-use crate::share::shareable;
+use crate::share::SqlRule;
 use kb_contract::{CODE_OBJECT_TYPES, Object, Recipient, RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
 use time::OffsetDateTime;
@@ -311,8 +311,9 @@ pub async fn find(
 /// The most neighbor evidence one query shows, whatever `limit` asks for.
 pub const MAX_RELATED: u32 = 50;
 
-/// The most outgoing-edge evidence one query reads the sharing settings of. A node with more edges
-/// than this follows the first ones by evidence ID and the answer says `relations_truncated`.
+/// The most outgoing-edge evidence one query follows. Only evidence that passes the sharing rules
+/// for the recipients counts; a node with more such edges follows the first ones by evidence ID and
+/// the answer says `relations_truncated`.
 pub const MAX_EDGE_EVIDENCE: usize = 1000;
 
 /// The edges of one generation that touch a requested node at the end `$end_kind`/`$end_id`, as
@@ -398,22 +399,86 @@ const RELATED_SQL: &str = concat!(
      ORDER BY e.evidence_id LIMIT $12"
 );
 
-/// The sharing settings of the evidence of the outgoing edges of the requested nodes, from the same
-/// [`visible_edges`] as [`RELATED_SQL`], the first `$12` by evidence ID. Parameters as in
-/// [`RELATED_SQL`] up to `$11`.
+/// `share::shareable` as a SQL condition over the settings of a piece of evidence, with the values
+/// of a [`SqlRule`] as parameters: the sensitivities, whether every recipient is a person, whether
+/// models are possible and their regions. The parity test keeps it the same as the Rust rule.
+macro_rules! shareable_where {
+    ($sensitivity:expr, $external:expr, $regions:expr, $levels:literal, $persons:literal, $models:literal, $model_regions:literal) => {
+        concat!(
+            "(",
+            $sensitivity,
+            " = ANY(",
+            $levels,
+            "::text[]) AND (",
+            $persons,
+            "::boolean OR (",
+            $models,
+            "::boolean AND ",
+            $external,
+            " AND ",
+            $model_regions,
+            "::text[] <@ ",
+            $regions,
+            ")))"
+        )
+    };
+}
+
+/// The sharing settings of the evidence of the outgoing edges of the requested nodes that may be
+/// shared with the recipients, from the same [`visible_edges`] as [`RELATED_SQL`], the first `$12`
+/// by evidence ID. The sharing rule is applied before the limit, so the bound counts only evidence
+/// the recipients may be told about. Parameters as in [`RELATED_SQL`] up to `$11`, then `$13` to
+/// `$16` the values of a [`SqlRule`].
 const EDGE_SETTINGS_SQL: &str = concat!(
     "WITH pointed_to AS (",
     visible_edges!("from_kind", "from_id"),
-    ") SELECT DISTINCT evidence_id, sensitivity, external_model, model_regions FROM pointed_to \
-     ORDER BY evidence_id LIMIT $12"
+    ") SELECT DISTINCT evidence_id FROM pointed_to WHERE ",
+    shareable_where!(
+        "sensitivity",
+        "external_model",
+        "model_regions",
+        "$13",
+        "$14",
+        "$15",
+        "$16"
+    ),
+    " ORDER BY evidence_id LIMIT $12"
 );
 
-#[derive(sqlx::FromRow)]
-struct EdgeSettings {
-    evidence_id: String,
-    sensitivity: String,
+/// Decides [`crate::share::shareable`] in the database with the same predicate the edge read uses, for the parity
+/// test. Not used by the service.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn shareable_in_sql(
+    conn: &mut PgConnection,
+    sensitivity: &str,
     external_model: bool,
-    model_regions: Vec<String>,
+    model_regions: &[String],
+    recipients: &[Recipient],
+) -> Result<bool, sqlx::Error> {
+    let rule = SqlRule::for_recipients(recipients);
+    sqlx::query_scalar(concat!(
+        "SELECT ",
+        shareable_where!(
+            "$1::text",
+            "$2::boolean",
+            "$3::text[]",
+            "$4",
+            "$5",
+            "$6",
+            "$7"
+        )
+    ))
+    .bind(sensitivity)
+    .bind(external_model)
+    .bind(model_regions)
+    .bind(&rule.sensitivities)
+    .bind(rule.every_recipient_is_a_person)
+    .bind(rule.models_possible)
+    .bind(&rule.model_regions)
+    .fetch_one(conn)
+    .await
 }
 
 /// A generation of a repository's snapshots, as the neighbor read needs it.
@@ -435,7 +500,7 @@ pub struct Neighborhood<'a> {
     /// Who the answer is for: the evidence of an outgoing edge must be shareable with all of them.
     /// With none, no outgoing edge is followed and none is read.
     pub recipients: &'a [Recipient],
-    /// How many outgoing edges' evidence to read the settings of (see [`MAX_EDGE_EVIDENCE`]).
+    /// How many shareable outgoing edges' evidence to follow (see [`MAX_EDGE_EVIDENCE`]).
     pub max_edge_evidence: usize,
 }
 
@@ -457,8 +522,9 @@ pub struct Related {
     pub edges_truncated: bool,
 }
 
-/// The evidence of the outgoing edges that may be followed: those shareable with every recipient.
-/// Reads nothing when there is no recipient. The second result says the bound cut some off.
+/// The evidence of the outgoing edges that may be followed: those shareable with every recipient,
+/// chosen in SQL so the bound counts only them. Reads nothing when there is no recipient. The
+/// second result says the bound cut some off.
 async fn followable_edges(
     conn: &mut PgConnection,
     params: &ScopeParams,
@@ -470,30 +536,22 @@ async fn followable_edges(
         return Ok((Vec::new(), false));
     }
     let bound = i64::try_from(around.max_edge_evidence).unwrap_or(i64::MAX);
-    let mut settings: Vec<EdgeSettings> =
-        bind_scope!(sqlx::query_as::<_, EdgeSettings>(EDGE_SETTINGS_SQL), params)
-            .bind(filter.purpose)
-            .bind(around.exclude)
-            .bind(around.generation.number)
-            .bind(ends.0)
-            .bind(ends.1)
-            .bind(bound.saturating_add(1))
-            .fetch_all(conn)
-            .await?;
-    let cut = settings.len() > around.max_edge_evidence;
-    settings.truncate(around.max_edge_evidence);
-    let followable = settings
-        .into_iter()
-        .filter(|e| {
-            shareable(
-                &e.sensitivity,
-                e.external_model,
-                &e.model_regions,
-                around.recipients,
-            )
-        })
-        .map(|e| e.evidence_id)
-        .collect();
+    let rule = SqlRule::for_recipients(around.recipients);
+    let mut followable: Vec<String> = bind_scope!(sqlx::query_scalar(EDGE_SETTINGS_SQL), params)
+        .bind(filter.purpose)
+        .bind(around.exclude)
+        .bind(around.generation.number)
+        .bind(ends.0)
+        .bind(ends.1)
+        .bind(bound.saturating_add(1))
+        .bind(&rule.sensitivities)
+        .bind(rule.every_recipient_is_a_person)
+        .bind(rule.models_possible)
+        .bind(&rule.model_regions)
+        .fetch_all(conn)
+        .await?;
+    let cut = followable.len() > around.max_edge_evidence;
+    followable.truncate(around.max_edge_evidence);
     Ok((followable, cut))
 }
 

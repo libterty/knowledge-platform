@@ -154,7 +154,53 @@ fn build_evidence(row: &EvidenceRow, ctx: &ShareContext<'_>) -> Result<Evidence,
 /// knows to be shareable do; `restricted`, `unknown` and any level it does not know do not, whoever
 /// the recipient is.
 fn excerpt_allowed_at(sensitivity: &str) -> bool {
-    matches!(sensitivity, "public" | "internal" | "confidential")
+    EXCERPT_SENSITIVITIES.contains(&sensitivity)
+}
+
+/// The sensitivity levels at which evidence may have an excerpt. [`excerpt_allowed_at`] and the SQL
+/// form of the rule ([`SqlRule`]) both read this list.
+const EXCERPT_SENSITIVITIES: [&str; 3] = ["public", "internal", "confidential"];
+
+/// [`shareable`] as values a SQL predicate can test, computed once from the recipients of a request.
+/// A statement that holds `sensitivity = ANY(sensitivities) AND (every_recipient_is_a_person OR
+/// (models_possible AND external_model AND model_regions <@ binding_model_regions))` decides what
+/// `shareable` decides, row by row; the parity test (`db_share_parity`) keeps the two the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlRule {
+    /// The sensitivity levels that allow an excerpt.
+    pub sensitivities: Vec<String>,
+    /// There is at least one recipient and each is a person: the binding's model settings do not matter.
+    pub every_recipient_is_a_person: bool,
+    /// There is at least one recipient that is not a person, and each of those names a region: the
+    /// binding must allow external models and list all of `model_regions`.
+    pub models_possible: bool,
+    /// The regions of the recipients that are not persons.
+    pub model_regions: Vec<String>,
+}
+
+impl SqlRule {
+    #[must_use]
+    pub fn for_recipients(recipients: &[Recipient]) -> Self {
+        let models: Vec<&Recipient> = recipients
+            .iter()
+            .filter(|r| r.recipient_type.as_str() != PERSON)
+            .collect();
+        let mut model_regions: Vec<String> = models
+            .iter()
+            .filter_map(|r| r.region.as_ref().map(|region| region.as_str().to_owned()))
+            .collect();
+        model_regions.sort_unstable();
+        model_regions.dedup();
+        Self {
+            sensitivities: EXCERPT_SENSITIVITIES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            every_recipient_is_a_person: !recipients.is_empty() && models.is_empty(),
+            models_possible: !models.is_empty() && models.iter().all(|r| r.region.is_some()),
+            model_regions,
+        }
+    }
 }
 
 /// The most characters of excerpt a response may hold: the request's value, or the default, never

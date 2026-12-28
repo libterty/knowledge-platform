@@ -1010,3 +1010,72 @@ async fn a_query_without_recipients_follows_no_outgoing_edge_and_reports_no_gap(
     assert!(!gaps(&response).contains(&"relations_truncated"));
     w.db.finish().await;
 }
+
+fn model() -> Recipient {
+    serde_json::from_value(json!({"type": "model", "region": "example-region"})).unwrap()
+}
+
+/// `hub` has `closed` outgoing edges whose evidence lives in a binding closed to models, and `open`
+/// more whose evidence is open to a model of `example-region`.
+async fn hub_with_closed_and_open_edges(w: &World, closed: usize, open: usize) {
+    hub_with_edges(w, closed + open).await;
+    sqlx::query(
+        "UPDATE source_bindings SET external_model = true, model_regions = '{example-region}' \
+         WHERE binding_id = $1",
+    )
+    .bind(w.binding)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    let shut =
+        w.db.binding(
+            w.repository,
+            "tracker-west",
+            ("tracker", "tracker-west.example.invalid"),
+            3600,
+        )
+        .await;
+    for i in 0..closed {
+        sqlx::query(
+            "UPDATE evidence SET binding_id = $1 WHERE repository_id = $2 AND native_id = $3",
+        )
+        .bind(shut)
+        .bind(w.repository)
+        .bind(format!("k{i}"))
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn edge_evidence_closed_to_a_model_does_not_make_a_gap_for_that_model() {
+    let w = world().await;
+    hub_with_closed_and_open_edges(&w, 3, 0).await;
+    let g = ready(&w, SHA).await;
+    // More closed edges than the bound: a model must not learn that they exist.
+    let for_model = related_of_hub(&w, g, &[model()], 2).await;
+    assert!(!for_model.edges_truncated);
+    assert!(for_model.rows.is_empty());
+    // A person may be told about all of them, so the same bound is a gap.
+    let for_person = related_of_hub(&w, g, &[person()], 2).await;
+    assert!(for_person.edges_truncated);
+    assert_eq!(for_person.rows.len(), 2);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn edge_evidence_closed_to_the_recipients_does_not_use_up_the_bound() {
+    let w = world().await;
+    hub_with_closed_and_open_edges(&w, 3, 1).await; // k0..k2 closed, k3 open
+    let g = ready(&w, SHA).await;
+    let for_model = related_of_hub(&w, g, &[model()], 1).await;
+    assert!(!for_model.edges_truncated);
+    let ids: Vec<&str> = for_model
+        .rows
+        .iter()
+        .map(|r| r.row.native_id.as_str())
+        .collect();
+    assert_eq!(ids, ["t3"]);
+    w.db.finish().await;
+}

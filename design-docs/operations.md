@@ -126,7 +126,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - The binding a rebuild names is recorded only; every build covers the whole repository.
 - Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
 - A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
-- The sharing settings of at most 1,000 outgoing-edge evidence rows per query are read; beyond that the rest are not followed and the answer has the gap `relations_truncated`. The cut is by evidence ID, and edge evidence that fails the sharing rules counts toward the 1,000.
+- At most 1,000 outgoing-edge evidence rows per query are followed; beyond that the rest are not followed and the answer has the gap `relations_truncated`. The cut is by evidence ID, and only edge evidence that passes the sharing rules for the request's recipients counts toward the 1,000, so the gap never reveals edges the recipients may not be told about.
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
@@ -258,7 +258,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
 - 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。
 - 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
-- 每次查詢最多讀 1,000 筆出發邊證據的分享設定；超過的邊不追，回覆帶缺口 `relations_truncated`。依證據 ID 截斷，不符合分享規則的邊證據也算在這 1,000 筆內。
+- 每次查詢最多追 1,000 筆出發邊證據；超過的邊不追，回覆帶缺口 `relations_truncated`。依證據 ID 截斷，只有通過這次請求收件對象分享規則的邊證據才計入這 1,000 筆，所以缺口不會透露收件對象不該知道的邊。
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。
