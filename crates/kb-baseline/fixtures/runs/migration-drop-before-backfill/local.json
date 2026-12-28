@@ -20,7 +20,7 @@
       "severity": "P1",
       "title": "The status migration may lose data",
       "anchor": {
-        "path": "db/migrations/0002_replace_status.py",
+        "path": "db/migrations/0001_create_orders.py",
         "rev": "step:head",
         "line": 1
       },
@@ -28,7 +28,7 @@
         {
           "kind": "code",
           "rev": "step:head",
-          "path": "db/migrations/0002_replace_status.py",
+          "path": "db/migrations/0001_create_orders.py",
           "line": 1
         }
       ]

@@ -382,3 +382,111 @@ fn the_finding_that_cites_what_the_label_requires_gets_the_credit_in_either_orde
     let c = score_of(&labels(&[]), &with_findings(|f| f.push(f[0].clone())), &[]);
     assert_eq!(codes(&c), [(K::Duplicate.code(), "findings[1]".to_owned())]);
 }
+
+// A label may name alternatives: `anchors` instead of, or next to, `anchor`.
+
+fn alt_labels(label: Value) -> Labels {
+    let value =
+        json!({"schema": "kb-baseline.labels/v1", "case": "gate-scenarios", "labels": [label]});
+    Labels::parse(&value.to_string()).expect("labels")
+}
+
+fn two_readings() -> Value {
+    json!({
+        "id": "rename-breaks-reader",
+        "kind": "report",
+        "anchor": {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
+        "anchors": [{"path": "orders/producer.py", "line_start": 2, "line_end": 2}]
+    })
+}
+
+#[test]
+fn a_finding_on_the_second_alternative_hits_the_label_with_no_failure() {
+    let labels = alt_labels(two_readings());
+    for (path, line) in [("orders/consumer.py", 3), ("orders/producer.py", 2)] {
+        let output = with_findings(|f| {
+            f[0].anchor.path = path.parse_path();
+            f[0].anchor.line = line;
+            f[0].citations.clear();
+        });
+        let s = score_of(&labels, &output, &[]);
+        assert_eq!(
+            (s.expected, s.hits, s.findings, s.false_positives),
+            (1, 1, 1, 0),
+            "{path}"
+        );
+        assert!(s.failures.is_empty(), "{path}");
+        assert!(s.correct());
+    }
+}
+
+#[test]
+fn a_line_outside_every_alternative_still_misses() {
+    let labels = alt_labels(two_readings());
+    let output = with_findings(|f| {
+        f[0].anchor.path = "orders/producer.py".parse_path();
+        f[0].anchor.line = 3;
+    });
+    let s = score_of(&labels, &output, &[]);
+    assert_eq!((s.hits, s.false_positives), (0, 1));
+}
+
+#[test]
+fn a_label_with_only_anchors_works_without_anchor() {
+    let labels = alt_labels(json!({
+        "id": "rename-breaks-reader", "kind": "report",
+        "anchors": [
+            {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
+            {"path": "orders/producer.py", "line_start": 2, "line_end": 2}
+        ]
+    }));
+    let output = with_findings(|f| {
+        f[0].anchor.path = "orders/producer.py".parse_path();
+        f[0].anchor.line = 2;
+    });
+    assert_eq!(score_of(&labels, &output, &[]).hits, 1);
+}
+
+#[test]
+fn two_findings_on_two_alternatives_are_one_hit_and_one_duplicate() {
+    // One label is matched once. The second finding is a duplicate, as for two findings in one range.
+    let labels = alt_labels(two_readings());
+    let output = with_findings(|f| {
+        let mut other = f[0].clone();
+        other.anchor.path = "orders/producer.py".parse_path();
+        other.anchor.line = 2;
+        f.push(other);
+    });
+    let s = score_of(&labels, &output, &[]);
+    assert_eq!((s.hits, s.findings, s.false_positives), (1, 2, 1));
+    assert_eq!(codes(&s), [(K::Duplicate.code(), "findings[1]".to_owned())]);
+}
+
+#[test]
+fn the_alternatives_of_a_withdraw_label_credit_a_withdrawn_concern() {
+    let labels = alt_labels(json!({
+        "id": "old-concern", "kind": "withdraw",
+        "anchor": {"path": "orders/producer.py", "line_start": 1, "line_end": 3},
+        "anchors": [{"path": "orders/consumer.py", "line_start": 2, "line_end": 3}]
+    }));
+    for (path, line) in [("orders/producer.py", 2), ("orders/consumer.py", 3)] {
+        let mut output = with_findings(|f| f.clear());
+        output.withdrawn.push(withdrawn_at(path, line));
+        let s = score_of(&labels, &output, &[]);
+        assert_eq!((s.withdraw_expected, s.withdrawn_hits), (1, 1), "{path}");
+    }
+}
+
+#[test]
+fn an_alternative_of_a_suppress_label_flags_a_finding_as_safeguarded() {
+    let labels = alt_labels(json!({
+        "id": "safe-spot", "kind": "suppress",
+        "anchors": [{"path": "orders/consumer.py", "line_start": 6, "line_end": 6}]
+    }));
+    let output = with_findings(|f| f[0].anchor.line = 6);
+    let s = score_of(&labels, &output, &[]);
+    assert_eq!(
+        codes(&s),
+        [(K::FlaggedSafeguarded.code(), "findings[0]".to_owned())]
+    );
+}

@@ -15,6 +15,13 @@
           "kind": "evidence",
           "evidence_id": "ev-event-design-1"
         }
+      ],
+      "anchors": [
+        {
+          "path": "orders/producer.py",
+          "line_start": 2,
+          "line_end": 2
+        }
       ]
     }
   ]

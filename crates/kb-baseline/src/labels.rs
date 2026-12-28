@@ -26,7 +26,13 @@ pub struct Labels {
 pub struct Label {
     pub id: String,
     pub kind: LabelKind,
-    pub anchor: LabelAnchor,
+    /// Where a finding hits this label. A label needs `anchor`, `anchors`, or both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<LabelAnchor>,
+    /// Alternatives to `anchor`: a finding on any of them hits the label, and the label is still
+    /// matched once. Absent or a non-empty list: an empty list is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<Vec<LabelAnchor>>,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
     /// Absent or a non-empty list: an empty list is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +64,18 @@ impl LabelAnchor {
     }
 }
 
+impl Label {
+    /// `anchor` and every alternative in `anchors`.
+    pub fn all_anchors(&self) -> impl Iterator<Item = &LabelAnchor> {
+        self.anchor.iter().chain(self.anchors.iter().flatten())
+    }
+
+    /// Whether a finding or withdrawn concern at `path:line` is on any anchor of this label.
+    pub fn contains(&self, path: &RelPath, line: u32) -> bool {
+        self.all_anchors().any(|a| a.contains(path, line))
+    }
+}
+
 impl Labels {
     pub fn parse(text: &str) -> Result<Self, String> {
         let labels: Self = format::parse("labels", text)?;
@@ -75,7 +93,8 @@ impl Labels {
         Ok(labels)
     }
 
-    /// Two `report` ranges, or two `withdraw` ranges, in one file must not overlap. Otherwise which
+    /// Two `report` ranges, or two `withdraw` ranges, in one file must not overlap. Every alternative
+    /// counts as a range, also against the other anchors of its own label. Otherwise which
     /// label a finding hits (or which one a withdrawn concern satisfies) would depend on order, or
     /// one withdrawal would satisfy several labels. `suppress` ranges may overlap anything: a finding
     /// goes to a `report` label first, and `withdraw` labels are matched on withdrawn items only.
@@ -89,16 +108,17 @@ impl Labels {
                 if label.kind != kind {
                     continue;
                 }
-                let a = &label.anchor;
-                let clash = seen.iter().any(|b| {
-                    b.path == a.path && a.line_start <= b.line_end && b.line_start <= a.line_end
-                });
-                if clash {
-                    return Err(format!(
-                        "labels[{index}]: the range overlaps an earlier `{name}` label in the same file"
-                    ));
+                for a in label.all_anchors() {
+                    let clash = seen.iter().any(|b| {
+                        b.path == a.path && a.line_start <= b.line_end && b.line_start <= a.line_end
+                    });
+                    if clash {
+                        return Err(format!(
+                            "labels[{index}]: the range overlaps an earlier `{name}` range in the same file"
+                        ));
+                    }
+                    seen.push(a);
                 }
-                seen.push(a);
             }
         }
         Ok(())
@@ -150,11 +170,18 @@ impl Label {
         if !seen.insert(self.id.clone()) {
             return Err("`id` repeats an earlier label".to_owned());
         }
-        let (start, end) = (self.anchor.line_start, self.anchor.line_end);
-        if start == 0 || end < start {
-            return Err(
-                "`anchor` lines start at 1 and `line_end` is not before `line_start`".to_owned(),
-            );
+        if self.anchor.is_none() && self.anchors.is_none() {
+            return Err("a label needs `anchor` or `anchors`".to_owned());
+        }
+        if self.anchors.as_ref().is_some_and(Vec::is_empty) {
+            return Err("`anchors` must not be empty; leave it out instead".to_owned());
+        }
+        for anchor in self.all_anchors() {
+            if anchor.line_start == 0 || anchor.line_end < anchor.line_start {
+                return Err(
+                    "anchor lines start at 1 and `line_end` is not before `line_start`".to_owned(),
+                );
+            }
         }
         if self.required_citations.is_some() && self.kind != LabelKind::Report {
             return Err("only `report` labels have `required_citations`".to_owned());

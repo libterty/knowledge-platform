@@ -220,3 +220,93 @@ fn a_missing_labels_file_is_an_error_naming_the_file() {
         .to_string();
     assert!(err.contains("labels.json"), "{err}");
 }
+
+fn with_alternatives() -> Value {
+    let mut v = valid();
+    v["labels"][0]["anchors"] = json!([
+        {"path": "orders/producer.py", "line_start": 5, "line_end": 6}
+    ]);
+    v
+}
+
+#[test]
+fn a_label_may_carry_alternative_anchors_with_or_without_anchor() {
+    let labels = parse(&with_alternatives()).expect("both");
+    assert_eq!(labels.labels[0].all_anchors().count(), 2);
+    assert_eq!(labels.labels[1].all_anchors().count(), 1);
+    let mut only = with_alternatives();
+    only["labels"][0]
+        .as_object_mut()
+        .expect("object")
+        .remove("anchor");
+    let labels = parse(&only).expect("anchors only");
+    assert_eq!(labels.labels[0].all_anchors().count(), 1);
+}
+
+#[test]
+fn a_label_needs_at_least_one_anchor_and_a_non_empty_anchors_list() {
+    let msg = rejects(|v| {
+        v["labels"][0]
+            .as_object_mut()
+            .expect("object")
+            .remove("anchor");
+    });
+    assert!(msg.contains("labels[0]"), "{msg}");
+    rejects(|v| v["labels"][0]["anchors"] = json!([]));
+}
+
+#[test]
+fn every_alternative_is_checked_like_an_anchor() {
+    for bad in [
+        json!({"path": "orders/producer.py", "line_start": 0, "line_end": 1}),
+        json!({"path": "orders/producer.py", "line_start": 5, "line_end": 4}),
+        json!({"path": "../escape", "line_start": 1, "line_end": 1}),
+        json!({"path": "orders/producer.py", "line_start": 1, "line_end": 1, "extra": 1}),
+    ] {
+        let mut v = with_alternatives();
+        v["labels"][0]["anchors"] = json!([bad]);
+        parse(&v).expect_err("bad alternative");
+    }
+}
+
+#[test]
+fn report_alternatives_must_not_overlap_any_other_report_range_including_their_own_label() {
+    let overlaps_own = |range: (u32, u32)| {
+        let mut v = with_alternatives();
+        v["labels"][0]["anchors"] = json!([
+            {"path": "orders/consumer.py", "line_start": range.0, "line_end": range.1}
+        ]);
+        parse(&v)
+    };
+    assert!(overlaps_own((4, 5)).is_err());
+    assert!(overlaps_own((5, 5)).is_ok());
+    // Against another report label.
+    let mut v = with_alternatives();
+    v["labels"][1] = json!({
+        "id": "second", "kind": "report",
+        "anchor": {"path": "orders/producer.py", "line_start": 6, "line_end": 7}
+    });
+    let msg = parse(&v).expect_err("overlap");
+    assert!(
+        msg.contains("labels[1]") && !msg.contains("second"),
+        "{msg}"
+    );
+    v["labels"][1]["anchor"]["line_start"] = json!(7);
+    assert!(parse(&v).is_ok());
+}
+
+#[test]
+fn withdraw_alternatives_follow_the_same_overlap_rule() {
+    let mut v = valid();
+    v["labels"][2]["anchors"] = json!([
+        {"path": "orders/consumer.py", "line_start": 2, "line_end": 3}
+    ]);
+    v["labels"].as_array_mut().expect("array").push(json!({
+        "id": "other-concern", "kind": "withdraw",
+        "anchor": {"path": "orders/consumer.py", "line_start": 3, "line_end": 3}
+    }));
+    assert!(parse(&v).is_err());
+    v["labels"][3]["anchor"]["line_start"] = json!(4);
+    v["labels"][3]["anchor"]["line_end"] = json!(4);
+    assert!(parse(&v).is_ok());
+}
