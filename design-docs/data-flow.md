@@ -39,7 +39,7 @@ flowchart LR
 
     WRK -- "read repositories only" --> CFG
     WRK -- "read; purge sets body NULL" --> EV
-    WRK -- "read; purge deletes" --> CAN
+    WRK -- "purge deletes" --> CAN
     WRK -- "read revoked_evidence" --> REV
     WRK -- "claim, update state" --> OUT
     WRK -- "write index; purge deletes" --> DER
@@ -56,7 +56,7 @@ Every client is a row in `api_clients`, found by the SHA-256 of its bearer token
 |---|---|---|---|---|
 | Connector | one binding | `POST /v1/ingest` | `source_bindings`, `repositories` (policy epoch), `evidence`, `revocations`, `revoked_evidence`, `evidence_basis`, `claim_sets`, `relation_candidates` | appends `evidence`, `acl_checks`, `evidence_basis`, `claim_sets`, `relation_candidates`, `outbox` (`index`); `revoked_evidence` and `outbox` (`purge`) when the new evidence is already covered by a revocation |
 | Reader | one repository, its purposes and audiences | `POST /v1/query` | `repositories`, `source_bindings`, `evidence`, `acl_state`, `evidence_search`, `revoked_evidence` | nothing |
-| Policy | one repository | `POST /v1/revoke` | `repositories`, `source_bindings`, `evidence`, `evidence_basis` | appends `revocations` (the trigger raises `repositories.policy_epoch`), `revoked_evidence`, `outbox` (`purge`) |
+| Policy | one repository | `POST /v1/revoke` | `repositories`, `source_bindings`, `evidence`, `evidence_basis`, `revoked_evidence` | appends `revocations` (the trigger raises `repositories.policy_epoch`), `revoked_evidence`, `outbox` (`purge`) |
 | Operator (planned) | one repository | `POST /v1/rebuild` | — | a `building` row in `snapshots` and a `build_snapshot` job |
 | Org operator | — | none | No endpoint exists. Inventory and health are not built. | — |
 | `kb-worker` | — | outbox | `outbox`, `repositories`, `evidence`, `revoked_evidence` | `evidence_search`; `outbox` state; `purge_evidence()` deletes derived rows of revoked evidence |
@@ -68,15 +68,15 @@ Only the reader endpoint returns content. A reader gets an excerpt only after th
 
 ### Database privileges
 
-From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on any table, function or the database. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`) and a caller cannot choose them.
+From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on any table or function; the database-level revoke is deployment step 1 ([operations](operations.md#deploy)), not a migration. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`) and a caller cannot choose them.
 
 | Table | `kb_api` | `kb_worker` | Guard beyond grants |
 |---|---|---|---|
 | `repositories` | SELECT | SELECT | `policy_epoch` changes only by one, only from the trigger on `revocations` |
 | `source_bindings` | SELECT | — | `binding_key` and `repository_id` cannot change |
 | `api_clients` | SELECT | — | stores token hashes only |
-| `evidence` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | insert-only for both roles; only `purge_evidence()` sets `body` to `NULL` |
-| `acl_checks` | SELECT, INSERT (cols, not `recorded_at`) | — | append-only for both roles |
+| `evidence` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | `kb_api` can only insert; no role can update or delete; only `purge_evidence()` sets `body` to `NULL` |
+| `acl_checks` | SELECT, INSERT (cols, not `recorded_at`) | — | `kb_api` can only insert; no role can update or delete |
 | `acl_state` | SELECT | — | written only by the trigger on `acl_checks` |
 | `outbox` | INSERT (`repository_id`, `kind`, `evidence_id`) | SELECT, UPDATE (`state`, `attempts`, `available_at`, `last_error_code`, `updated_at`) | `last_error_code` holds a short code, never source text |
 | `evidence_search` | SELECT | SELECT, INSERT, UPDATE (`tsv`, `indexed_at`) | — |
@@ -106,7 +106,7 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 |---|---|---|---|---|
 | Connector | 一個 binding | `POST /v1/ingest` | `source_bindings`、`repositories`（policy epoch）、`evidence`、`revocations`、`revoked_evidence`、`evidence_basis`、`claim_sets`、`relation_candidates` | 新增 `evidence`、`acl_checks`、`evidence_basis`、`claim_sets`、`relation_candidates`、`outbox`（`index`）；新證據已在撤權範圍內時，另外新增 `revoked_evidence` 和 `outbox`（`purge`） |
 | Reader | 一個 repo，以及允許的用途和收件對象 | `POST /v1/query` | `repositories`、`source_bindings`、`evidence`、`acl_state`、`evidence_search`、`revoked_evidence` | 無 |
-| Policy | 一個 repo | `POST /v1/revoke` | `repositories`、`source_bindings`、`evidence`、`evidence_basis` | 新增 `revocations`（trigger 會把 `repositories.policy_epoch` 加一）、`revoked_evidence`、`outbox`（`purge`） |
+| Policy | 一個 repo | `POST /v1/revoke` | `repositories`、`source_bindings`、`evidence`、`evidence_basis`、`revoked_evidence` | 新增 `revocations`（trigger 會把 `repositories.policy_epoch` 加一）、`revoked_evidence`、`outbox`（`purge`） |
 | Operator（規劃中） | 一個 repo | `POST /v1/rebuild` | — | `snapshots` 一列 `building`，以及一個 `build_snapshot` 工作 |
 | 組織管理者 | — | 無 | 還沒有端點，盤點和健康狀態都還沒做。 | — |
 | `kb-worker` | — | outbox | `outbox`、`repositories`、`evidence`、`revoked_evidence` | `evidence_search`；`outbox` 狀態；`purge_evidence()` 刪除已撤銷證據的衍生資料 |
@@ -118,15 +118,15 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 
 ### 資料庫權限
 
-整理自 migration 0001–0004 的 `GRANT` 語句。`PUBLIC` 在資料表、函式和資料庫上都沒有權限。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`），呼叫端不能自己指定。
+整理自 migration 0001–0004 的 `GRANT` 語句。`PUBLIC` 在資料表和函式上都沒有權限；資料庫層級的撤權是部署步驟 1 的工作（見[維運](operations.md#部署)），不在 migration 裡。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`），呼叫端不能自己指定。
 
 | 資料表 | `kb_api` | `kb_worker` | 權限以外的保護 |
 |---|---|---|---|
 | `repositories` | SELECT | SELECT | `policy_epoch` 只能由 `revocations` 上的 trigger 加一 |
 | `source_bindings` | SELECT | — | `binding_key` 和 `repository_id` 不能改 |
 | `api_clients` | SELECT | — | 只存 token 雜湊 |
-| `evidence` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | 兩個角色都只能新增；只有 `purge_evidence()` 會把 `body` 設成 `NULL` |
-| `acl_checks` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | — | 兩個角色都只能新增 |
+| `evidence` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | `kb_api` 只能新增，沒有角色能修改或刪除；只有 `purge_evidence()` 會把 `body` 設成 `NULL` |
+| `acl_checks` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | — | `kb_api` 只能新增，沒有角色能修改或刪除 |
 | `acl_state` | SELECT | — | 只由 `acl_checks` 上的 trigger 寫入 |
 | `outbox` | INSERT（`repository_id`、`kind`、`evidence_id`） | SELECT、UPDATE（`state`、`attempts`、`available_at`、`last_error_code`、`updated_at`） | `last_error_code` 只放簡短代碼，不放來源文字 |
 | `evidence_search` | SELECT | SELECT、INSERT、UPDATE（`tsv`、`indexed_at`） | — |

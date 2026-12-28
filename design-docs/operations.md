@@ -20,7 +20,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 
 1. **Create the roles and the database once.** Three login roles, `kb_owner`, `kb_api` and `kb_worker`, with the deployment's own authentication; a database owned by `kb_owner`; nothing on it for `PUBLIC`; `CREATE` on schema `public` for `kb_owner` only. `scripts/db/init-roles.sql` shows the statements, but it creates roles without passwords and is for local development and CI only.
 2. **Migrate.** Run `kb-migrate`. A second run changes nothing. sqlx takes a lock on the database while it migrates, so two runs at once do not both apply a file. Each file runs in its own transaction: a failure rolls back that file and stops. Two migrations refuse to run on purpose:
-   - 0001, when `kb_api` or `kb_worker` can still create objects in schema `public` (step 1 was skipped, or PostgreSQL 14 or older).
+   - 0001, when `kb_api` or `kb_worker` can still create objects in schema `public` (step 1 was skipped; on PostgreSQL 14 and older only a superuser can revoke that right).
    - 0003, when existing `evidence.derivation` names a basis that is unknown, in another repository or binding, or the evidence itself. The error gives a count only; fix the data and run again.
 3. **Start `kb-worker`, then `kb-api`.** Neither checks the schema version at startup. Run the new `kb-migrate` before starting new binaries, or a query fails when it reaches a column that does not exist yet.
 4. **Register repositories, bindings and clients as `kb_owner`.** There is no endpoint for these. A client row stores only the SHA-256 of its token. New rows start with the strictest defaults: a binding allows no external model and no model region, and a client may use no purpose and no audience until the owner lists them.
@@ -63,7 +63,7 @@ A policy epoch a client saw before the restore can come back with different cont
 
 ### Outbox jobs
 
-A failed job is retried after 5 seconds, doubling each time up to one hour, and fails for good after 5 attempts. A body too long to index fails at once with `body_too_large`. `last_error_code` holds a fixed word or `db_` plus a SQLSTATE, never source text, so it is safe to put on a dashboard:
+A failed job is retried after 5, 10, 20 and 40 seconds; the fifth failure is final. (The code caps the delay at one hour, which only matters if `MAX_ATTEMPTS` is raised.) A body too long to index fails at once with `body_too_large`. `last_error_code` holds a fixed word or `db_` plus a SQLSTATE, never source text, so it is safe to put on a dashboard:
 
 ```sql
 SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
@@ -110,7 +110,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 
 1. **建立角色和資料庫，只做一次。** 三個可登入的角色 `kb_owner`、`kb_api`、`kb_worker`，用部署環境自己的認證方式；資料庫的擁有者是 `kb_owner`；`PUBLIC` 在資料庫上什麼權限都沒有；schema `public` 的 `CREATE` 只給 `kb_owner`。`scripts/db/init-roles.sql` 列出了這些語句，但它建的角色沒有密碼，只能用在本機開發和 CI。
 2. **跑 migration。** 執行 `kb-migrate`。再跑一次什麼都不會改。sqlx 跑 migration 時會鎖住資料庫，兩個同時跑也不會重複套用。每個檔案各自在一個交易裡執行，失敗就回復那個檔案並停下。有兩個 migration 會刻意拒絕執行：
-   - 0001：`kb_api` 或 `kb_worker` 還能在 schema `public` 建立物件（跳過了步驟 1，或是 PostgreSQL 14 以前的版本）。
+   - 0001：`kb_api` 或 `kb_worker` 還能在 schema `public` 建立物件（跳過了步驟 1；PostgreSQL 14 以前的版本只有 superuser 能撤掉這項權限）。
    - 0003：既有的 `evidence.derivation` 指向不存在的證據、別的 repo 或 binding 的證據，或指向自己。錯誤訊息只有筆數；修好資料再跑一次。
 3. **先啟動 `kb-worker`，再啟動 `kb-api`。** 兩者啟動時都不檢查 schema 版本。啟動新版執行檔前，要先跑新版的 `kb-migrate`，否則查詢碰到還不存在的欄位就會失敗。
 4. **用 `kb_owner` 登記 repo、binding 和用戶端。** 這些沒有端點可用。用戶端那一列只存 token 的 SHA-256。新資料一律從最嚴格的預設值開始：binding 不允許外部模型、沒有模型區域；用戶端在 owner 列出之前，用途和收件對象一個都不能用。
@@ -153,7 +153,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 
 ### Outbox 工作
 
-工作失敗後 5 秒重試，之後每次加倍，最多等一小時；失敗 5 次就不再重試。內文太長、無法建索引的，會直接以 `body_too_large` 失敗。`last_error_code` 只會是固定的代碼，或 `db_` 加上 SQLSTATE，不會有來源文字，可以直接放上監控面板：
+工作失敗後依序等 5、10、20、40 秒重試，第 5 次失敗就不再重試。（程式裡等待時間上限是一小時，要把 `MAX_ATTEMPTS` 調高才會用到。）內文太長、無法建索引的，會直接以 `body_too_large` 失敗。`last_error_code` 只會是固定的代碼，或 `db_` 加上 SQLSTATE，不會有來源文字，可以直接放上監控面板：
 
 ```sql
 SELECT kind, state, last_error_code, count(*) FROM outbox GROUP BY 1, 2, 3;
