@@ -41,7 +41,7 @@ The **Claim** record of the data model (a statement with a state such as Propose
 
 ### 背景
 
-服務和使用端各自發布（[ADR 0001](0001-standalone-kb-service.md)）。repo-context-review 把 schema 複製過去，用自己的型別離線讀取。舊版使用端一定會碰到新版服務，反過來也一樣。契約要講清楚哪些變更是安全的，而且看不懂的版本或值絕對不能當成看得懂的來處理。
+服務和使用端各自發布（[ADR 0001](0001-standalone-kb-service.md#繁體中文)）。repo-context-review 把 schema 複製過去，用自己的型別離線讀取。舊版使用端一定會碰到新版服務，反過來也一樣。契約要講清楚哪些變更是安全的，而且看不懂的版本或值絕對不能當成看得懂的來處理。
 
 ### 決策
 

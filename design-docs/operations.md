@@ -18,7 +18,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 
 ### Deploy
 
-1. **Create the roles and the database once.** Three login roles, `kb_owner`, `kb_api` and `kb_worker`, with the deployment's own authentication; a database owned by `kb_owner`; nothing on it for `PUBLIC`; `CREATE` on schema `public` for `kb_owner` only. `scripts/db/init-roles.sql` shows the statements, but it creates roles without passwords and is for local development and CI only.
+1. **Create the roles and the database once.** Three login roles, `kb_owner`, `kb_api` and `kb_worker`, with the deployment's own authentication; a database owned by `kb_owner`; nothing on it for `PUBLIC` and `CONNECT` for the three roles only; `CREATE` on schema `public` for `kb_owner` only. `scripts/db/init-roles.sql` shows the statements, but it creates roles without passwords and is for local development and CI only.
 2. **Migrate.** Run `kb-migrate`. A second run changes nothing. sqlx takes a lock on the database while it migrates, so two runs at once do not both apply a file. Each file runs in its own transaction: a failure rolls back that file and stops. Two migrations refuse to run on purpose:
    - 0001, when `kb_api` or `kb_worker` can still create objects in schema `public` (step 1 was skipped; on PostgreSQL 14 and older only a superuser can revoke that right).
    - 0003, when existing `evidence.derivation` names a basis that is unknown, in another repository or binding, or the evidence itself. The error gives a count only; fix the data and run again.
@@ -108,7 +108,7 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 
 ### 部署
 
-1. **建立角色和資料庫，只做一次。** 三個可登入的角色 `kb_owner`、`kb_api`、`kb_worker`，用部署環境自己的認證方式；資料庫的擁有者是 `kb_owner`；`PUBLIC` 在資料庫上什麼權限都沒有；schema `public` 的 `CREATE` 只給 `kb_owner`。`scripts/db/init-roles.sql` 列出了這些語句，但它建的角色沒有密碼，只能用在本機開發和 CI。
+1. **建立角色和資料庫，只做一次。** 三個可登入的角色 `kb_owner`、`kb_api`、`kb_worker`，用部署環境自己的認證方式；資料庫的擁有者是 `kb_owner`；`PUBLIC` 在資料庫上什麼權限都沒有，只有這三個角色有 `CONNECT`；schema `public` 的 `CREATE` 只給 `kb_owner`。`scripts/db/init-roles.sql` 列出了這些語句，但它建的角色沒有密碼，只能用在本機開發和 CI。
 2. **跑 migration。** 執行 `kb-migrate`。再跑一次什麼都不會改。sqlx 跑 migration 時會鎖住資料庫，兩個同時跑也不會重複套用。每個檔案各自在一個交易裡執行，失敗就回復那個檔案並停下。有兩個 migration 會刻意拒絕執行：
    - 0001：`kb_api` 或 `kb_worker` 還能在 schema `public` 建立物件（跳過了步驟 1；PostgreSQL 14 以前的版本只有 superuser 能撤掉這項權限）。
    - 0003：既有的 `evidence.derivation` 指向不存在的證據、別的 repo 或 binding 的證據，或指向自己。錯誤訊息只有筆數；修好資料再跑一次。
@@ -163,8 +163,8 @@ purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透�
 
 ### 維護者權限
 
-- **程式碼。** `.github/CODEOWNERS` 把所有路徑（包括 `migrations/` 和 `contracts/`）都指給 [MAINTAINERS.md](../MAINTAINERS.md) 裡的主要維護者。變更一律開 PR 到 `main`，用 squash merge 合併（[CONTRIBUTING.md](../CONTRIBUTING.md)）。
-- **契約。** 小版本變更要在同一個 PR 裡改 schema、Rust 型別、範例和一致性測試。大版本變更要開新的 `v2/` 目錄，並和使用端協調更新（[ADR 0002](adr/0002-versioned-contract.md)）。
+- **程式碼。** `.github/CODEOWNERS` 把所有路徑（包括 `migrations/` 和 `contracts/`）都指給 [MAINTAINERS.md](../MAINTAINERS.md#繁體中文) 裡的主要維護者。變更一律開 PR 到 `main`，用 squash merge 合併（[CONTRIBUTING.md](../CONTRIBUTING.md#繁體中文)）。
+- **契約。** 小版本變更要在同一個 PR 裡改 schema、Rust 型別、範例和一致性測試。大版本變更要開新的 `v2/` 目錄，並和使用端協調更新（[ADR 0002](adr/0002-versioned-contract.md#繁體中文)）。
 - **執行環境。** 只有 `kb_owner` 能建立 repo、binding 和用戶端，設定 binding 的收件規則和用戶端的用途、收件對象，以及跑 migration。日常維運不需要它的憑證；要和 `kb_api`、`kb_worker` 的憑證分開保管。
 
 ### 已知限制
@@ -178,6 +178,6 @@ purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透�
 - 沒有快取。
 - 只能新增的 trigger 防的是失誤，擋不住會停用 trigger 的資料表擁有者。
 - 尋找衍生證據時，每個 repo 會持有一個獨占鎖；正式環境的成本還沒量過。
-- 客戶自架時，每次升級、migration、備份和復原演練都要每套各做一次（[ADR 0001](adr/0001-standalone-kb-service.md)）。
+- 客戶自架時，每次升級、migration、備份和復原演練都要每套各做一次（[ADR 0001](adr/0001-standalone-kb-service.md#繁體中文)）。
 
 **規劃中（快照與重建，issue #9）。** 預計由 migration 0005 新增 `snapshots`、`operator` 用戶端與 `POST /v1/rebuild`，以及 `outbox` 裡的 `build_snapshot` 工作。建置工作在一個交易裡完成，並在最後清除這個世代中、建置期間撤銷的證據。已經 ready 的世代不再變動。合併後要一併更新上面的元件表、工作說明和限制清單。

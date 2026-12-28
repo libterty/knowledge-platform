@@ -75,8 +75,8 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 | `repositories` | SELECT | SELECT | `policy_epoch` changes only by one, only from the trigger on `revocations` |
 | `source_bindings` | SELECT | — | `binding_key` and `repository_id` cannot change |
 | `api_clients` | SELECT | — | stores token hashes only |
-| `evidence` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | `kb_api` can only insert; no role can update or delete; only `purge_evidence()` sets `body` to `NULL` |
-| `acl_checks` | SELECT, INSERT (cols, not `recorded_at`) | — | `kb_api` can only insert; no role can update or delete |
+| `evidence` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | `kb_api` can only insert; no application role can update or delete (no trigger, so the owner can); only `purge_evidence()` sets `body` to `NULL` |
+| `acl_checks` | SELECT, INSERT (cols, not `recorded_at`) | — | `kb_api` can only insert; no application role can update or delete (no trigger, so the owner can) |
 | `acl_state` | SELECT | — | written only by the trigger on `acl_checks` |
 | `outbox` | INSERT (`repository_id`, `kind`, `evidence_id`) | SELECT, UPDATE (`state`, `attempts`, `available_at`, `last_error_code`, `updated_at`) | `last_error_code` holds a short code, never source text |
 | `evidence_search` | SELECT | SELECT, INSERT, UPDATE (`tsv`, `indexed_at`) | — |
@@ -90,7 +90,7 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 | Function | Who may execute | What it does |
 |---|---|---|
 | `purge_evidence(text)` | `kb_worker` (and its owner) | runs as owner; on revoked evidence only, deletes the search entry, relations, candidates and claim sets and sets `body` to `NULL` |
-| Trigger functions (`acl_checks_fold_into_state`, `revocations_take_epoch`, append-only guards) | nobody calls them directly | fold permission checks into `acl_state`, take the next policy epoch, refuse changes to append-only rows |
+| Trigger and check functions (`acl_checks_fold_into_state`, `revocations_take_epoch`, `repositories_keep_epoch`, `source_bindings_keep_identity`, `candidates_keep_until_revoked`, `array_has_no_duplicates`, append-only guards) | nobody calls them directly | fold permission checks into `acl_state`; take the next policy epoch and refuse any other change to it; keep a binding's key and repository fixed; allow deleting candidates and claim sets only once their evidence is revoked; refuse duplicate list entries; refuse changes to append-only rows |
 
 `kb_owner` owns the schema and every table, so it holds every privilege. The triggers above stop it from changing the ledger, the lineage or a policy epoch by accident; as table owner it can still disable a trigger. The roles have no password in `scripts/db/init-roles.sql`, which is for local development and CI only.
 
@@ -112,7 +112,7 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 | `kb-worker` | — | outbox | `outbox`、`repositories`、`evidence`、`revoked_evidence` | `evidence_search`；`outbox` 狀態；`purge_evidence()` 刪除已撤銷證據的衍生資料 |
 | Owner | — | `kb-migrate`、SQL | 全部 | schema；`repositories`、`source_bindings`、`api_clients`（這三張表沒有端點可以寫） |
 
-只有 reader 端點會回傳內容。reader 要通過第二次權限檢查和分享規則，才拿得到摘錄（[ADR 0003](adr/0003-permission-and-revocation.md)）。connector 和 policy 端點只回 ID、狀態和 policy epoch。
+只有 reader 端點會回傳內容。reader 要通過第二次權限檢查和分享規則，才拿得到摘錄（[ADR 0003](adr/0003-permission-and-revocation.md#繁體中文)）。connector 和 policy 端點只回 ID、狀態和 policy epoch。
 
 `relations` 目前沒有程式寫入。`kb_worker` 有權限，但從最新宣告集合建出關係邊的工作，屬於規劃中的快照建置。
 
@@ -125,8 +125,8 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 | `repositories` | SELECT | SELECT | `policy_epoch` 只能由 `revocations` 上的 trigger 加一 |
 | `source_bindings` | SELECT | — | `binding_key` 和 `repository_id` 不能改 |
 | `api_clients` | SELECT | — | 只存 token 雜湊 |
-| `evidence` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | `kb_api` 只能新增，沒有角色能修改或刪除；只有 `purge_evidence()` 會把 `body` 設成 `NULL` |
-| `acl_checks` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | — | `kb_api` 只能新增，沒有角色能修改或刪除 |
+| `evidence` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | `kb_api` 只能新增，應用程式角色都不能修改或刪除（沒有 trigger，owner 仍然可以）；只有 `purge_evidence()` 會把 `body` 設成 `NULL` |
+| `acl_checks` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | — | `kb_api` 只能新增，應用程式角色都不能修改或刪除（沒有 trigger，owner 仍然可以） |
 | `acl_state` | SELECT | — | 只由 `acl_checks` 上的 trigger 寫入 |
 | `outbox` | INSERT（`repository_id`、`kind`、`evidence_id`） | SELECT、UPDATE（`state`、`attempts`、`available_at`、`last_error_code`、`updated_at`） | `last_error_code` 只放簡短代碼，不放來源文字 |
 | `evidence_search` | SELECT | SELECT、INSERT、UPDATE（`tsv`、`indexed_at`） | — |
@@ -140,7 +140,7 @@ From the `GRANT` statements of migrations 0001–0004. `PUBLIC` has nothing on a
 | 函式 | 誰能執行 | 做什麼 |
 |---|---|---|
 | `purge_evidence(text)` | `kb_worker`（以及函式擁有者） | 以擁有者身分執行；只處理已撤銷的證據，刪除搜尋索引、關係邊、候選邊和宣告集合，並把 `body` 設成 `NULL` |
-| trigger 函式（`acl_checks_fold_into_state`、`revocations_take_epoch`、只能新增的保護） | 不直接呼叫 | 把權限檢查併進 `acl_state`、取下一個 policy epoch、拒絕修改只能新增的資料列 |
+| trigger 和檢查函式（`acl_checks_fold_into_state`、`revocations_take_epoch`、`repositories_keep_epoch`、`source_bindings_keep_identity`、`candidates_keep_until_revoked`、`array_has_no_duplicates`、只能新增的保護） | 不直接呼叫 | 把權限檢查併進 `acl_state`；取下一個 policy epoch，其他方式都不能改它；binding 的 key 和所屬 repo 不能改；證據撤銷後才能刪候選邊和宣告集合；清單不能有重複項目；拒絕修改只能新增的資料列 |
 
 `kb_owner` 擁有 schema 和所有資料表，所以有全部權限。上面的 trigger 可以防止它不小心改到撤權紀錄、衍生關係或 policy epoch；但身為資料表擁有者，它還是能停用 trigger。`scripts/db/init-roles.sql` 建立的角色沒有密碼，只供本機開發和 CI 使用。
 
