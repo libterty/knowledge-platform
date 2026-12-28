@@ -125,9 +125,14 @@ pub struct FailureRow {
 pub struct RuleResult {
     pub setup: Setup,
     pub metric: Metric,
-    /// `at_least` or `at_most`.
+    /// `at_least`, `at_most`, `at_least_setup` or `at_most_setup`.
     pub bound: &'static str,
-    pub threshold: f64,
+    /// The number of an absolute rule, or the observed value of `against` for a relative one
+    /// (`null` when that was not measured).
+    pub threshold: Option<f64>,
+    /// The setup a relative rule compares with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub against: Option<Setup>,
     pub observed: Option<f64>,
     pub pass: bool,
 }
@@ -183,11 +188,15 @@ pub fn build(cases: &[CaseResult], thresholds: Option<&Thresholds>) -> Report {
 }
 
 fn rule_reason(rule: &RuleResult) -> String {
-    format!(
+    let base = format!(
         "threshold.{}.{}",
         wire_name(&rule.setup),
         wire_name(&rule.metric)
-    )
+    );
+    match &rule.against {
+        Some(other) => format!("{base}.vs_{}", wire_name(other)),
+        None => base,
+    }
 }
 
 /// The name a unit enum has in JSON, such as `kb` or `false_positives_per_run`.
@@ -205,17 +214,34 @@ fn judge_rules(setups: &BTreeMap<Setup, SetupSummary>, rules: &[Rule]) -> Vec<Ru
             let observed = setups
                 .get(&rule.setup)
                 .and_then(|summary| summary.observed(rule.metric));
-            let (bound, threshold) = match (rule.at_least, rule.at_most) {
-                (Some(t), _) => ("at_least", t),
-                (None, t) => ("at_most", t.unwrap_or(0.0)),
+            let (bound, threshold, against) = match (rule.at_least, rule.at_most, rule.against()) {
+                (Some(t), ..) => ("at_least", Some(t), None),
+                (None, Some(t), _) => ("at_most", Some(t), None),
+                (None, None, other) => {
+                    let name = if rule.at_least_setup.is_some() {
+                        "at_least_setup"
+                    } else {
+                        "at_most_setup"
+                    };
+                    let value = other
+                        .and_then(|o| setups.get(&o))
+                        .and_then(|summary| summary.observed(rule.metric));
+                    (name, value, other)
+                }
+            };
+            let pass = if against.is_some() {
+                rule.holds_against(observed, threshold)
+            } else {
+                rule.holds(observed)
             };
             RuleResult {
                 setup: rule.setup,
                 metric: rule.metric,
                 bound,
                 threshold,
+                against,
                 observed,
-                pass: rule.holds(observed),
+                pass,
             }
         })
         .collect()

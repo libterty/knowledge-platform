@@ -113,3 +113,57 @@ fn a_value_that_was_not_measured_always_fails() {
     let t = parse(&valid()).expect("valid");
     assert!(t.rules.iter().all(|rule| !rule.holds(None)));
 }
+
+#[test]
+fn a_rule_may_be_relative_to_another_setup() {
+    let mut v = valid();
+    v["rules"][0] = json!({"setup": "kb", "metric": "recall", "at_least_setup": "local"});
+    v["rules"][1] = json!({"setup": "kb", "metric": "latency_p95_ms", "at_most_setup": "local"});
+    let t = parse(&v).expect("valid");
+    assert_eq!(t.rules[0].at_least_setup, Some(Setup::Local));
+    assert_eq!(t.rules[1].at_most_setup, Some(Setup::Local));
+}
+
+#[test]
+fn a_relative_rule_compares_two_observed_values_and_fails_when_either_is_missing() {
+    let mut v = valid();
+    v["rules"] = json!([
+        {"setup": "kb", "metric": "recall", "at_least_setup": "local"},
+        {"setup": "kb", "metric": "latency_p95_ms", "at_most_setup": "local"}
+    ]);
+    let t = parse(&v).expect("valid");
+    let (least, most) = (&t.rules[0], &t.rules[1]);
+    assert!(least.holds_against(Some(0.5), Some(0.5)));
+    assert!(!least.holds_against(Some(0.4999), Some(0.5)));
+    assert!(most.holds_against(Some(5.0), Some(5.0)));
+    assert!(!most.holds_against(Some(5.1), Some(5.0)));
+    for (own, other) in [(None, Some(0.5)), (Some(0.5), None), (None, None)] {
+        assert!(!least.holds_against(own, other));
+        assert!(!most.holds_against(own, other));
+    }
+}
+
+#[test]
+fn a_relative_rule_is_validated() {
+    let relative = json!({"setup": "kb", "metric": "recall", "at_least_setup": "local"});
+    let ok = |rule: Value| {
+        let mut v = valid();
+        v["rules"][0] = rule;
+        parse(&v)
+    };
+    assert!(ok(relative.clone()).is_ok());
+    let with = |key: &str, value: Value| {
+        let mut rule = relative.clone();
+        rule[key] = value;
+        ok(rule).expect_err("must be rejected")
+    };
+    // Relative to itself, to an unknown setup, and combined with another bound.
+    assert!(with("at_least_setup", json!("kb")).contains("rules[0]"));
+    with("at_least_setup", json!("remote"));
+    with("at_most", json!(1));
+    with("at_least", json!(0.6));
+    with("at_most_setup", json!("graph"));
+    let mut both = relative.clone();
+    both["at_least_setup"] = json!("kb");
+    assert!(ok(both).is_err());
+}

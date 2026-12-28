@@ -194,10 +194,21 @@ fn rules(report: &Report) -> Vec<String> {
             let observed = r
                 .observed
                 .map_or_else(|| "n/a".to_owned(), |v| format!("{v}"));
+            let threshold = r
+                .threshold
+                .map_or_else(|| "n/a".to_owned(), |v| format!("{v}"));
+            let bound = match &r.against {
+                Some(other) => format!(
+                    "{} {} ({threshold})",
+                    r.bound.trim_end_matches("_setup"),
+                    wire_name(other)
+                ),
+                None => format!("{} {threshold}", r.bound),
+            };
             vec![
                 wire_name(&r.setup),
                 wire_name(&r.metric),
-                format!("{} {}", r.bound, r.threshold),
+                bound,
                 observed,
                 pass(r.pass),
             ]
