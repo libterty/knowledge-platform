@@ -9,7 +9,14 @@
         "path": "ui/panel.py",
         "line_start": 5,
         "line_end": 5
-      }
+      },
+      "anchors": [
+        {
+          "path": "reports/render.py",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ]
     }
   ]
 }

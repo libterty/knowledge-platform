@@ -27,16 +27,35 @@ pub struct Label {
     pub id: String,
     pub kind: LabelKind,
     /// Where a finding hits this label. A label needs `anchor`, `anchors`, or both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchor: Option<LabelAnchor>,
     /// Alternatives to `anchor`: a finding on any of them hits the label, and the label is still
     /// matched once. Absent or a non-empty list: an empty list is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchors: Option<Vec<LabelAnchor>>,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
     /// Absent or a non-empty list: an empty list is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub required_citations: Option<Vec<Citation>>,
+}
+
+/// An optional field that may be left out but, when present, must not be `null`.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
