@@ -478,3 +478,22 @@ fn an_output_path_that_is_a_symbolic_link_is_refused() {
     assert_eq!(run_bin(&args).status.code(), Some(1));
     assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_case_directory_that_is_a_symbolic_link_is_refused() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+    std::os::unix::fs::symlink(&elsewhere, out.join(CASE)).expect("symlink");
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    assert_eq!(run_bin(&args).status.code(), Some(1));
+    assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
+}

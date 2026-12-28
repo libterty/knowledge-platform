@@ -117,7 +117,9 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     let mut targets = Vec::new();
     for case in &cases {
         for setup in request.setups {
-            let dir = request.out_dir.join(&case.case.id).join(setup.dir_name());
+            let case_dir = request.out_dir.join(&case.case.id);
+            ensure_real_dir(&case_dir)?;
+            let dir = case_dir.join(setup.dir_name());
             ensure_free(&dir)?;
             targets.push((case, *setup, dir));
         }
@@ -137,18 +139,23 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     })
 }
 
-fn ensure_free(dir: &Path) -> Result<(), Error> {
-    let meta = match std::fs::symlink_metadata(dir) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(Error::new(dir.display(), err)),
-    };
-    if !meta.is_dir() {
-        // A symbolic link would send the prepared files outside the output tree.
-        return Err(Error::new(
+/// Ok when `dir` does not exist or is a real directory. A symbolic link here, or at the case level
+/// above it, would send the prepared files outside the output tree.
+fn ensure_real_dir(dir: &Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(Error::new(
             dir.display(),
             "output path exists and is not a directory",
-        ));
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(Error::new(dir.display(), err)),
+    }
+}
+
+fn ensure_free(dir: &Path) -> Result<(), Error> {
+    if !ensure_real_dir(dir)? {
+        return Ok(());
     }
     let mut entries = std::fs::read_dir(dir).map_err(|err| Error::new(dir.display(), err))?;
     if entries.next().is_some() {
@@ -229,32 +236,44 @@ fn diff_patch(case: &LoadedCase, built: &Built, repo: &Path) -> Result<String, E
 
 /// Records the internal recipients may see as of the case date. The outward draft is written by the
 /// model, so each record says whether the outward recipients (plus the model) may see it too.
+fn is_after(record: &Evidence, as_of: &Timestamp) -> bool {
+    record.recorded_at > *as_of || record.valid_from > *as_of
+}
+
+/// Locators of records dated after `as_of`. The future gate fails any citation that names one.
+fn locators_after(case: &LoadedCase) -> BTreeSet<&str> {
+    case.external
+        .evidence
+        .iter()
+        .filter(|record| is_after(record, &case.case.as_of))
+        .map(|record| record.locator.as_str())
+        .collect()
+}
+
+/// Whether `text` holds none of the canaries a gate would look for.
+fn clean(text: &str, secrets: &[String]) -> bool {
+    !unauthorized::leaks(&Value::String(text.to_owned()), secrets)
+}
+
 fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
     let internal = &case.case.audience.internal_recipients;
     let outward = outward_readers(case);
     let as_of = &case.case.as_of;
     let external = &case.external;
-    let is_future = |record: &Evidence| record.recorded_at > *as_of || record.valid_from > *as_of;
+    let is_future = |record: &Evidence| is_after(record, as_of);
     // The gates judge text, and a locator across every record that shares it, so a kept record's
     // fields are checked against exactly what the gates will look for.
     let internal_secrets = unauthorized::canaries(external, internal);
     let outward_secrets = unauthorized::canaries(external, &outward);
-    let future_locators: BTreeSet<&str> = external
-        .evidence
-        .iter()
-        .filter(|record| is_future(record))
-        .map(|record| record.locator.as_str())
-        .collect();
-    let clean = |text: &str, secrets: &[String]| {
-        !unauthorized::leaks(&Value::String(text.to_owned()), secrets)
-    };
+    let future_locators = locators_after(case);
     let mut items = Vec::new();
     for record in &external.evidence {
         if is_future(record) {
             continue;
         }
         let epoch = external.epoch_of(record);
-        if !can_see(record, epoch, internal) {
+        // An id the gates would flag cannot be cited at all, so the record is left out.
+        if !can_see(record, epoch, internal) || !clean(&record.evidence_id, &internal_secrets) {
             continue;
         }
         let readable = can_read_excerpt(record, epoch, internal);
@@ -266,11 +285,17 @@ fn evidence_for(case: &LoadedCase) -> Vec<EvidenceItem> {
             .excerpt
             .clone()
             .filter(|e| readable && clean(e, &internal_secrets));
+        let shown = [
+            Some(record.evidence_id.as_str()),
+            locator.as_deref(),
+            title.as_deref(),
+            excerpt.as_deref(),
+        ];
         let outward_ok = can_see(record, epoch, &outward)
-            && [locator.as_deref(), title.as_deref(), excerpt.as_deref()]
+            && shown
                 .into_iter()
                 .flatten()
-                .all(|text| clean(text, &outward_secrets));
+                .all(|t| clean(t, &outward_secrets));
         items.push(EvidenceItem {
             evidence_id: record.evidence_id.clone(),
             excerpt_withheld: record.excerpt.is_some() && excerpt.is_none(),
