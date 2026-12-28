@@ -104,10 +104,11 @@ pub fn run(request: &Request<'_>) -> Result<Summary, Vec<String>> {
 fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     // Load everything and check every target before the first file is written.
     let cases = load_cases(request.cases_dir)?;
+    let out_dir = canonical_out_dir(request.out_dir)?;
     let mut targets = Vec::new();
     for case in &cases {
         for setup in request.setups {
-            let case_dir = request.out_dir.join(&case.case.id);
+            let case_dir = out_dir.join(&case.case.id);
             ensure_real_dir(&case_dir)?;
             let dir = case_dir.join(setup.dir_name());
             let existed = ensure_free(&dir)?;
@@ -123,13 +124,25 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
     for target in &targets {
         if let Err(err) = prepare_one(target.case, target.setup, &target.dir) {
             // Every target was claimed, so all of them are undone, including those not reached.
-            return Err(with_skipped(err, &undo(targets.iter())));
+            return Err(with_leftovers(err, &undo(targets.iter())));
         }
     }
     Ok(Summary {
         cases: cases.iter().map(|c| c.case.id.clone()).collect(),
         setups: request.setups.to_vec(),
     })
+}
+
+/// The output directory, created if missing, as a canonical path. Every target is built from it, so
+/// cleanup can tell whether a link was swapped in later. A link as the output directory itself is
+/// refused: the user named that path, not where it leads.
+fn canonical_out_dir(out: &Path) -> Result<PathBuf, Error> {
+    if !ensure_real_dir(out)? {
+        std::fs::create_dir_all(out).map_err(|err| Error::new(out.display(), err))?;
+        ensure_real_dir(out)?;
+    }
+    out.canonicalize()
+        .map_err(|err| Error::new(out.display(), err))
 }
 
 /// One setup directory to write.
@@ -171,63 +184,89 @@ fn claim(targets: &[Target<'_>]) -> Result<(), Error> {
             .and_then(|()| std::fs::create_dir(&target.dir));
         if let Err(err) = made {
             let err = Error::new(target.dir.display(), err);
-            return Err(with_skipped(err, &undo(targets.iter().take(at))));
+            return Err(with_leftovers(err, &undo(targets.iter().take(at))));
         }
     }
     Ok(())
 }
 
+/// What cleanup could not do, as paths only.
+#[derive(Debug, Default)]
+struct Leftovers {
+    /// Left alone because the path no longer leads where this run put it.
+    skipped: Vec<String>,
+    /// Removal was tried and failed.
+    failed: Vec<String>,
+}
+
 /// Best effort: undoes what this run wrote, so a rerun is not refused. A directory this run created
 /// is removed; one that existed (empty) before the run is emptied and kept, with its permissions.
-/// A directory whose own path or case directory is no longer a real directory (a link was swapped
-/// in) is left alone, since following it would delete data outside the output tree; those paths are
-/// returned.
-fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) -> Vec<String> {
-    let mut skipped = Vec::new();
+/// A directory is only touched when it is a real directory, its case directory is one too, and its
+/// canonical path is the path this run built (the output directory was canonical when the run began,
+/// so a link swapped in at any level changes the canonical path). Otherwise following it could
+/// delete data outside the output tree, and the path is reported instead.
+fn undo<'a>(targets: impl Iterator<Item = &'a Target<'a>>) -> Leftovers {
+    let mut left = Leftovers::default();
     for target in targets {
-        let real = target.dir.parent().is_some_and(is_real_dir) && is_real_dir(&target.dir);
+        let dir = &target.dir;
+        let real = dir.parent().is_some_and(is_real_dir)
+            && is_real_dir(dir)
+            && dir.canonicalize().is_ok_and(|now| now == *dir);
         if !real {
-            skipped.push(target.dir.display().to_string());
+            left.skipped.push(dir.display().to_string());
         } else if !target.existed {
-            let _ = std::fs::remove_dir_all(&target.dir);
+            if std::fs::remove_dir_all(dir).is_err() {
+                left.failed.push(dir.display().to_string());
+            }
         } else {
-            empty_dir(&target.dir);
+            empty_dir(dir, &mut left.failed);
         }
     }
-    skipped
+    left
 }
 
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
-fn empty_dir(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+fn empty_dir(dir: &Path, failed: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => {
+            failed.push(dir.display().to_string());
+            return;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        let _ = if is_dir {
+        let removed = if is_dir {
             std::fs::remove_dir_all(&path)
         } else {
             std::fs::remove_file(&path)
         };
+        if removed.is_err() {
+            failed.push(path.display().to_string());
+        }
     }
 }
 
-/// Adds the directories cleanup left alone to the error, so the user knows to look at them.
-fn with_skipped(err: Error, skipped: &[String]) -> Error {
-    if skipped.is_empty() {
+/// Adds what cleanup left behind to the error, so the user knows to look at it.
+fn with_leftovers(err: Error, left: &Leftovers) -> Error {
+    let mut message = err.to_string();
+    if !left.skipped.is_empty() {
+        message.push_str(&format!(
+            "; not cleaned up because the path is no longer a plain directory: {}",
+            left.skipped.join(", ")
+        ));
+    }
+    if !left.failed.is_empty() {
+        message.push_str(&format!("; could not remove: {}", left.failed.join(", ")));
+    }
+    if message == err.to_string() {
         return err;
     }
-    Error::new(
-        "prepare",
-        format!(
-            "{err}; not cleaned up because the path is no longer a plain directory: {}",
-            skipped.join(", ")
-        ),
-    )
+    Error::new("prepare", message)
 }
 
 /// Ok when `dir` does not exist or is a real directory. A symbolic link here, or at the case level
@@ -301,65 +340,27 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
         ("input.json", input.as_str()),
         ("run.template.json", template.as_str()),
     ];
-    scan(case, &built, &dir.join(gitbuild::REPO_DIR), &texts)
-}
-
-/// The repository's text, each part as the model would read it. Files are read as raw git objects,
-/// not through `git log -p`, whose `+`, `-` and space line prefixes would split a canary that spans
-/// lines.
-fn history_texts(
-    case: &LoadedCase,
-    built: &Built,
-    repo: &Path,
-) -> Result<[(&'static str, String); 3], Error> {
-    // Only the steps that were built: a step left out of the repository never reaches the model.
-    let names: Vec<&str> = built
-        .steps
-        .iter()
-        .flat_map(|(name, _)| {
-            let branch = case.history.step(name).map(|step| step.branch.as_str());
-            std::iter::once(name.as_str()).chain(branch)
-        })
-        .collect();
-    let git = Git::read_only(repo)?;
-    Ok([
-        ("step and branch names", names.join("\n")),
-        (
-            "commit author and message",
-            git.run(
-                &[
-                    "log",
-                    "--all",
-                    "--root",
-                    "--no-color",
-                    "--format=%an%n%ae%n%cn%n%ce%n%B",
-                ],
-                &[],
-            )?,
-        ),
-        (
-            "file paths and contents in the repository",
-            git.run(&["cat-file", "--batch-all-objects", "--batch"], &[])?,
-        ),
-    ])
+    scan(case, &built, &texts)
 }
 
 /// Fails when anything the model will be given holds a canary of a record the internal recipients
-/// may not see. The evidence fields are filtered one by one; this covers the rest: the written
-/// files, and the repository's step and branch names, commit metadata, file paths and contents.
-/// The error names the place, never the value.
-fn scan(
-    case: &LoadedCase,
-    built: &Built,
-    repo: &Path,
-    texts: &[(&str, &str)],
-) -> Result<(), Error> {
+/// may not see. The evidence fields are filtered one by one; this covers the rest: the three written
+/// files, and everything the build wrote into the repository. The repository is a pure function of
+/// the fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
+/// metadata, every file's path and content), not by decoding git's objects. Written to the
+/// repository but not from the fixture: only the init branch name `main` and the step dates and
+/// SHAs. The error names the place, never the value.
+fn scan(case: &LoadedCase, built: &Built, texts: &[(&str, &str)]) -> Result<(), Error> {
     let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
-    let history = history_texts(case, built, repo)?;
     let found = texts
         .iter()
         .map(|(place, text)| (*place, *text))
-        .chain(history.iter().map(|(place, text)| (*place, text.as_str())))
+        .chain(
+            built
+                .texts
+                .iter()
+                .map(|(place, text)| (*place, text.as_str())),
+        )
         .find(|(_, text)| !clean(text, &secrets));
     match found {
         Some((place, _)) => Err(Error::new(
@@ -526,8 +527,9 @@ fn template(case: &LoadedCase, setup: Setup) -> ReviewOutput {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Setup, Target, prepare_one, undo};
+    use super::{Setup, Target, prepare_one, undo, with_leftovers};
     use crate::case::LoadedCase;
+    use crate::error::Error;
 
     /// A setup directory that became a link after the up-front check must not receive the files.
     #[test]
@@ -582,7 +584,7 @@ mod tests {
             dir,
             existed: true,
         };
-        let skipped = undo([&target].into_iter());
+        let skipped = undo([&target].into_iter()).skipped;
         assert_untouched(&elsewhere);
         assert_eq!(skipped.len(), 1);
     }
@@ -603,9 +605,64 @@ mod tests {
             dir: case_dir.join("local"),
             existed: true,
         };
-        let skipped = undo([&target].into_iter());
+        let skipped = undo([&target].into_iter()).skipped;
         assert_untouched(&elsewhere);
         assert!(elsewhere.join("local/data.txt").is_file());
         assert_eq!(skipped.len(), 1);
+    }
+
+    /// Removal failures are reported, with the path only.
+    #[test]
+    fn undo_reports_what_it_could_not_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let case = gates();
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().canonicalize().expect("canon").join("local");
+        std::fs::create_dir(&dir).expect("mkdir");
+        std::fs::write(dir.join("stuck.txt"), "x").expect("write");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let target = Target {
+            case: &case,
+            setup: Setup::Local,
+            dir: dir.clone(),
+            existed: true,
+        };
+        let left = undo([&target].into_iter());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        if !dir.join("stuck.txt").exists() {
+            return; // running as a user that ignores permissions
+        }
+        assert_eq!(
+            left.failed,
+            vec![dir.join("stuck.txt").display().to_string()]
+        );
+        let text = with_leftovers(Error::new("prepare", "boom"), &left).to_string();
+        assert!(text.contains("could not remove"), "{text}");
+        assert!(text.contains("stuck.txt"), "{text}");
+    }
+
+    /// The output directory itself became a link after the targets were claimed.
+    #[test]
+    fn undo_does_not_follow_an_output_directory_swapped_for_a_link() {
+        let case = gates();
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path().canonicalize().expect("canon");
+        let out = root.join("out");
+        std::fs::create_dir_all(out.join("case/local")).expect("mkdir");
+        let elsewhere = victim(&root);
+        std::fs::create_dir_all(elsewhere.join("case/local")).expect("mkdir");
+        std::fs::write(elsewhere.join("case/local/data.txt"), "x").expect("write");
+        let target = Target {
+            case: &case,
+            setup: Setup::Local,
+            dir: out.join("case/local"),
+            existed: false,
+        };
+        std::fs::rename(&out, root.join("out.moved")).expect("rename");
+        std::os::unix::fs::symlink(&elsewhere, &out).expect("symlink");
+        let left = undo([&target].into_iter());
+        assert_untouched(&elsewhere);
+        assert!(elsewhere.join("case/local/data.txt").is_file());
+        assert_eq!(left.skipped.len(), 1);
     }
 }

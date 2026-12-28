@@ -285,3 +285,81 @@ fn a_canary_branch_name_of_a_step_left_out_of_the_repository_does_not_fail() {
     let result = prepare(&cases, &root.join("out"), &[]);
     assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
 }
+
+/// Adds `canary` to a record the internal recipients may not see.
+fn add_canary(case: &Path, canary: &str) {
+    edit_json(&case.join("external.json"), |v| {
+        v["evidence"][1]["canaries"]
+            .as_array_mut()
+            .expect("canaries")
+            .push(json!(canary));
+    });
+}
+
+#[test]
+fn a_canary_as_the_path_of_a_file_only_the_base_step_has_fails() {
+    // `init` is the base step; the head step does not touch the consumer, so it is not in the diff
+    // and git stores its path across a tree object per directory.
+    refuses_with_no_output(
+        |case| {
+            add_canary(case, "orders/secret-plan.py");
+            edit_json(&case.join("history.json"), |v| {
+                let write = v["steps"][0]["write"].as_object_mut().expect("write");
+                write.remove("orders/consumer.py");
+                write.insert(
+                    "orders/secret-plan.py".into(),
+                    json!("files/consumer.v1.py"),
+                );
+            });
+        },
+        "secret-plan",
+    );
+}
+
+#[test]
+fn a_canary_in_the_content_of_a_file_only_the_base_step_has_fails() {
+    refuses_with_no_output(
+        |case| {
+            let file = case.join("files/consumer.v1.py");
+            let mut text = std::fs::read_to_string(&file).expect("read");
+            text.push_str("# RSTR-17-1\n");
+            std::fs::write(&file, text).expect("write");
+        },
+        "RSTR-17-1",
+    );
+}
+
+#[test]
+fn a_fixture_file_that_is_not_utf_8_is_refused_by_path() {
+    // UTF-16LE with a byte order mark is not UTF-8; without one, ASCII text is UTF-8 with NULs.
+    for bom in [true, false] {
+        let (_dir, root) = tempdir();
+        let cases = cases_in(&root);
+        let file = cases.join("gate-scenarios/files/consumer.v1.py");
+        let mut bytes: Vec<u8> = if bom { vec![0xff, 0xfe] } else { Vec::new() };
+        bytes.extend("RSTR-17-1\n".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&file, bytes).expect("write");
+        let out = root.join("out");
+        let result = prepare(&cases, &out, &[]);
+        assert_eq!(result.status.code(), Some(1), "{bom}: {}", stderr(&result));
+        let text = stderr(&result);
+        assert!(text.contains("consumer.v1.py"), "{text}");
+        assert!(text.contains("UTF-8"), "{text}");
+        assert!(!text.contains("RSTR-17-1"), "{text}");
+        assert!(!out.join("gate-scenarios/local").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_directory_that_is_a_symbolic_link_is_refused() {
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    let out = root.join("out");
+    std::os::unix::fs::symlink(&elsewhere, &out).expect("symlink");
+    let result = prepare(&cases, &out, &[]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr(&result));
+    assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
+}

@@ -23,6 +23,10 @@ pub struct Built {
     pub steps: Vec<(String, String)>,
     /// SHA of the case's `head` step, if it was built.
     pub head: Option<String>,
+    /// Only for [`build_for_review`]: everything the build wrote to the repository, read from the
+    /// fixture, each as (what it is, its text): step and branch names, commit messages, author,
+    /// every file's repo-relative path and content. Empty for [`build`].
+    pub texts: Vec<(&'static str, String)>,
 }
 
 impl Built {
@@ -59,7 +63,7 @@ pub fn build(case: &LoadedCase, out: &Path, up_to: Option<&Timestamp>) -> Result
         .iter()
         .filter(|step| up_to.is_none_or(|limit| step.date <= *limit))
         .collect();
-    build_steps(case, out, steps)
+    build_steps(case, out, steps, false)
 }
 
 /// Builds what a reviewer may see: the head step and its ancestors dated at or before `as_of`.
@@ -76,18 +80,69 @@ pub fn build_for_review(case: &LoadedCase, out: &Path) -> Result<Built, Error> {
                 .is_ancestor_or_self(&step.name, &case.case.head)
         })
         .collect();
-    build_steps(case, out, steps)
+    build_steps(case, out, steps, true)
 }
 
-fn build_steps(case: &LoadedCase, out: &Path, steps: Vec<&Step>) -> Result<Built, Error> {
+/// With `with_texts`, also lists what is written (see [`Built::texts`]) and refuses a fixture file
+/// that is not UTF-8, before anything is written to `out`.
+fn build_steps(
+    case: &LoadedCase,
+    out: &Path,
+    steps: Vec<&Step>,
+    with_texts: bool,
+) -> Result<Built, Error> {
     let sources = read_sources(&case.dir, &steps)?;
+    let texts = if with_texts {
+        source_texts(case, &steps, &sources)?
+    } else {
+        Vec::new()
+    };
     prepare_out(out)?;
     let sandbox = out.join(SANDBOX_DIR);
-    let result =
-        Builder::new(case, out, &sandbox).and_then(|builder| builder.run(&steps, &sources));
+    let result = Builder::new(case, out, &sandbox)
+        .and_then(|builder| builder.run(&steps, &sources))
+        .map(|built| Built { texts, ..built });
     // Best effort: the sandbox only holds an empty home and config.
     let _ = std::fs::remove_dir_all(&sandbox);
     result
+}
+
+/// What `Builder` writes for the steps, read from the same fixture bytes. The content of every
+/// written file must be UTF-8 (no NUL either; the error names the fixture path, never the content).
+fn source_texts(
+    case: &LoadedCase,
+    steps: &[&Step],
+    sources: &Sources,
+) -> Result<Vec<(&'static str, String)>, Error> {
+    let author = &case.history.author;
+    let mut texts = vec![
+        ("commit author", author.name.clone()),
+        ("commit author", author.email.clone()),
+    ];
+    for step in steps {
+        texts.push(("step name", step.name.clone()));
+        texts.push(("branch name", step.branch.clone()));
+        texts.push(("commit message", step.message.clone()));
+        texts.extend(
+            step.delete
+                .iter()
+                .map(|path| ("file path", path.as_str().to_owned())),
+        );
+        for (path, source) in &step.write {
+            let bytes = sources.get(source.as_str()).map_or(&[][..], Vec::as_slice);
+            // A NUL is how UTF-16 text without a byte order mark looks as UTF-8.
+            let content = std::str::from_utf8(bytes)
+                .ok()
+                .filter(|text| !text.contains('\0'))
+                .ok_or_else(|| {
+                    let at = case.dir.join(source.as_str());
+                    Error::new(at.display(), "fixture file is not UTF-8 text")
+                })?;
+            texts.push(("file path", path.as_str().to_owned()));
+            texts.push(("file content", content.to_owned()));
+        }
+    }
+    Ok(texts)
 }
 
 type Sources = HashMap<String, Vec<u8>>;
@@ -189,7 +244,11 @@ impl<'a> Builder<'a> {
         if let Some(sha) = &head {
             self.git(&["checkout", "-q", "--detach", sha], &[])?;
         }
-        Ok(Built { steps: built, head })
+        Ok(Built {
+            steps: built,
+            head,
+            texts: Vec::new(),
+        })
     }
 
     /// Puts the repository at the step's parent, writes the step's files and commits them.
