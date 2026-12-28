@@ -1,0 +1,44 @@
+{
+  "schema": "kb-baseline.external/v1",
+  "current_policy_epochs": [
+    {
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "epoch": 7
+    }
+  ],
+  "evidence": [
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "331",
+        "revision": "1"
+      },
+      "evidence_id": "ev-contract-orders-v2-1",
+      "locator": "https://tracker.example.invalid/issues/331?rev=1",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-04T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Orders API versions",
+      "excerpt": "v1 keeps legacy_code. v2 drops it from release 5."
+    }
+  ]
+}

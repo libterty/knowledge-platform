@@ -1,0 +1,5 @@
+from ui.render import render
+
+
+def show(node):
+    return render(node)

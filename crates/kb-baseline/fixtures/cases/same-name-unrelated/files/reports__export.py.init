@@ -1,0 +1,5 @@
+from reports.render import render
+
+
+def export_text(doc):
+    return render(doc, 80)

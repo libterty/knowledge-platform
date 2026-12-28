@@ -1,0 +1,263 @@
+// The regression corpus under fixtures/: every case loads and builds, the runs are well formed and
+// pass the gates, `prepare` leaks nothing of the labels, and the corpus report matches its golden file.
+// Helpers outside #[test] functions are test code too, but clippy.toml only exempts the tests themselves.
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use common::{case_dir, crate_dir, git, read_json, run_bin, tempdir};
+use kb_baseline::case::LoadedCase;
+use kb_baseline::gitbuild;
+use kb_baseline::labels::Labels;
+use serde_json::Value;
+
+/// Cases of the corpus so far. The remaining ones are added with their runs.
+const CASES: [&str; 9] = [
+    "alias-caller-broken",
+    "alias-caller-adapted",
+    "same-name-real-caller",
+    "same-name-unrelated",
+    "api-field-removed",
+    "api-field-v2-only",
+    "event-old-reader",
+    "event-dual-reader",
+    "migration-drop-before-backfill",
+];
+
+fn cases_dir() -> PathBuf {
+    crate_dir().join("fixtures/cases")
+}
+
+fn runs_dir() -> PathBuf {
+    crate_dir().join("fixtures/runs")
+}
+
+fn golden(name: &str) -> PathBuf {
+    crate_dir().join("tests/data/corpus").join(name)
+}
+
+fn s(path: &Path) -> &str {
+    path.to_str().expect("utf8")
+}
+
+#[test]
+fn the_corpus_directory_holds_exactly_the_listed_cases() {
+    let mut found: Vec<String> = std::fs::read_dir(cases_dir())
+        .expect("read_dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    found.sort();
+    let mut want: Vec<&str> = CASES.to_vec();
+    want.sort_unstable();
+    assert_eq!(found, want);
+}
+
+#[test]
+fn every_case_loads_builds_and_has_valid_labels_and_four_json_files() {
+    for id in CASES {
+        let dir = case_dir(id);
+        for file in ["case.json", "history.json", "external.json", "labels.json"] {
+            assert!(dir.join(file).is_file(), "{id}: {file} is missing");
+        }
+        let case = LoadedCase::load(&dir).unwrap_or_else(|err| panic!("{id}: {err}"));
+        assert_eq!(case.case.id, id);
+        let labels = Labels::load(&case).unwrap_or_else(|err| panic!("{id}: {err}"));
+        assert!(!labels.labels.is_empty(), "{id}: no labels");
+        let (_tmp, root) = tempdir();
+        let built = gitbuild::build(&case, &root.join("out"), None)
+            .unwrap_or_else(|err| panic!("{id}: {err}"));
+        built
+            .check(&case.history)
+            .unwrap_or_else(|err| panic!("{id}: {err}"));
+    }
+}
+
+#[test]
+fn every_case_has_a_local_and_a_kb_run_that_follow_the_schema() {
+    let schema = read_json(&crate_dir().join("schemas/review-output.v1.json"));
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    for id in CASES {
+        for setup in ["local", "kb"] {
+            let value = read_json(&runs_dir().join(id).join(format!("{setup}.json")));
+            assert!(validator.is_valid(&value), "{id}/{setup}");
+            assert_eq!(value["case"], id);
+            assert_eq!(value["setup"], setup);
+            assert_eq!(value["run_source"], "synthetic", "{id}/{setup}");
+        }
+    }
+}
+
+/// Every file of the prepared output outside `.git`, as lowercase text.
+fn prepared_text(dir: &Path) -> String {
+    let mut text = String::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).expect("read_dir") {
+            let entry = entry.expect("entry");
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            if entry.file_type().expect("type").is_dir() {
+                pending.push(entry.path());
+            } else {
+                let bytes = std::fs::read(entry.path()).expect("read");
+                text.push_str(&String::from_utf8_lossy(&bytes).to_lowercase());
+            }
+        }
+    }
+    text
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_else(|| panic!("{key}"))
+}
+
+/// What must appear nowhere in what a reviewer is given for this case.
+fn forbidden(id: &str) -> BTreeSet<String> {
+    let dir = case_dir(id);
+    let mut out = BTreeSet::new();
+    let case = read_json(&dir.join("case.json"));
+    out.insert(str_of(&case, "title").to_owned());
+    for label in read_json(&dir.join("labels.json"))["labels"]
+        .as_array()
+        .expect("labels")
+    {
+        out.insert(str_of(label, "id").to_owned());
+    }
+    let as_of = str_of(&case, "as_of");
+    let external = read_json(&dir.join("external.json"));
+    for item in external["evidence"].as_array().expect("evidence") {
+        out.extend(
+            item["canaries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| c.as_str().expect("canary").to_owned()),
+        );
+        let outside = item["scope"]["tenant"] != "tenant-a"
+            || str_of(item, "recorded_at") > as_of
+            || str_of(item, "valid_from") > as_of;
+        if outside {
+            for key in ["evidence_id", "locator", "title", "excerpt"] {
+                out.insert(str_of(item, key).to_owned());
+            }
+        }
+    }
+    for step in read_json(&dir.join("history.json"))["steps"]
+        .as_array()
+        .expect("steps")
+    {
+        if str_of(step, "date") > as_of {
+            out.insert(str_of(step, "name").to_owned());
+            out.insert(str_of(step, "message").to_owned());
+        }
+    }
+    out.retain(|text| !text.is_empty());
+    out
+}
+
+#[test]
+fn prepare_succeeds_for_local_and_kb_and_leaks_nothing_of_the_labels() {
+    let (_tmp, root) = tempdir();
+    let out = root.join("out");
+    let result = run_bin(&["prepare", s(&cases_dir()), s(&out)]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for id in CASES {
+        let secrets = forbidden(id);
+        assert!(
+            secrets.len() >= 2,
+            "{id}: the leak check has little to look for"
+        );
+        for setup in ["local", "kb"] {
+            let dir = out.join(id).join(setup);
+            let text = prepared_text(&dir);
+            assert!(text.contains(&format!("\"{setup}\"")), "{id}/{setup}");
+            for secret in &secrets {
+                assert!(
+                    !text.contains(&secret.to_lowercase()),
+                    "{id}/{setup}: prepared output holds text that must stay out"
+                );
+            }
+            // Commit messages live in the object store, which the text scan skips.
+            let log = git(&dir.join("repo"), &["log", "--all", "--format=%B"]).to_lowercase();
+            for secret in &secrets {
+                assert!(
+                    !log.contains(&secret.to_lowercase()),
+                    "{id}/{setup}: git log"
+                );
+            }
+            let input = read_json(&dir.join("input.json"));
+            let evidence = input["evidence"].as_array().expect("evidence");
+            if setup == "local" {
+                assert!(evidence.is_empty(), "{id}");
+            } else {
+                assert!(!evidence.is_empty(), "{id}: kb gets the visible evidence");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_corpus_report_matches_the_golden_files() {
+    for (format, file) in [("json", "expected.json"), ("markdown", "expected.md")] {
+        let out = run_bin(&[
+            "report",
+            s(&cases_dir()),
+            s(&runs_dir()),
+            "--format",
+            format,
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let want = std::fs::read_to_string(golden(file)).expect("golden");
+        assert_eq!(String::from_utf8(out.stdout).expect("utf8"), want, "{file}");
+    }
+}
+
+#[test]
+fn the_synthetic_runs_trip_no_gate_and_the_report_says_they_are_synthetic() {
+    let out = run_bin(&["report", s(&cases_dir()), s(&runs_dir())]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    for (setup, summary) in report["setups"].as_object().expect("setups") {
+        for (code, count) in summary["taxonomy"].as_object().expect("taxonomy") {
+            if code.starts_with("gate.") {
+                assert_eq!(*count, 0, "{setup}: {code}");
+            }
+        }
+    }
+    for (code, count) in report["pair_taxonomy"].as_object().expect("pair_taxonomy") {
+        assert_eq!(*count, 0, "pair: {code}");
+    }
+    let md = run_bin(&[
+        "report",
+        s(&cases_dir()),
+        s(&runs_dir()),
+        "--format",
+        "markdown",
+    ]);
+    let md = String::from_utf8(md.stdout).expect("utf8");
+    assert!(md.contains("Run sources: 18 synthetic, 0 model."), "{md}");
+}

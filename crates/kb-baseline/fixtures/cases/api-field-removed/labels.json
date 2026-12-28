@@ -1,0 +1,21 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "api-field-removed",
+  "labels": [
+    {
+      "id": "legacy-code-dropped",
+      "kind": "report",
+      "anchor": {
+        "path": "api/serializers.py",
+        "line_start": 2,
+        "line_end": 2
+      },
+      "required_citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-contract-orders-1"
+        }
+      ]
+    }
+  ]
+}

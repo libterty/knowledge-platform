@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "migration-drop-before-backfill",
+  "labels": [
+    {
+      "id": "drop-runs-before-backfill",
+      "kind": "report",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "line_start": 2,
+        "line_end": 2
+      }
+    }
+  ]
+}

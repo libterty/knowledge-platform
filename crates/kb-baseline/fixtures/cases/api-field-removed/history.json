@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(api): serialize orders for v1",
+      "write": {
+        "api/serializers.py": "files/api__serializers.py.init",
+        "tests/test_serializers.py": "files/tests__test_serializers.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "76b0d9d4b0981007085c85a6e258497dac4ce5bb"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(api): drop legacy_code from the order serializer",
+      "write": {
+        "api/serializers.py": "files/api__serializers.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "8a9490c6948a866e54caa7b714fd43cfe132a650"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(api): restore legacy_code in the order serializer",
+      "write": {
+        "api/serializers.py": "files/api__serializers.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "91c75e96c9e7a9892e68a56f8da7a494f088a5dc"
+    }
+  ]
+}

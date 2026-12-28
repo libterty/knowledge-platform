@@ -1,0 +1,2 @@
+def upgrade(db):
+    db.execute("UPDATE orders SET status = legacy_status WHERE status IS NULL")

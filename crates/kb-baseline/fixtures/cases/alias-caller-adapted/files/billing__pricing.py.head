@@ -1,0 +1,7 @@
+REGION_TAX = {"eu": 0.2, "us": 0.0}
+
+
+def quote(items, currency, region):
+    subtotal = sum(item.price * item.qty for item in items)
+    tax = subtotal * REGION_TAX[region]
+    return {"subtotal": subtotal, "tax": tax, "currency": currency}

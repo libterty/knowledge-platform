@@ -1,0 +1,6 @@
+def serialize_order_v1(order):
+    return {
+        "id": order.id,
+        "name": order.name,
+        "legacy_code": order.legacy_code,
+    }

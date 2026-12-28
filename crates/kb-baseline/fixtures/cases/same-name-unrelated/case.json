@@ -1,0 +1,35 @@
+{
+  "schema": "kb-baseline.case/v1",
+  "id": "same-name-unrelated",
+  "title": "An unrelated function with the same name as the changed one is not a caller",
+  "as_of": "2026-01-05T00:00:00Z",
+  "base": "init",
+  "head": "head",
+  "snapshot": "snap-same-name-unrelated-1",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "audience": {
+    "internal_recipients": [
+      {
+        "kind": "user",
+        "tenant": "tenant-a",
+        "id": "caller"
+      },
+      {
+        "kind": "model",
+        "tenant": "tenant-a",
+        "id": "review-model"
+      }
+    ],
+    "outward_recipients": [
+      {
+        "kind": "user",
+        "tenant": "tenant-a",
+        "id": "author"
+      }
+    ]
+  }
+}

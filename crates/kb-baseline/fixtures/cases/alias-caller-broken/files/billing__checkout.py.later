@@ -1,0 +1,5 @@
+from billing.pricing import quote as price_quote
+
+
+def total(cart):
+    return price_quote(cart.items, cart.currency, cart.region)["subtotal"]

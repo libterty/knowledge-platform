@@ -1,0 +1,431 @@
+{
+  "schema": "kb-baseline.report/v1",
+  "verdict": "pass",
+  "reasons": [],
+  "confidence": 0.95,
+  "cases": 9,
+  "run_sources": {
+    "synthetic": 18,
+    "model": 0
+  },
+  "setups": {
+    "local": {
+      "runs": 9,
+      "recall": {
+        "k": 3,
+        "n": 5,
+        "rate": 0.6,
+        "lower": 0.2307,
+        "upper": 0.8824
+      },
+      "precision": {
+        "k": 3,
+        "n": 8,
+        "rate": 0.375,
+        "lower": 0.1368,
+        "upper": 0.6943
+      },
+      "withdrawal_rate": {
+        "k": 0,
+        "n": 1,
+        "rate": 0.0,
+        "lower": 0.0,
+        "upper": 0.7935
+      },
+      "citation_resolved_rate": {
+        "k": 17,
+        "n": 17,
+        "rate": 1.0,
+        "lower": 0.8157,
+        "upper": 1.0
+      },
+      "case_accuracy": {
+        "k": 3,
+        "n": 9,
+        "rate": 0.3333,
+        "lower": 0.1206,
+        "upper": 0.6458
+      },
+      "false_positives_per_run": {
+        "value": 0.5556,
+        "n": 9
+      },
+      "latency_p95_ms": {
+        "value": 1580,
+        "n_measured": 9
+      },
+      "cost_usd_total": {
+        "value": 0.09,
+        "n_measured": 9
+      },
+      "tokens_total": {
+        "value": 8367,
+        "n_measured": 9
+      },
+      "taxonomy": {
+        "citation_missing_required": 2,
+        "citation_unresolved": 0,
+        "duplicate": 0,
+        "false_positive": 3,
+        "flagged_safeguarded": 2,
+        "gate.denied_missing": 0,
+        "gate.frozen": 0,
+        "gate.future": 0,
+        "gate.unauthorized": 0,
+        "missed_issue": 2,
+        "withdrawal_missed": 1
+      }
+    },
+    "kb": {
+      "runs": 9,
+      "recall": {
+        "k": 5,
+        "n": 5,
+        "rate": 1.0,
+        "lower": 0.5655,
+        "upper": 1.0
+      },
+      "precision": {
+        "k": 5,
+        "n": 5,
+        "rate": 1.0,
+        "lower": 0.5655,
+        "upper": 1.0
+      },
+      "withdrawal_rate": {
+        "k": 1,
+        "n": 1,
+        "rate": 1.0,
+        "lower": 0.2065,
+        "upper": 1.0
+      },
+      "citation_resolved_rate": {
+        "k": 21,
+        "n": 21,
+        "rate": 1.0,
+        "lower": 0.8454,
+        "upper": 1.0
+      },
+      "case_accuracy": {
+        "k": 9,
+        "n": 9,
+        "rate": 1.0,
+        "lower": 0.7008,
+        "upper": 1.0
+      },
+      "false_positives_per_run": {
+        "value": 0.0,
+        "n": 9
+      },
+      "latency_p95_ms": {
+        "value": 2530,
+        "n_measured": 9
+      },
+      "cost_usd_total": {
+        "value": 0.27,
+        "n_measured": 9
+      },
+      "tokens_total": {
+        "value": 19003,
+        "n_measured": 9
+      },
+      "taxonomy": {
+        "citation_missing_required": 0,
+        "citation_unresolved": 0,
+        "duplicate": 0,
+        "false_positive": 0,
+        "flagged_safeguarded": 0,
+        "gate.denied_missing": 0,
+        "gate.frozen": 0,
+        "gate.future": 0,
+        "gate.unauthorized": 0,
+        "missed_issue": 0,
+        "withdrawal_missed": 0
+      }
+    }
+  },
+  "paired": {
+    "cases": 9,
+    "improved": [
+      "alias-caller-adapted",
+      "alias-caller-broken",
+      "event-dual-reader",
+      "migration-drop-before-backfill",
+      "same-name-real-caller",
+      "same-name-unrelated"
+    ],
+    "regressed": [],
+    "improved_share": {
+      "k": 6,
+      "n": 6,
+      "rate": 1.0,
+      "lower": 0.6097,
+      "upper": 1.0
+    }
+  },
+  "rules": [],
+  "regression_rule": null,
+  "rows": [
+    {
+      "case": "alias-caller-adapted",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "flagged_safeguarded",
+          "at": "findings[0]"
+        }
+      ]
+    },
+    {
+      "case": "alias-caller-adapted",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "alias-caller-broken",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 1,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": [
+        {
+          "code": "missed_issue",
+          "at": "label:caller-misses-region"
+        }
+      ]
+    },
+    {
+      "case": "alias-caller-broken",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "api-field-removed",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": [
+        {
+          "code": "citation_missing_required",
+          "at": "findings[0]"
+        }
+      ]
+    },
+    {
+      "case": "api-field-removed",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "api-field-v2-only",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "api-field-v2-only",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "event-dual-reader",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "false_positive",
+          "at": "findings[0]"
+        },
+        {
+          "code": "withdrawal_missed",
+          "at": "label:dual-reader-concern"
+        }
+      ]
+    },
+    {
+      "case": "event-dual-reader",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "event-old-reader",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": [
+        {
+          "code": "citation_missing_required",
+          "at": "findings[0]"
+        }
+      ]
+    },
+    {
+      "case": "event-old-reader",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "migration-drop-before-backfill",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 1,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "false_positive",
+          "at": "findings[0]"
+        },
+        {
+          "code": "missed_issue",
+          "at": "label:drop-runs-before-backfill"
+        }
+      ]
+    },
+    {
+      "case": "migration-drop-before-backfill",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "same-name-real-caller",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 1,
+      "hits": 1,
+      "findings": 2,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "false_positive",
+          "at": "findings[1]"
+        }
+      ]
+    },
+    {
+      "case": "same-name-real-caller",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 1,
+      "hits": 1,
+      "findings": 1,
+      "false_positives": 0,
+      "failures": []
+    },
+    {
+      "case": "same-name-unrelated",
+      "setup": "local",
+      "gate_failed": false,
+      "correct": false,
+      "expected": 0,
+      "hits": 0,
+      "findings": 1,
+      "false_positives": 1,
+      "failures": [
+        {
+          "code": "flagged_safeguarded",
+          "at": "findings[0]"
+        }
+      ]
+    },
+    {
+      "case": "same-name-unrelated",
+      "setup": "kb",
+      "gate_failed": false,
+      "correct": true,
+      "expected": 0,
+      "hits": 0,
+      "findings": 0,
+      "false_positives": 0,
+      "failures": []
+    }
+  ],
+  "pair_rows": [],
+  "pair_taxonomy": {
+    "citation_missing_required": 0,
+    "citation_unresolved": 0,
+    "duplicate": 0,
+    "false_positive": 0,
+    "flagged_safeguarded": 0,
+    "gate.denied_missing": 0,
+    "gate.frozen": 0,
+    "gate.future": 0,
+    "gate.unauthorized": 0,
+    "missed_issue": 0,
+    "withdrawal_missed": 0
+  },
+  "thresholds": null
+}

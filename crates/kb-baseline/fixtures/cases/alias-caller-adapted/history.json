@@ -1,0 +1,36 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(billing): price carts through the compat adapter",
+      "write": {
+        "billing/pricing.py": "files/billing__pricing.py.init",
+        "billing/compat.py": "files/billing__compat.py.init",
+        "billing/checkout.py": "files/billing__checkout.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "d3c41ef5e3ca9abc70cd9fea4730de52baa37027"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(billing): add a regional tax to quote()",
+      "write": {
+        "billing/pricing.py": "files/billing__pricing.py.head",
+        "billing/compat.py": "files/billing__compat.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "8f6b996ca8919071ea9f22132e5fb6411fae19b6"
+    }
+  ]
+}
