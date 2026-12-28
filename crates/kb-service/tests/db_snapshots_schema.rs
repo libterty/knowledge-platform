@@ -13,7 +13,9 @@
 
 mod common;
 use common::{TestDb, sqlstate};
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{Connection, PgPool};
+use std::str::FromStr;
 
 const DENIED: &str = "42501";
 const CHECK_VIOLATION: &str = "23514";
@@ -300,7 +302,8 @@ async fn only_the_worker_publishes_and_only_the_owner_fences_and_purges() {
     )
     .await;
 
-    // Building can only become ready, and only by the worker.
+    // Building becomes ready only by the worker. The owner can fence it (see
+    // `the_owner_can_fence_a_building_snapshot_that_never_finishes`) but not purge it.
     for to in ["fenced", "purged"] {
         expect_sqlstate(
             set_state(&f.db.worker, f.repository, g, to).await,
@@ -315,14 +318,12 @@ async fn only_the_worker_publishes_and_only_the_owner_fences_and_purges() {
         "owner publish",
     )
     .await;
-    for to in ["fenced", "purged"] {
-        expect_sqlstate(
-            set_state(&f.db.owner, f.repository, g, to).await,
-            DENIED,
-            to,
-        )
-        .await;
-    }
+    expect_sqlstate(
+        set_state(&f.db.owner, f.repository, g, "purged").await,
+        DENIED,
+        "owner purge of a building snapshot",
+    )
+    .await;
     assert_eq!(state_of(&f.db, f.repository, g).await, "building");
 
     assert_eq!(
@@ -397,6 +398,174 @@ async fn only_the_worker_publishes_and_only_the_owner_fences_and_purges() {
         )
         .await;
     }
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_owner_can_fence_a_building_snapshot_that_never_finishes() {
+    let f = fixture().await;
+    let g = new_snapshot(&f.db.api, f.repository).await;
+    for (pool, who) in [(&f.db.api, "api"), (&f.db.worker, "worker")] {
+        expect_sqlstate(
+            set_state(pool, f.repository, g, "fenced").await,
+            DENIED,
+            who,
+        )
+        .await;
+    }
+    assert_eq!(
+        set_state(&f.db.owner, f.repository, g, "fenced")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(state_of(&f.db, f.repository, g).await, "fenced");
+    // It never was published, and the record says so.
+    let published: Option<i64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM published_at)::bigint FROM snapshots WHERE generation = $1",
+    )
+    .bind(g)
+    .fetch_one(&f.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(published, None);
+    // Fenced is fenced: the worker can not publish it any more, and the owner can purge it.
+    expect_sqlstate(
+        set_state(&f.db.worker, f.repository, g, "ready").await,
+        DENIED,
+        "publish after fence",
+    )
+    .await;
+    assert_eq!(
+        set_state(&f.db.owner, f.repository, g, "purged")
+            .await
+            .unwrap(),
+        1
+    );
+    f.db.finish().await;
+}
+
+/// A connection URL for the PostgreSQL superuser, as `db_migrate` does it. `None` when it cannot
+/// connect (and `CI` is not set).
+async fn superuser_options() -> Option<PgConnectOptions> {
+    let options = match std::env::var("KB_SUPERUSER_DATABASE_URL") {
+        Ok(url) => PgConnectOptions::from_str(&url).unwrap(),
+        Err(_) => PgConnectOptions::from_str(&std::env::var("KB_OWNER_DATABASE_URL").unwrap())
+            .unwrap()
+            .username("postgres"),
+    };
+    match PgConnection::connect_with(&options).await {
+        Ok(_) => Some(options),
+        Err(error) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must be able to run the superuser test: {error}"
+            );
+            eprintln!("SKIPPED: no superuser connection ({error}).");
+            None
+        }
+    }
+}
+
+/// A connection acting as a new role that is a member of `parent`, so `current_user` is the member
+/// and not the parent. Returns the role name too, for [`drop_member`].
+async fn member_of(
+    superuser: &PgConnectOptions,
+    db: &TestDb,
+    parent: &str,
+) -> (PgConnection, String) {
+    let suffix: String = sqlx::query_scalar("SELECT replace(gen_random_uuid()::text, '-', '')")
+        .fetch_one(&db.owner)
+        .await
+        .unwrap();
+    let role = format!("kbt_{suffix}");
+    let mut conn = PgConnection::connect_with(&superuser.clone())
+        .await
+        .unwrap();
+    // The role name is generated above from hex digits and `parent` is a literal of the test, so
+    // both are safe to place in DDL.
+    for ddl in [
+        format!("CREATE ROLE {role} NOLOGIN IN ROLE {parent}"),
+        format!("SET ROLE {role}"),
+        format!("SET search_path = {}", db.schema),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    (conn, role)
+}
+
+async fn drop_member(mut conn: PgConnection, role: &str) {
+    sqlx::query("RESET ROLE").execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+}
+
+async fn set_state_on(
+    conn: &mut PgConnection,
+    repository: i64,
+    generation: i64,
+    state: &str,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query("UPDATE snapshots SET state = $3 WHERE repository_id = $1 AND generation = $2")
+        .bind(repository)
+        .bind(generation)
+        .bind(state)
+        .execute(conn)
+        .await
+        .map(|done| done.rows_affected())
+}
+
+#[tokio::test]
+async fn a_login_that_is_a_member_of_a_role_is_judged_by_that_role() {
+    let f = fixture().await;
+    let Some(superuser) = superuser_options().await else {
+        f.db.finish().await;
+        return;
+    };
+    let g = new_snapshot(&f.db.api, f.repository).await;
+
+    // A member of kb_worker publishes, and still can not fence or purge.
+    let (mut worker, worker_role) = member_of(&superuser, &f.db, "kb_worker").await;
+    assert_eq!(
+        set_state_on(&mut worker, f.repository, g, "ready")
+            .await
+            .unwrap(),
+        1,
+        "a member of kb_worker publishes"
+    );
+    for to in ["fenced", "purged"] {
+        expect_sqlstate(
+            set_state_on(&mut worker, f.repository, g, to).await,
+            DENIED,
+            to,
+        )
+        .await;
+    }
+    assert_eq!(state_of(&f.db, f.repository, g).await, "ready");
+
+    // A member of kb_owner fences and purges, and does not publish.
+    let (mut owner, owner_role) = member_of(&superuser, &f.db, "kb_owner").await;
+    let other = new_snapshot(&f.db.api, f.repository).await;
+    expect_sqlstate(
+        set_state_on(&mut owner, f.repository, other, "ready").await,
+        DENIED,
+        "owner member publish",
+    )
+    .await;
+    for to in ["fenced", "purged"] {
+        assert_eq!(
+            set_state_on(&mut owner, f.repository, g, to).await.unwrap(),
+            1,
+            "a member of kb_owner moves it to {to}"
+        );
+    }
+    drop_member(worker, &worker_role).await;
+    drop_member(owner, &owner_role).await;
     f.db.finish().await;
 }
 

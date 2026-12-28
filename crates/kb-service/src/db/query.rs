@@ -307,19 +307,50 @@ pub async fn find(
     Ok(Found { items, gaps })
 }
 
-/// The most related rows one call of [`find_related_rows`] returns.
-pub const MAX_RELATED: i64 = 50;
+/// The most neighbor evidence one query shows, whatever `limit` asks for.
+pub const MAX_RELATED: u32 = 50;
 
-/// The evidence cited by the edges of a generation that touch the requested nodes, in either
-/// direction. An edge is visible exactly when the evidence it cites is, so the evidence is read
-/// with the same rules as [`FRESH_SQL`] (tenant, window, retention, permission age, revocation,
-/// purpose). Parameters: `$1` to `$6` as in [`scope_where`], `$7` the purpose, `$8` evidence to
-/// leave out, `$9` the generation, `$10` and `$11` the kinds and IDs of the nodes, `$12` the limit.
-/// The hash next to each equality is what `relations_from_idx` and `relations_to_idx` hold.
+/// The evidence one hop from the requested nodes in a generation. For an edge that starts at a
+/// requested node, the evidence of the node it points to (type and native ID as the node's kind and
+/// ID, any revision); for an edge that ends at one, the evidence that cites the edge. All of it is
+/// read with the same rules as [`FRESH_SQL`] (tenant, window, retention, permission age,
+/// revocation, purpose). Parameters: `$1` to `$6` as in [`scope_where`], `$7` the purpose, `$8`
+/// evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs of the nodes,
+/// `$12` the limit. The hash next to each equality is what `relations_from_idx` and
+/// `relations_to_idx` hold.
+///
+/// The relation lookups sit in CTEs that name the repository by the same scope condition and refer
+/// to nothing of the outer query, so each runs once and the planner can start from the indexes.
+/// A subquery that referred to the outer repository row would run once per visible evidence row.
 const RELATED_SQL: &str = concat!(
-    "SELECT ",
+    "WITH rr AS (SELECT r.repository_id FROM repositories r WHERE ",
+    scope_where!(),
+    "), citing AS ( \
+        SELECT DISTINCT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+        JOIN rr ON true \
+        JOIN relations rel ON rel.repository_id = rr.repository_id AND rel.generation = $9 \
+         AND hashtextextended(rel.to_kind, hashtextextended(rel.to_id, 0)) \
+             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+         AND rel.to_kind = n.kind AND rel.to_id = n.id \
+     ), pointed_to AS ( \
+        SELECT DISTINCT rel.to_kind AS kind, rel.to_id AS id \
+        FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
+        JOIN rr ON true \
+        JOIN relations rel ON rel.repository_id = rr.repository_id AND rel.generation = $9 \
+         AND hashtextextended(rel.from_kind, hashtextextended(rel.from_id, 0)) \
+             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
+         AND rel.from_kind = n.kind AND rel.from_id = n.id \
+     ), neighbor AS ( \
+        SELECT evidence_id FROM citing \
+        UNION \
+        SELECT e.evidence_id FROM pointed_to p JOIN rr ON true \
+        JOIN evidence e ON e.repository_id = rr.repository_id \
+         AND e.object_type = p.kind AND e.native_id = p.id \
+     ) \
+     SELECT ",
     effective_columns!(),
-    " FROM evidence e \
+    " FROM neighbor nb \
+     JOIN evidence e ON e.evidence_id = nb.evidence_id \
      JOIN repositories r ON r.repository_id = e.repository_id \
      JOIN source_bindings b ON b.binding_id = e.binding_id ",
     acl_join!(),
@@ -332,24 +363,12 @@ const RELATED_SQL: &str = concat!(
     " AND NOT ",
     stale_expr!("$6"),
     " AND $7 = ANY(b.purposes) AND NOT (e.evidence_id = ANY($8::text[])) \
-     AND e.evidence_id IN ( \
-        SELECT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
-        JOIN relations rel ON rel.repository_id = r.repository_id AND rel.generation = $9 \
-         AND hashtextextended(rel.from_kind, hashtextextended(rel.from_id, 0)) \
-             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
-         AND rel.from_kind = n.kind AND rel.from_id = n.id \
-        UNION \
-        SELECT rel.evidence_id FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
-        JOIN relations rel ON rel.repository_id = r.repository_id AND rel.generation = $9 \
-         AND hashtextextended(rel.to_kind, hashtextextended(rel.to_id, 0)) \
-             = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
-         AND rel.to_kind = n.kind AND rel.to_id = n.id) \
      ORDER BY e.evidence_id LIMIT $12"
 );
 
-/// The evidence one hop from the objects of the filter in `generation`, at most [`MAX_RELATED`],
-/// ordered by evidence ID, without the evidence in `exclude` (what was found directly). Empty
-/// when the filter names no objects.
+/// The evidence one hop from `nodes` in `generation`, at most `limit` rows, ordered by evidence ID,
+/// without the evidence in `exclude` (what was found directly). The caller chooses which objects
+/// are nodes of the generation (see the handler: a code object at another revision is not).
 ///
 /// # Errors
 /// Fails when the database refuses the statement or a timestamp is out of range.
@@ -357,22 +376,24 @@ pub async fn find_related_rows(
     scope: &TenantScope,
     conn: &mut PgConnection,
     filter: &Filter<'_>,
+    nodes: &[Object],
     generation: i64,
     exclude: &[String],
+    limit: u32,
 ) -> Result<Vec<EvidenceRow>, sqlx::Error> {
-    let Some(objects) = filter.objects.filter(|objects| !objects.is_empty()) else {
+    if nodes.is_empty() || limit == 0 {
         return Ok(Vec::new());
-    };
+    }
     let params = ScopeParams::new(scope, filter.repo, filter.window)?;
-    let kinds: Vec<&str> = objects.iter().map(|o| o.object_type.as_str()).collect();
-    let ids: Vec<&str> = objects.iter().map(|o| o.native_id.as_str()).collect();
+    let kinds: Vec<&str> = nodes.iter().map(|o| o.object_type.as_str()).collect();
+    let ids: Vec<&str> = nodes.iter().map(|o| o.native_id.as_str()).collect();
     bind_scope!(sqlx::query_as::<_, EvidenceRow>(RELATED_SQL), params)
         .bind(filter.purpose)
         .bind(exclude)
         .bind(generation)
         .bind(&kinds)
         .bind(&ids)
-        .bind(MAX_RELATED)
+        .bind(i64::from(limit))
         .fetch_all(conn)
         .await
 }

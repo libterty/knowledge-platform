@@ -41,7 +41,9 @@ CREATE TABLE snapshots (
     -- Set by the trigger when the worker makes the snapshot ready.
     published_at      timestamptz,
     PRIMARY KEY (repository_id, generation),
-    CHECK ((state = 'building') = (published_at IS NULL))
+    -- A building snapshot has no publication time and a ready one has. A fenced or purged one has
+    -- it when it was published, and has none when it was fenced while still building.
+    CHECK ((state <> 'building' OR published_at IS NULL) AND (state <> 'ready' OR published_at IS NOT NULL))
 );
 
 -- The functions are created from a DO block because the schema is only known when the migration
@@ -91,9 +93,13 @@ BEGIN
         current_schema(), current_schema());
 
     -- The life of a snapshot: building, ready (published by the worker that built it), fenced and
-    -- purged (by the owner, an operator at the database). Nothing goes back. What a snapshot is
-    -- built from never changes, and the publication time is the database's. The state is judged by
-    -- the role that changes it (current_user: the function does not run with its owner's rights).
+    -- purged (by the owner, an operator at the database). Nothing goes back. A building snapshot
+    -- can also be fenced by the owner: a build that fails for good never becomes ready, and fencing
+    -- it is how an operator clears it. What a snapshot is built from never changes, and the
+    -- publication time is the database's. The state is judged by the roles the one who changes it
+    -- belongs to (current_user: the function does not run with its owner's rights), not by its
+    -- name, so a login that is a member of kb_worker publishes and one that is a member of kb_owner
+    -- fences and purges.
     EXECUTE format($fn$
         CREATE FUNCTION %1$I.snapshots_keep_lifecycle() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$
@@ -115,13 +121,14 @@ BEGIN
                 END IF;
                 RETURN NEW;
             END IF;
-            IF OLD.state = 'building' AND NEW.state = 'ready' AND current_user = 'kb_worker' THEN
+            IF OLD.state = 'building' AND NEW.state = 'ready' AND pg_has_role(current_user, 'kb_worker', 'MEMBER') THEN
                 NEW.published_at := date_trunc('second', now());
                 RETURN NEW;
             END IF;
-            IF ((OLD.state = 'ready' AND NEW.state = 'fenced')
+            IF ((OLD.state IN ('building', 'ready') AND NEW.state = 'fenced')
                 OR (OLD.state = 'fenced' AND NEW.state = 'purged'))
-               AND current_user NOT IN ('kb_api', 'kb_worker')
+               AND pg_has_role(current_user, 'kb_owner', 'MEMBER')
+               AND NOT pg_has_role(current_user, 'kb_worker', 'MEMBER')
                AND NEW.published_at IS NOT DISTINCT FROM OLD.published_at THEN
                 RETURN NEW;
             END IF;

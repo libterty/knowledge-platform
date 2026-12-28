@@ -228,3 +228,26 @@ pub async fn latest_ready_for_revision(
     .fetch_optional(conn)
     .await
 }
+
+/// Whether the snapshot is still `ready`: not fenced or purged since a reader chose it. A reader
+/// asks again as the last read of its transaction, so a fence that commits while it runs is seen.
+/// `false` also when there is no such snapshot in the caller's tenant.
+///
+/// # Errors
+/// Fails when the database refuses the statement.
+pub async fn is_ready(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repository_id: i64,
+    generation: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM snapshots s JOIN repositories r ON r.repository_id = s.repository_id \
+         WHERE r.tenant_key = $1 AND s.repository_id = $2 AND s.generation = $3 AND s.state = 'ready')",
+    )
+    .bind(scope.tenant_key())
+    .bind(repository_id)
+    .bind(generation)
+    .fetch_one(conn)
+    .await
+}

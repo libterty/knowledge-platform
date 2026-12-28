@@ -211,8 +211,32 @@ async fn neighbors_are_found_in_both_directions() {
         &json!({"snapshot": {"generation": g}, "objects": [object("a")]}),
     )
     .await;
-    // Asking for a: a itself (its own claim a -> b is cited by a), then the evidence of c -> a.
-    assert_eq!(native_ids(&response), ["a", "c"]);
+    // Asking for a: a itself, then the evidence of b (a points to it) and of the edge c -> a.
+    let ids = native_ids(&response);
+    assert_eq!(ids[0], "a");
+    let mut neighbors = ids[1..].to_vec();
+    neighbors.sort();
+    assert_eq!(neighbors, ["b", "c"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_outgoing_edge_brings_the_evidence_of_the_object_it_points_to() {
+    let w = world().await;
+    a_and_b(&w).await; // b -> a
+    let g = ready(&w, SHA).await;
+    let response = ask(
+        &w,
+        &json!({"snapshot": {"generation": g}, "objects": [object("b")]}),
+    )
+    .await;
+    assert_eq!(
+        reasons(&response),
+        [
+            ("b".to_owned(), "requested_object".to_owned()),
+            ("a".to_owned(), "relation".to_owned())
+        ]
+    );
     w.db.finish().await;
 }
 
@@ -237,21 +261,30 @@ async fn a_neighbor_that_is_also_a_direct_hit_appears_once() {
     w.db.finish().await;
 }
 
+async fn neighbor(w: &World, name: &str) {
+    let id = ingest(w, name).await;
+    refers(w, &id, name, "a").await;
+}
+
 #[tokio::test]
-async fn at_most_fifty_neighbors_come_after_the_direct_hits_in_evidence_id_order() {
+async fn at_most_fifty_neighbors_come_after_the_direct_hits_and_a_cut_is_a_gap() {
     let w = world().await;
     ingest(&w, "a").await;
-    for n in 0..60 {
-        let name = format!("n{n:02}");
-        let id = ingest(&w, &name).await;
-        refers(&w, &id, &name, "a").await;
+    for n in 0..50 {
+        neighbor(&w, &format!("n{n:02}")).await;
     }
     let g = ready(&w, SHA).await;
-    let response = ask(
-        &w,
-        &json!({"snapshot": {"generation": g}, "objects": [object("a")], "limit": 100}),
-    )
-    .await;
+    let pinned = |limit: u32| json!({"snapshot": {"generation": g}, "objects": [object("a")], "limit": limit});
+    // Exactly fifty: nothing is cut, so nothing is reported.
+    let response = ask(&w, &pinned(100)).await;
+    assert_eq!(response.items.len(), 51);
+    assert!(response.complete, "{:?}", response.gaps);
+
+    // One more neighbor than the cap.
+    neighbor(&w, "n50").await;
+    let g = ready(&w, SHA).await;
+    let pinned = |limit: u32| json!({"snapshot": {"generation": g}, "objects": [object("a")], "limit": limit});
+    let response = ask(&w, &pinned(100)).await;
     assert_eq!(response.items.len(), 51);
     assert_eq!(response.items[0].evidence.object.native_id.as_str(), "a");
     let ids: Vec<&str> = response.items[1..]
@@ -261,6 +294,119 @@ async fn at_most_fifty_neighbors_come_after_the_direct_hits_in_evidence_id_order
     let mut sorted = ids.clone();
     sorted.sort_unstable();
     assert_eq!(ids, sorted);
+    assert!(!response.complete);
+    assert_eq!(gaps(&response), ["relations_truncated"]);
+
+    // The request's own limit counts the neighbors too, and cutting at it is the caller's choice,
+    // as it is for the direct hits: no gap.
+    let response = ask(&w, &pinned(1)).await;
+    assert_eq!(native_ids(&response), ["a"]);
+    assert!(response.complete, "{:?}", response.gaps);
+    let response = ask(&w, &pinned(3)).await;
+    assert_eq!(response.items.len(), 3);
+    assert!(response.complete, "{:?}", response.gaps);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_code_object_at_another_revision_than_the_snapshot_gets_no_neighbors() {
+    let w = world().await;
+    let issue = ingest(&w, "1").await;
+    let _ = issue;
+    let mut item = ingest_item("src/lib.rs", "code");
+    item["object"] = json!({"type": "file", "native_id": "src/lib.rs", "revision": SHA});
+    let file = write_evidence(
+        &w.scope,
+        &w.db.api,
+        w.binding,
+        &serde_json::from_value(item).unwrap(),
+    )
+    .await
+    .unwrap()
+    .evidence_id;
+    sqlx::query(
+        "INSERT INTO claim_sets (evidence_id, repository_id, claim_set) VALUES ($1, $2, 1)",
+    )
+    .bind(&file)
+    .bind(w.repository)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
+             path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+         VALUES ($1, 'file', 'src/lib.rs', 'issue', '1', 'implements', 'src/lib.rs', 1, 2, $3, \
+             'resolved', 1, $2, 1)",
+    )
+    .bind(w.repository)
+    .bind(&file)
+    .bind(SHA)
+    .execute(&w.db.api)
+    .await
+    .unwrap();
+    let g = ready(&w, SHA).await;
+    let at = |revision: &str| {
+        json!({"snapshot": {"generation": g}, "objects": [
+            {"type": "file", "native_id": "src/lib.rs", "revision": revision}]})
+    };
+    // At the snapshot's revision the file is found and its edge brings the issue.
+    let response = ask(&w, &at(SHA)).await;
+    assert_eq!(native_ids(&response), ["src/lib.rs", "1"]);
+    assert!(response.complete, "{:?}", response.gaps);
+    // At another revision the edges of the snapshot say nothing about it: no neighbors, and it says so.
+    let response = ask(&w, &at(OTHER_SHA)).await;
+    assert!(response.items.is_empty(), "{:?}", native_ids(&response));
+    assert!(!response.complete);
+    assert_eq!(gaps(&response), ["relations_unavailable"]);
+    w.db.finish().await;
+}
+
+/// `cutoff_at` of the generation, `seconds` earlier, as a contract timestamp.
+async fn cutoff_minus(w: &World, generation: i64, seconds: i64) -> String {
+    sqlx::query_scalar(
+        "SELECT to_char((cutoff_at AT TIME ZONE 'UTC') - make_interval(secs => $2), \
+                        'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM snapshots WHERE generation = $1",
+    )
+    .bind(generation)
+    .bind(seconds as f64)
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_time_before_the_cutoff_gets_no_neighbors_because_the_graph_is_from_the_cutoff() {
+    let w = world().await;
+    a_and_b(&w).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let g = ready(&w, SHA).await;
+    let before = cutoff_minus(&w, g, 1).await;
+    let at = cutoff_minus(&w, g, 0).await;
+    for pin in [json!({"snapshot": {"generation": g}}), json!({})] {
+        let mut earlier = json!({"objects": [object("a")], "as_of": before});
+        earlier
+            .as_object_mut()
+            .unwrap()
+            .extend(pin.as_object().unwrap().clone());
+        let response = ask(&w, &earlier).await;
+        // The evidence itself existed then; the links of a later graph are not shown as old ones.
+        assert_eq!(native_ids(&response), ["a"], "{pin}");
+        assert!(!response.complete, "{pin}");
+        assert_eq!(gaps(&response), ["relations_unavailable"], "{pin}");
+
+        // At the cutoff itself the graph is the one that was built.
+        let mut exact = json!({"objects": [object("a")], "as_of": at});
+        exact
+            .as_object_mut()
+            .unwrap()
+            .extend(pin.as_object().unwrap().clone());
+        let response = ask(&w, &exact).await;
+        assert_eq!(native_ids(&response), ["a", "b"], "{pin}");
+        assert!(response.complete, "{pin}: {:?}", response.gaps);
+    }
+    // No object asked for, nothing to expand, so nothing is missing.
+    let response = ask(&w, &json!({"snapshot": {"generation": g}, "as_of": before})).await;
+    assert!(response.complete, "{:?}", response.gaps);
     w.db.finish().await;
 }
 

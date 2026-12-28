@@ -24,17 +24,20 @@ use crate::TenantScope;
 use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
 use crate::db::query::{
-    Filter, GAP_PERMISSION_UNVERIFIED, Window, apply_recheck, as_of_is_future, database_now,
-    excerpt, find_gaps, find_related_rows, find_rows, policy_epoch, recheck, repository_id,
+    Filter, GAP_PERMISSION_UNVERIFIED, MAX_LIMIT, MAX_RELATED, Window, apply_recheck,
+    as_of_is_future, database_now, excerpt, find_gaps, find_related_rows, find_rows, policy_epoch,
+    recheck, repository_id,
 };
-use crate::db::snapshots::{SnapshotRow, get, latest_ready, latest_ready_for_revision};
+use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
 use crate::share::{BodySource, ShareContext, attach_bodies, share_by};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
-use kb_contract::{CodeRevision, NonEmpty, QueryRequest, QueryResponse, SnapshotRef, Timestamp};
+use kb_contract::{
+    CodeRevision, NonEmpty, Object, QueryRequest, QueryResponse, SnapshotRef, Timestamp,
+};
 use sqlx::postgres::PgConnection;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
@@ -54,6 +57,13 @@ const GAP_SNAPSHOT_UNAVAILABLE: &str = "snapshot_unavailable";
 const GAP_SNAPSHOT_FENCED: &str = "snapshot_fenced";
 /// Why an item is in the answer when it is there for the edges of the graph, not asked for.
 const REASON_RELATION: &str = "relation";
+/// The graph of the snapshot can not answer for part of the question, so that part has no
+/// neighbors: a code object at another revision than the snapshot's, or a time before the
+/// snapshot's cutoff (the graph is what was known at the cutoff, and a link recorded later, or one
+/// retracted later, would be shown as old).
+const GAP_RELATIONS_UNAVAILABLE: &str = "relations_unavailable";
+/// More neighbors than the cap of [`MAX_RELATED`]: the answer holds the first ones, by evidence ID.
+const GAP_RELATIONS_TRUNCATED: &str = "relations_truncated";
 /// A revocation of the repository was committed while the query ran. What was read under the old
 /// policy is dropped, so the answer holds nothing a revocation might have withdrawn.
 const GAP_POLICY_CHANGED: &str = "policy_changed";
@@ -207,7 +217,7 @@ async fn answer(
             Resolved::Snapshot(pin) => Some(pin),
             Resolved::NoSnapshot => None,
         };
-    let Some(read) = read_guarded(
+    let read = match read_guarded(
         &principal.scope,
         &mut tx,
         budget,
@@ -216,8 +226,9 @@ async fn answer(
         pin.as_ref(),
     )
     .await?
-    else {
-        return Ok(reply(Vec::new(), vec![GAP_POLICY_CHANGED]));
+    {
+        Guarded::Read(read) => read,
+        Guarded::Dropped(gap) => return Ok(reply(Vec::new(), vec![gap])),
     };
     tx.commit().await?;
     let mut response = share_rows(&principal.scope, &request, read);
@@ -235,6 +246,10 @@ struct Pin {
     generation: u64,
     /// The generation as the database holds it.
     generation_db: i64,
+    /// The revision the generation was built for (also when the caller did not pin it).
+    git_sha: String,
+    /// The cutoff of the generation: its graph is what was known at that time.
+    built_at: Timestamp,
     /// Set when the caller named a snapshot or a revision: the replay cutoff of the snapshot. A
     /// query that names neither reads the relations of the latest generation and is not replayed.
     cutoff: Option<Timestamp>,
@@ -255,6 +270,8 @@ fn pin_of(row: &SnapshotRow, pinned: bool) -> Result<Pin, Stop> {
     Ok(Pin {
         generation,
         generation_db: row.generation,
+        git_sha: row.git_sha.clone(),
+        built_at: Timestamp::from_unix(row.cutoff_at.unix_timestamp()),
         cutoff: pinned.then(|| Timestamp::from_unix(row.cutoff_at.unix_timestamp())),
         revision: pinned
             .then(|| CodeRevision::parse(&row.git_sha).ok())
@@ -355,13 +372,24 @@ struct Read {
     related: HashSet<String>,
 }
 
+/// What the guarded read ended with.
+enum Guarded {
+    Read(Read),
+    /// Everything read is dropped, for the reason of this gap.
+    Dropped(&'static str),
+}
+
 /// Everything the answer is built from: [`read_permissions`], then the excerpts, guarded by the
 /// policy epoch of the repository, read before the first read and again as the very last statement
 /// of the transaction. A revocation commits its epoch together with everything it revoked, so if
 /// the two differ one was committed in between, and what was read, an excerpt included, may be
-/// what it withdrew. Then `None`: the caller drops every item and the one gap says why. A
+/// what it withdrew. Then everything is dropped and the one gap `policy_changed` says why. A
 /// revocation that committed before the first read is seen by every read, and one that commits
 /// after the last is after the answer: neither changes the epoch between them.
+///
+/// A pinned query has a second guard, the state of its snapshot, read after the epoch: a fence
+/// does not change the epoch, and a snapshot fenced since it was chosen answers nothing, so the
+/// answer is dropped with the gap `snapshot_fenced`.
 async fn read_guarded(
     scope: &TenantScope,
     conn: &mut PgConnection,
@@ -369,16 +397,22 @@ async fn read_guarded(
     request: &QueryRequest,
     repository: i64,
     pin: Option<&Pin>,
-) -> Result<Option<Read>, Stop> {
+) -> Result<Guarded, Stop> {
     budget.arm(conn).await?;
     let before = policy_epoch(scope, conn, repository).await?;
     let mut read = read_permissions(scope, conn, budget, request, pin).await?;
     fetch_excerpts(scope, conn, budget, request, &mut read.rows).await?;
     budget.arm(conn).await?;
     if policy_epoch(scope, conn, repository).await? != before {
-        return Ok(None);
+        return Ok(Guarded::Dropped(GAP_POLICY_CHANGED));
     }
-    Ok(Some(read))
+    if let Some(pin) = pin {
+        budget.arm(conn).await?;
+        if !is_ready(scope, conn, repository, pin.generation_db).await? {
+            return Ok(Guarded::Dropped(GAP_SNAPSHOT_FENCED));
+        }
+    }
+    Ok(Guarded::Read(read))
 }
 
 /// The time to look at: the request's `as_of` (never in the future), and for a pinned query no
@@ -397,19 +431,63 @@ fn window_of(request: &QueryRequest, now: Timestamp, pin: Option<&Pin>) -> Resul
     Ok(Window { as_of, now })
 }
 
-/// The evidence one hop from the requested objects in the pinned generation, leaving out what the
-/// direct read found.
+/// The neighbors of the requested objects in the generation of `pin`, and the gaps that say what
+/// they leave out. Nothing is read, and nothing is reported, when no object is requested.
+///
+/// - The graph is what was known at the cutoff of the generation, so a time before it is not
+///   answered from it: no neighbors and `relations_unavailable`.
+/// - A code object is a node only at the revision the generation was built for (its edges exist
+///   only there). At another revision it has no neighbors, with the same gap.
+/// - The request's `limit` counts the neighbors too: they fill what the direct hits left. They are
+///   never more than [`MAX_RELATED`], and when the cap cuts some off, `relations_truncated`.
 async fn related_rows(
     scope: &TenantScope,
     conn: &mut PgConnection,
     budget: Budget,
+    request: &QueryRequest,
     filter: &Filter<'_>,
     pin: &Pin,
     direct: &[EvidenceRow],
-) -> Result<Vec<EvidenceRow>, Stop> {
+) -> Result<(Vec<EvidenceRow>, Vec<&'static str>), Stop> {
+    let Some(objects) = filter.objects.filter(|objects| !objects.is_empty()) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    if request.as_of.is_some_and(|as_of| as_of < pin.built_at) {
+        return Ok((Vec::new(), vec![GAP_RELATIONS_UNAVAILABLE]));
+    }
+    let nodes: Vec<Object> = objects
+        .iter()
+        .filter(|object| !object.is_code() || object.revision.as_str() == pin.git_sha)
+        .cloned()
+        .collect();
+    let mut gaps = Vec::new();
+    if nodes.len() < objects.len() {
+        gaps.push(GAP_RELATIONS_UNAVAILABLE);
+    }
+    let direct_count = u32::try_from(direct.len()).unwrap_or(u32::MAX);
+    let allowance = filter.limit.min(MAX_LIMIT).saturating_sub(direct_count);
+    let cap = allowance.min(MAX_RELATED);
     let exclude: Vec<String> = direct.iter().map(|row| row.evidence_id.clone()).collect();
     budget.arm(conn).await?;
-    Ok(find_related_rows(scope, conn, filter, pin.generation_db, &exclude).await?)
+    // One row more than the cap shows whether the cap cut something off. No allowance, no read.
+    let fetch = if cap == 0 { 0 } else { cap + 1 };
+    let mut rows = find_related_rows(
+        scope,
+        conn,
+        filter,
+        &nodes,
+        pin.generation_db,
+        &exclude,
+        fetch,
+    )
+    .await?;
+    let cut = rows.len() > usize::try_from(cap).unwrap_or(usize::MAX);
+    rows.truncate(usize::try_from(cap).unwrap_or(usize::MAX));
+    // Only the service's own cap is reported: a cut at the caller's `limit` is the caller's choice.
+    if cut && cap == MAX_RELATED {
+        gaps.push(GAP_RELATIONS_TRUNCATED);
+    }
+    Ok((rows, gaps))
 }
 
 /// Both reads of permission: `find` (and, for a query with objects and a snapshot, the evidence
@@ -438,10 +516,11 @@ async fn read_permissions(
     let items = find_rows(scope, conn, &filter).await?;
     budget.arm(conn).await?;
     let mut gaps = find_gaps(scope, conn, &filter).await?;
-    let related = match pin {
-        Some(pin) => related_rows(scope, conn, budget, &filter, pin, &items).await?,
-        None => Vec::new(),
+    let (related, related_gaps) = match pin {
+        Some(pin) => related_rows(scope, conn, budget, request, &filter, pin, &items).await?,
+        None => (Vec::new(), Vec::new()),
     };
+    gaps.extend(related_gaps);
     let related_ids: HashSet<String> = related.iter().map(|row| row.evidence_id.clone()).collect();
     let items: Vec<EvidenceRow> = items.into_iter().chain(related).collect();
     budget.arm(conn).await?;
