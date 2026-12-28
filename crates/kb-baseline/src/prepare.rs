@@ -363,8 +363,8 @@ fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error>
 /// the fixture, so its text is checked at the source (`Built::texts`: step and branch names, commit
 /// metadata, every file's path and content), not by decoding git's objects. Written to the
 /// repository but not from the fixture: only the init branch name `main`, the step dates and SHAs,
-/// and numeric index metadata; no reflog is written (see `gitbuild`). The error names the place,
-/// never the value.
+/// and the platform's `core.ignorecase` in `.git/config`; no reflog is written and the index holds no
+/// stat data (see `gitbuild`). The error names the place, never the value.
 fn scan(case: &LoadedCase, built: &Built, texts: &[(&str, &str)]) -> Result<(), Error> {
     let secrets = unauthorized::canaries(&case.external, &case.case.audience.internal_recipients);
     let found = texts

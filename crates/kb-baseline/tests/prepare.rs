@@ -532,3 +532,26 @@ fn a_case_directory_that_differs_only_in_letter_case_is_refused_before_writing()
     assert_eq!(run_bin(&args).status.code(), Some(1));
     assert_eq!(std::fs::read_dir(&other).expect("read").count(), 0);
 }
+
+#[test]
+fn the_prepared_index_holds_no_time_or_owner_of_the_run() {
+    // Index entries carry ctime, mtime, dev, inode, uid and gid. The model reads `repo/.git`, so
+    // each entry's stat fields must be zero, not the time of the run and the operator's uid.
+    let (_dir, root) = tempdir();
+    let out = prepare(&root, &cases_in(&root));
+    let index = std::fs::read(setup_dir(&out, "kb").join("repo/.git/index")).expect("index");
+    assert_eq!(&index[..4], b"DIRC");
+    let count = u32::from_be_bytes(index[8..12].try_into().expect("count")) as usize;
+    assert!(count > 0);
+    let mut at = 12;
+    for _ in 0..count {
+        let entry = &index[at..];
+        // ctime(8) mtime(8) dev(4) ino(4) | mode(4) | uid(4) gid(4) size(4) sha(20) flags(2) path
+        assert!(entry[..24].iter().all(|b| *b == 0), "time/dev/ino set");
+        assert!(entry[28..36].iter().all(|b| *b == 0), "uid/gid set");
+        let flags = u16::from_be_bytes([entry[60], entry[61]]);
+        let name_len = usize::from(flags & 0x0fff);
+        // Entries are padded with 1..=8 NULs to a multiple of 8 bytes.
+        at += (62 + name_len + 8) / 8 * 8;
+    }
+}

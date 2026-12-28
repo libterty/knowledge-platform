@@ -246,6 +246,9 @@ impl<'a> Builder<'a> {
         // Detached at the head step's SHA: a branch name could point at a later step that extends it.
         if let Some(sha) = &head {
             self.git(&["checkout", "-q", "--detach", sha], &[])?;
+            // Rebuild the index from the tree so its entries carry no stat data (time of the run,
+            // the operator's uid); the reviewer model reads `.git`.
+            self.git(&["read-tree", sha], &[])?;
         }
         Ok(Built {
             steps: built,
