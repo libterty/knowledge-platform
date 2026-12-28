@@ -155,6 +155,17 @@ fn canonical_out_dir(out: &Path) -> Result<PathBuf, Error> {
 /// Where `path` will resolve once created: its nearest existing ancestor, canonicalized, with the
 /// rest appended. Lets the output be checked before anything is created.
 fn planned_path(path: &Path) -> Result<PathBuf, Error> {
+    // A `..` after a component that does not exist yet resolves only once that component is
+    // created, past the checks below; refuse it outright.
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(Error::new(
+            path.display(),
+            "the output directory must not contain a `..` component",
+        ));
+    }
     let mut existing = path;
     let mut rest = Vec::new();
     while !existing.exists() {

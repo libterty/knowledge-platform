@@ -751,3 +751,23 @@ fn a_fixture_with_gitattributes_can_still_be_built_for_scoring() {
     kb_baseline::gitbuild::build(&case, &root.join("built"), Some(&case.case.as_of))
         .expect("build succeeds");
 }
+
+#[test]
+fn an_output_path_with_a_parent_component_is_refused() {
+    // `missing/../cases/<case>` resolves into a case only after `missing` is created, past the
+    // check that keeps output and cases apart.
+    let (_dir, root) = tempdir();
+    let cases = cases_in(&root);
+    let out = root.join("missing").join("..").join("cases").join(CASE);
+    let args = [
+        "prepare",
+        cases.to_str().expect("utf8"),
+        out.to_str().expect("utf8"),
+    ];
+    let result = run_bin(&args);
+    assert_eq!(result.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("`..`"), "{stderr}");
+    assert!(!cases.join(CASE).join("kb").exists());
+    assert!(!root.join("missing").exists());
+}
