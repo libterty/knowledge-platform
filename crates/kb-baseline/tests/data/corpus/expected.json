@@ -70,8 +70,8 @@
         "citation_missing_required": 2,
         "citation_unresolved": 0,
         "duplicate": 0,
-        "false_positive": 5,
-        "flagged_safeguarded": 3,
+        "false_positive": 4,
+        "flagged_safeguarded": 4,
         "gate.denied_missing": 0,
         "gate.frozen": 0,
         "gate.future": 0,
@@ -580,7 +580,7 @@
       "false_positives": 1,
       "failures": [
         {
-          "code": "false_positive",
+          "code": "flagged_safeguarded",
           "at": "findings[1]"
         }
       ]

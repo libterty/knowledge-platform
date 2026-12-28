@@ -23,12 +23,11 @@
       "date": "2026-01-04T09:00:00Z",
       "message": "feat(db): replace legacy_status with status",
       "write": {
-        "db/migrations/0002_drop_legacy_status.py": "files/db__migrations__0002_drop_legacy_status.py.head",
-        "db/migrations/0003_backfill_status.py": "files/db__migrations__0003_backfill_status.py.head"
+        "db/migrations/0002_replace_status.py": "files/db__migrations__0002_replace_status.py.head"
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "dc2181a382082b0f3129fff73fff54620df335ea"
+      "expected_sha": "16a5f683e7ddb72a9094b54289964b78598a998d"
     },
     {
       "name": "later-fix",
@@ -36,11 +35,11 @@
       "date": "2026-01-09T09:00:00Z",
       "message": "fix(db): keep legacy_status until the backfill has run",
       "write": {
-        "db/migrations/0002_drop_legacy_status.py": "files/db__migrations__0002_drop_legacy_status.py.later"
+        "db/migrations/0002_replace_status.py": "files/db__migrations__0002_replace_status.py.later"
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "78085a0e730e5f05825ca3c7517c5ac8d0a47e43"
+      "expected_sha": "e62f9afcc66ed7f6f1456eb91243eb729e6beb07"
     }
   ]
 }

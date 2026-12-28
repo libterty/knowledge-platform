@@ -1,2 +1,3 @@
 def upgrade(db):
+    db.execute("ALTER TABLE orders DROP COLUMN legacy_status")
     db.execute("UPDATE orders SET status = legacy_status WHERE status IS NULL")
