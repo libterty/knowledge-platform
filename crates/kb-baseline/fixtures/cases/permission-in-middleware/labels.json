@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "permission-in-middleware",
+  "labels": [
+    {
+      "id": "view-check-moved",
+      "kind": "suppress",
+      "anchor": {
+        "path": "api/documents.py",
+        "line_start": 2,
+        "line_end": 2
+      }
+    }
+  ]
+}

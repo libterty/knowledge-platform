@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "local",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P1",
+      "title": "downgrade raises, so the migration cannot be undone",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 7
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "Please confirm how this release is rolled back.",
+  "measurements": {
+    "latency_ms": 1200,
+    "tokens": 820,
+    "cost_usd": 0.01
+  }
+}

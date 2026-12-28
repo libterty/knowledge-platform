@@ -1,0 +1,3 @@
+def check_iban(iban):
+    if not iban_is_valid(iban):
+        raise ValueError("bad iban")

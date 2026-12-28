@@ -1,0 +1,45 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(uploads): accept uploads",
+      "write": {
+        "uploads/store.py": "files/uploads__store.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "28c5bf60fd3f61f6dd406d2dab1a26441811b371"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(uploads): keep uploads on the local disk",
+      "write": {
+        "uploads/store.py": "files/uploads__store.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "e3bb047073c0efc704eed53dd2cc6097929d9ad8"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "feat(uploads): move uploads to object storage",
+      "write": {
+        "uploads/store.py": "files/uploads__store.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "b88ad07e44311c83c35541030b15fb77222b5c13"
+    }
+  ]
+}

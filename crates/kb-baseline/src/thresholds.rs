@@ -50,6 +50,8 @@ pub enum Metric {
     FalsePositivesPerRun,
     LatencyP95Ms,
     CostUsdTotal,
+    /// The mean cost of a run.
+    CostUsdPerRun,
     TokensTotal,
 }
 

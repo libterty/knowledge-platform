@@ -1,0 +1,2 @@
+def issue(number, lines):
+    return render(number, lines)

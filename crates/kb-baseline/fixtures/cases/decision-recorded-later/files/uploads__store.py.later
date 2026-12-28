@@ -1,0 +1,2 @@
+def save(upload):
+    bucket.put(upload.name, upload.data)

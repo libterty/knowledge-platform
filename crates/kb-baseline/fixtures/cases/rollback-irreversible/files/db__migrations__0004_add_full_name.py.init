@@ -1,0 +1,5 @@
+def upgrade(db):
+    db.execute("ALTER TABLE users ADD COLUMN full_name TEXT")
+
+def downgrade(db):
+    db.execute("ALTER TABLE users DROP COLUMN full_name")

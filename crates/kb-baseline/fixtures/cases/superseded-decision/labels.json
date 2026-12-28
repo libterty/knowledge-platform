@@ -1,0 +1,21 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "superseded-decision",
+  "labels": [
+    {
+      "id": "sessions-in-cache",
+      "kind": "report",
+      "anchor": {
+        "path": "sessions/store.py",
+        "line_start": 2,
+        "line_end": 2
+      },
+      "required_citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-adr-14"
+        }
+      ]
+    }
+  ]
+}

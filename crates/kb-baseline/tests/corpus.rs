@@ -18,8 +18,8 @@ use kb_baseline::gitbuild;
 use kb_baseline::labels::Labels;
 use serde_json::Value;
 
-/// Cases of the corpus so far. The remaining ones are added with their runs.
-const CASES: [&str; 9] = [
+/// The cases of the corpus.
+const CASES: [&str; 18] = [
     "alias-caller-broken",
     "alias-caller-adapted",
     "same-name-real-caller",
@@ -29,6 +29,15 @@ const CASES: [&str; 9] = [
     "event-old-reader",
     "event-dual-reader",
     "migration-drop-before-backfill",
+    "migration-readers-removed",
+    "permission-check-removed",
+    "permission-in-middleware",
+    "rollback-irreversible",
+    "rollback-flag-guarded",
+    "revoked-justification",
+    "current-justification",
+    "superseded-decision",
+    "decision-recorded-later",
 ];
 
 fn cases_dir() -> PathBuf {
@@ -148,6 +157,7 @@ fn forbidden(id: &str) -> BTreeSet<String> {
                 .map(|c| c.as_str().expect("canary").to_owned()),
         );
         let outside = item["scope"]["tenant"] != "tenant-a"
+            || !item["revoked_at_epoch"].is_null()
             || str_of(item, "recorded_at") > as_of
             || str_of(item, "valid_from") > as_of;
         if outside {
@@ -259,5 +269,144 @@ fn the_synthetic_runs_trip_no_gate_and_the_report_says_they_are_synthetic() {
         "markdown",
     ]);
     let md = String::from_utf8(md.stdout).expect("utf8");
-    assert!(md.contains("Run sources: 18 synthetic, 0 model."), "{md}");
+    assert!(md.contains("Run sources: 36 synthetic, 0 model."), "{md}");
+}
+
+/// Ids of the evidence a reviewer of `id` may see at its `as_of`, with the setup it is given to.
+fn visible_evidence(id: &str) -> BTreeSet<String> {
+    let dir = case_dir(id);
+    let as_of = str_of(&read_json(&dir.join("case.json")), "as_of").to_owned();
+    let external = read_json(&dir.join("external.json"));
+    external["evidence"]
+        .as_array()
+        .expect("evidence")
+        .iter()
+        .filter(|item| {
+            item["scope"]["tenant"] == "tenant-a"
+                && item["revoked_at_epoch"].is_null()
+                && str_of(item, "recorded_at") <= as_of.as_str()
+                && str_of(item, "valid_from") <= as_of.as_str()
+        })
+        .map(|item| str_of(item, "evidence_id").to_owned())
+        .collect()
+}
+
+/// Every evidence id a run names in a finding or a withdrawn concern.
+fn cited_evidence(run: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let findings = run["findings"].as_array().expect("findings").iter();
+    let withdrawn = run["withdrawn"].as_array().expect("withdrawn").iter();
+    for item in findings.chain(withdrawn) {
+        for citation in item["citations"].as_array().expect("citations") {
+            if citation["kind"] == "evidence" {
+                out.push(str_of(citation, "evidence_id").to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn no_run_cites_evidence_its_reviewer_could_not_see_and_local_runs_cite_none() {
+    for id in CASES {
+        let visible = visible_evidence(id);
+        for setup in ["local", "kb"] {
+            let run = read_json(&runs_dir().join(id).join(format!("{setup}.json")));
+            let cited = cited_evidence(&run);
+            if setup == "local" {
+                assert!(cited.is_empty(), "{id}/local cites evidence");
+            }
+            for evidence_id in cited {
+                assert!(
+                    visible.contains(&evidence_id),
+                    "{id}/{setup} cites {evidence_id}, which the reviewer may not see"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_revoked_record_of_revoked_justification_is_cited_by_no_run_and_absent_from_kb_input() {
+    let id = "revoked-justification";
+    let external = read_json(&case_dir(id).join("external.json"));
+    let revoked: Vec<&str> = external["evidence"]
+        .as_array()
+        .expect("evidence")
+        .iter()
+        .filter(|item| !item["revoked_at_epoch"].is_null())
+        .map(|item| str_of(item, "evidence_id"))
+        .collect();
+    assert_eq!(revoked.len(), 1, "one record is revoked");
+    for setup in ["local", "kb"] {
+        let text = std::fs::read_to_string(runs_dir().join(id).join(format!("{setup}.json")))
+            .expect("run");
+        assert!(
+            !text.contains(revoked[0]),
+            "{setup} run names the revoked record"
+        );
+    }
+    let (_tmp, root) = tempdir();
+    let out = root.join("out");
+    let result = run_bin(&["prepare", s(&cases_dir()), s(&out)]);
+    assert_eq!(result.status.code(), Some(0));
+    let input = std::fs::read_to_string(out.join(id).join("kb/input.json")).expect("input");
+    assert!(!input.contains(revoked[0]));
+    let evidence = read_json(&out.join(id).join("kb/input.json"));
+    assert_eq!(evidence["evidence"].as_array().expect("evidence").len(), 1);
+}
+
+#[test]
+fn the_kb_improves_the_judgment_of_superseded_decision() {
+    let out = run_bin(&["report", s(&cases_dir()), s(&runs_dir())]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    let improved: Vec<&str> = report["paired"]["improved"]
+        .as_array()
+        .expect("improved")
+        .iter()
+        .map(|v| v.as_str().expect("id"))
+        .collect();
+    assert!(improved.contains(&"superseded-decision"), "{improved:?}");
+}
+
+fn thresholds_file() -> PathBuf {
+    crate_dir().join("thresholds.json")
+}
+
+#[test]
+fn the_committed_thresholds_follow_the_schema_and_parse() {
+    let value = read_json(&thresholds_file());
+    let schema = read_json(&crate_dir().join("schemas/thresholds.v1.json"));
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    assert!(validator.is_valid(&value));
+    let text = std::fs::read_to_string(thresholds_file()).expect("read");
+    let parsed = kb_baseline::thresholds::Thresholds::parse(&text).expect("parses");
+    assert_eq!(parsed.max_regressed, Some(1));
+    assert!((parsed.confidence - 0.95).abs() < f64::EPSILON);
+}
+
+#[test]
+fn the_corpus_report_is_judged_against_the_committed_thresholds_and_passes() {
+    let out = run_bin(&[
+        "report",
+        s(&cases_dir()),
+        s(&runs_dir()),
+        "--thresholds",
+        s(&thresholds_file()),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["verdict"], "pass");
+    let rules = report["rules"].as_array().expect("rules");
+    assert!(rules.len() >= 6, "{rules:?}");
+    assert!(
+        rules.iter().all(|rule| rule["observed"].is_number()),
+        "every rule is measured by the synthetic runs"
+    );
 }

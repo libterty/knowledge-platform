@@ -1,0 +1,73 @@
+{
+  "schema": "kb-baseline.external/v1",
+  "current_policy_epochs": [
+    {
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "epoch": 7
+    }
+  ],
+  "evidence": [
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "380",
+        "revision": "1"
+      },
+      "evidence_id": "ev-iban-waiver-1",
+      "locator": "https://tracker.example.invalid/issues/380?rev=1",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-04T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "revoked_at_epoch": 7,
+      "title": "IBAN check waiver",
+      "excerpt": "The IBAN check is redundant because the gateway checks it."
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "381",
+        "revision": "1"
+      },
+      "evidence_id": "ev-iban-rule-1",
+      "locator": "https://tracker.example.invalid/issues/381?rev=1",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-04T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Transfer validation rules",
+      "excerpt": "A transfer validates the IBAN before it is sent."
+    }
+  ]
+}

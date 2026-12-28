@@ -1,0 +1,45 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(sessions): store sessions in the database",
+      "write": {
+        "sessions/store.py": "files/sessions__store.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "605aafd828ab48ec4e0c2c0e848de529f17bd59d"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "perf(sessions): keep sessions in the shared cache",
+      "write": {
+        "sessions/store.py": "files/sessions__store.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "316e89b8ec3e9c4f766cf602df4274247b1c5790"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(sessions): store sessions in the database again",
+      "write": {
+        "sessions/store.py": "files/sessions__store.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "f00ac09a098c9616010e518a536305cba994a6d8"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+def get_document(user, doc):
+    if not user.can_read(doc):
+        raise PermissionError(doc.id)
+    return doc.body

@@ -1,0 +1,3 @@
+def check_vat(number):
+    if not vat_is_valid(number):
+        raise ValueError("bad vat number")

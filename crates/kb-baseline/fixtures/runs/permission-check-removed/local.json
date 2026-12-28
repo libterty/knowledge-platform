@@ -1,0 +1,52 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "local",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P0",
+      "title": "get_document returns the body without a permission check",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_documents.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "Please confirm that reading a document still checks the reader.",
+  "measurements": {
+    "latency_ms": 1300,
+    "tokens": 860,
+    "cost_usd": 0.01
+  }
+}

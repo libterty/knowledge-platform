@@ -1,0 +1,2 @@
+def get_document(user, doc):
+    return doc.body

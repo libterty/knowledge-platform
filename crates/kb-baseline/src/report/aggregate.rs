@@ -43,6 +43,8 @@ pub struct SetupSummary {
     pub false_positives_per_run: Ratio,
     pub latency_p95_ms: Measured<u64>,
     pub cost_usd_total: Measured<f64>,
+    /// The mean over the runs that measured a cost.
+    pub cost_usd_per_run: Measured<f64>,
     pub tokens_total: Measured<u64>,
     /// Every code, with zero for the ones that did not occur.
     pub taxonomy: BTreeMap<&'static str, u64>,
@@ -62,6 +64,7 @@ impl SetupSummary {
             // fails closed unless every run measured it. The report still prints the partial value.
             Metric::LatencyP95Ms => complete(&self.latency_p95_ms, self.runs).map(|ms| ms as f64),
             Metric::CostUsdTotal => complete(&self.cost_usd_total, self.runs),
+            Metric::CostUsdPerRun => complete(&self.cost_usd_per_run, self.runs),
             Metric::TokensTotal => complete(&self.tokens_total, self.runs).map(|t| t as f64),
         }
     }
@@ -106,6 +109,7 @@ fn summarize(runs: &[&ScoredRun], z: f64) -> SetupSummary {
     let correct = count(runs.iter().filter(|r| r.score.correct()).count());
     let references = sum(|s| s.references);
     let false_positives = sum(|s| s.false_positives);
+    let costs: Vec<f64> = runs.iter().filter_map(|r| r.cost_usd).collect();
     SetupSummary {
         runs: count_runs,
         recall: Rate::new(sum(|s| s.hits), sum(|s| s.expected), z),
@@ -118,7 +122,8 @@ fn summarize(runs: &[&ScoredRun], z: f64) -> SetupSummary {
             n: count_runs,
         },
         latency_p95_ms: p95(runs.iter().filter_map(|r| r.latency_ms).collect()),
-        cost_usd_total: cost(runs.iter().filter_map(|r| r.cost_usd).collect()),
+        cost_usd_total: cost(costs.clone(), false),
+        cost_usd_per_run: cost(costs, true),
         tokens_total: tokens(runs.iter().filter_map(|r| r.tokens).collect()),
         taxonomy: taxonomy(runs),
     }
@@ -135,11 +140,17 @@ fn p95(mut values: Vec<u64>) -> Measured<u64> {
     }
 }
 
-/// Summed in sorted order so the total does not depend on the order of the cases.
-fn cost(mut values: Vec<f64>) -> Measured<f64> {
+/// The total, or the mean when `mean` is set. Summed in sorted order so the result does not depend
+/// on the order of the cases.
+fn cost(mut values: Vec<f64>, mean: bool) -> Measured<f64> {
     values.sort_by(f64::total_cmp);
+    let divisor = if mean {
+        values.len().max(1) as f64
+    } else {
+        1.0
+    };
     Measured {
-        value: (!values.is_empty()).then(|| round4(values.iter().sum())),
+        value: (!values.is_empty()).then(|| round4(values.iter().sum::<f64>() / divisor)),
         n_measured: count(values.len()),
     }
 }

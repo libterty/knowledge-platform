@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(api): serve documents to readers",
+      "write": {
+        "api/documents.py": "files/api__documents.py.init",
+        "tests/test_documents.py": "files/tests__test_documents.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "6bcb3873e7993adb72c238f025799d672a1620e4"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(api): simplify get_document",
+      "write": {
+        "api/documents.py": "files/api__documents.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "631dd9bd0603d8b98a14ddedc8bf138a626ae76a"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(api): check read access again",
+      "write": {
+        "api/documents.py": "files/api__documents.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "db5a42703a3eb7425202bb2747ef5546943bf47e"
+    }
+  ]
+}
