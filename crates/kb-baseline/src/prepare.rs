@@ -120,15 +120,19 @@ fn run_inner(request: &Request<'_>) -> Result<Summary, Error> {
             let case_dir = request.out_dir.join(&case.case.id);
             ensure_real_dir(&case_dir)?;
             let dir = case_dir.join(setup.dir_name());
-            ensure_free(&dir)?;
-            targets.push((case, *setup, dir));
+            let existed = ensure_free(&dir)?;
+            targets.push((case, *setup, dir, existed));
         }
     }
-    for (at, (case, setup, dir)) in targets.iter().enumerate() {
+    for (at, (case, setup, dir, _)) in targets.iter().enumerate() {
         if let Err(err) = prepare_one(case, *setup, dir) {
-            // Best effort: remove every setup this run wrote, so a rerun is not refused.
-            for (_, _, written) in targets.iter().take(at + 1) {
+            // Best effort: undo every setup this run wrote, so a rerun is not refused. A directory
+            // that existed (empty) before the run is left empty, not removed.
+            for (_, _, written, existed) in targets.iter().take(at + 1) {
                 let _ = std::fs::remove_dir_all(written);
+                if *existed {
+                    let _ = std::fs::create_dir(written);
+                }
             }
             return Err(err);
         }
@@ -153,9 +157,10 @@ fn ensure_real_dir(dir: &Path) -> Result<bool, Error> {
     }
 }
 
-fn ensure_free(dir: &Path) -> Result<(), Error> {
+/// Ok(true) when `dir` is an existing empty directory, Ok(false) when it does not exist.
+fn ensure_free(dir: &Path) -> Result<bool, Error> {
     if !ensure_real_dir(dir)? {
-        return Ok(());
+        return Ok(false);
     }
     let mut entries = std::fs::read_dir(dir).map_err(|err| Error::new(dir.display(), err))?;
     if entries.next().is_some() {
@@ -164,7 +169,7 @@ fn ensure_free(dir: &Path) -> Result<(), Error> {
             "output directory must not exist or must be empty",
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn prepare_one(case: &LoadedCase, setup: Setup, dir: &Path) -> Result<(), Error> {
