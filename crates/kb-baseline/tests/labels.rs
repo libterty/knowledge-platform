@@ -28,7 +28,7 @@ fn valid() -> Value {
             {
                 "id": "dual-reader-is-safe",
                 "kind": "suppress",
-                "anchor": {"path": "orders/consumer.py", "line_start": 6, "line_end": 6}
+                "anchor": {"path": "orders/consumer.py", "line_start": 3, "line_end": 3}
             },
             {
                 "id": "old-concern",
@@ -233,13 +233,20 @@ fn an_anchor_must_name_a_file_of_the_case_history() {
 }
 
 #[test]
-fn an_anchor_must_end_within_the_file_at_some_step() {
-    // consumer.py has 4 lines at init and 6 after the fixes: line 6 exists at some step.
-    assert!(load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(6)).is_ok());
+fn an_anchor_must_end_within_the_file_at_base_or_head() {
+    // consumer.py has 4 lines at base and head, and 6 only after fixes dated later.
+    assert!(load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(4)).is_ok());
     let msg =
-        load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(7)).expect_err("past the end");
+        load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(5)).expect_err("past the end");
     assert!(msg.contains("labels[1].anchor"), "{msg}");
-    // A line that only exists before a later step changed the file still counts.
+    // A line that only a step the review cannot see adds is refused.
+    let msg = load_with(|v| {
+        v["labels"][1]["anchor"] =
+            json!({"path": "orders/consumer.py", "line_start": 6, "line_end": 6});
+    })
+    .expect_err("only at later steps");
+    assert!(msg.contains("labels[1].anchor"), "{msg}");
+    // A line that head deleted still counts: it exists at base.
     assert!(
         load_corpus_with("api-field-removed", |v| {
             v["labels"][0]["anchor"]["line_end"] = json!(5);

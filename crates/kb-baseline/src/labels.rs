@@ -156,9 +156,9 @@ impl Labels {
         Ok(labels)
     }
 
-    /// `lines` holds, for every path of the history, the most lines it has at any step. An anchor
-    /// must name such a path and end within it at some step: a label on a line that a later step
-    /// deleted still refers to the step where the line exists.
+    /// `lines` holds, for every path of `base` or `head`, the most lines it has in either. An anchor
+    /// must name such a path and end within it in one of them: a label on a line that `head`
+    /// deleted refers to `base`, and a line that only a later step adds is refused.
     fn cross_check(&self, case: &LoadedCase, lines: &HashMap<String, usize>) -> Result<(), String> {
         if self.case != case.case.id {
             return Err("`case` is not the id in case.json".to_owned());
@@ -176,7 +176,7 @@ impl Labels {
                 });
                 if !fits {
                     return Err(format!(
-                        "{field}: names a file the case history does not have, or ends past its last line at every step"
+                        "{field}: names a file that neither base nor head has, or ends past its last line in both"
                     ));
                 }
             }

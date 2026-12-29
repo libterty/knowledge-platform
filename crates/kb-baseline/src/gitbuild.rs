@@ -188,13 +188,16 @@ fn refuse_attributes(steps: &[&Step]) -> Result<(), Error> {
     Ok(())
 }
 
-/// For every path that some step of the case holds, the most lines it has at any step. A line
+/// For every path that the reviewed revisions (`base` and `head`) hold, the most lines it has in
+/// either. Steps a review cannot see, such as a fix dated after `as_of`, do not count. A line
 /// counts with or without its final newline. Reads the fixture files as a build does.
 pub fn max_line_counts(case: &LoadedCase) -> Result<HashMap<String, usize>, Error> {
     let steps: Vec<&Step> = case.history.steps.iter().collect();
     let sources = read_sources(&case.dir, &steps)?;
+    let trees = expected_trees(&steps, &sources);
+    let reviewed = [case.case.base.as_str(), case.case.head.as_str()];
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for tree in expected_trees(&steps, &sources).values() {
+    for tree in reviewed.iter().filter_map(|name| trees.get(name)) {
         for (path, bytes) in tree {
             let newlines = bytes.iter().filter(|&&byte| byte == b'\n').count();
             let lines = newlines + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
