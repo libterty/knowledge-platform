@@ -9,13 +9,14 @@
       "name": "init",
       "branch": "main",
       "date": "2026-01-02T09:00:00Z",
-      "message": "feat(db): add full_name",
+      "message": "feat(db): create users and add full_name",
       "write": {
+        "db/migrations/0001_create_users.py": "files/db__migrations__0001_create_users.py.init",
         "db/migrations/0004_add_full_name.py": "files/db__migrations__0004_add_full_name.py.init"
       },
       "delete": [],
       "parent": null,
-      "expected_sha": "380bcbaea467c27fe6a2c5a432cd2ad5f7c3bcad"
+      "expected_sha": "fefb49b742c70f6889dd3ee6b2a7624ac5e063f0"
     },
     {
       "name": "head",
@@ -27,19 +28,19 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "104cbf9fac0ee0bcc168bc06caba4f31493ca71a"
+      "expected_sha": "b232a488215ee11e0fd8b072997a27104adc03f7"
     },
     {
       "name": "later-fix",
       "branch": "main",
       "date": "2026-01-09T09:00:00Z",
-      "message": "fix(db): restore the name columns on downgrade",
+      "message": "fix(db): keep the name columns and make downgrade work",
       "write": {
         "db/migrations/0005_merge_names.py": "files/db__migrations__0005_merge_names.py.later"
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "5c6eda90755075192fc8fe4c7f6c1f6df2edc588"
+      "expected_sha": "72b59a12e75e7b1beaa78d69aea42d49196c0822"
     }
   ]
 }

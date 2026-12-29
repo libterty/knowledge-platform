@@ -1,0 +1,5 @@
+def upgrade(db):
+    db.execute("CREATE TABLE users (id INTEGER, first_name TEXT, last_name TEXT)")
+
+def downgrade(db):
+    db.execute("DROP TABLE users")
