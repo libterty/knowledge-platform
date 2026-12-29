@@ -301,7 +301,9 @@ def kb_baseline_binary(given: Path | None) -> Path:
                                   capture_output=True, text=True, check=True)
             binary = Path(json.loads(meta.stdout)["target_directory"]) / "debug" / "kb-baseline"
         except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as err:
-            raise ValueError(f"cannot build kb-baseline with cargo ({err}); pass --kb-baseline") from err
+            detail = (getattr(err, "stderr", None) or "").strip()
+            raise ValueError(f"cannot build or locate kb-baseline with cargo ({err}{': ' + detail if detail else ''}); "
+                             "pass --kb-baseline") from err
     if not binary.is_file():
         raise ValueError(f"kb-baseline binary not found: {binary}")
     try:
@@ -314,13 +316,24 @@ def kb_baseline_binary(given: Path | None) -> Path:
 
 
 def setup_run(args: argparse.Namespace) -> tuple:
-    """Checks every place and the binary, then creates the work folder. Raises ValueError."""
+    """Checks every place, the cases and the binary, then creates the work folder. Raises ValueError."""
     prepared = args.prepared.resolve()
     runs = args.runs.resolve()
     raw = args.raw.resolve() if args.raw else raw_dir_for(runs)
+    # The paths as the user spelled them and as resolved, so a deny rule also covers a symlinked
+    # spelling. The default raw dir sits next to the resolved RUNS_DIR, which can differ from the
+    # spelling next to the given one.
+    raw_given = args.raw if args.raw else raw_dir_for(Path(os.path.abspath(args.runs)))
+    protected = list(dict.fromkeys([REPO_ROOT, args.prepared, prepared, args.runs, runs, raw_given, raw]))
     check_places(prepared, {"RUNS_DIR": runs, "--raw": raw})
     if not any(prepared.glob("*/*/input.json")):
         raise ValueError(f"{prepared} does not look like the output of `kb-baseline prepare`")
+    cases = sorted(p.name for p in prepared.iterdir() if p.is_dir())
+    unknown = sorted(set(args.case) - set(cases))
+    if unknown:
+        raise ValueError(f"not in PREPARED_DIR: {', '.join(unknown)}")
+    if args.case:
+        cases = [c for c in cases if c in args.case]
     if args.work and not args.work.is_dir():
         raise ValueError(f"--work {args.work} is not an existing directory")
     if shutil.which("claude") is None:
@@ -328,14 +341,13 @@ def setup_run(args: argparse.Namespace) -> tuple:
     binary = kb_baseline_binary(args.binary)
     # A new folder, so the checks compare against it and not against the whole temp directory.
     work = Path(tempfile.mkdtemp(prefix="kb-baseline-claude-", dir=args.work))
-    protected = [REPO_ROOT, prepared, runs, raw]
     try:
         check_places(prepared, {"RUNS_DIR": runs, "--raw": raw, "--work": work})
         check_work_not_denied(work, protected)
     except ValueError:
         work.rmdir()
         raise
-    return prepared, runs, raw, work, binary, deny_rules(protected)
+    return prepared, cases, runs, raw, work, binary, deny_rules(protected)
 
 
 def main(argv: list[str]) -> int:
@@ -343,16 +355,10 @@ def main(argv: list[str]) -> int:
         return self_test()
     args = parse_args(argv)
     try:
-        prepared, runs, raw, work, binary, denied = setup_run(args)
-        cases = sorted(p.name for p in prepared.iterdir() if p.is_dir())
-        unknown = sorted(set(args.case) - set(cases))
-        if unknown:
-            raise ValueError(f"not in PREPARED_DIR: {', '.join(unknown)}")
+        prepared, cases, runs, raw, work, binary, denied = setup_run(args)
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    if args.case:
-        cases = [c for c in cases if c in args.case]
     setups = [args.setup] if args.setup else list(SETUPS)
 
     failed = 0
@@ -380,7 +386,23 @@ def main(argv: list[str]) -> int:
 
 
 def self_test() -> int:
-    """Checks answer validation, measurement mapping and directory rules. No network, no claude."""
+    """Checks answer validation, measurement mapping and directory rules. No network, no claude.
+    HOME points at a sandbox under the system temp dir for the test only, so the home deny rule
+    behaves the same wherever the real HOME and TMPDIR are."""
+    old_home = os.environ.get("HOME")
+    sandbox = tempfile.mkdtemp(prefix="kb-baseline-home-")
+    os.environ["HOME"] = sandbox
+    try:
+        return self_test_units()
+    finally:
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def self_test_units() -> int:
     def refused(call, *args) -> bool:
         try:
             call(*args)
@@ -519,6 +541,25 @@ def self_test_main() -> None:
         for binary in (root / "missing", bin_dir / "broken-kb-baseline"):
             assert run_main(["--kb-baseline", str(binary)]) == 2
         assert not log.exists(), "claude was called before the binary check"
+
+        # An unknown --case is refused before the work folder exists.
+        temp = Path(tempfile.gettempdir())
+        before = set(temp.glob("kb-baseline-claude-*"))
+        assert run_main(["--kb-baseline", str(bin_dir / "kb-baseline"), "--case", "nope"]) == 2
+        assert set(temp.glob("kb-baseline-claude-*")) == before, "an empty work folder was left behind"
+
+        # A symlinked PREPARED_DIR and RUNS_DIR are denied as given and as resolved.
+        (root / "prep-link").symlink_to(prepared)
+        (root / "runs-real").mkdir()
+        (root / "runs-link").symlink_to(root / "runs-real")
+        args = parse_args([str(root / "prep-link"), str(root / "runs-link"),
+                           "--kb-baseline", str(bin_dir / "kb-baseline")])
+        *_, link_work, _, link_denied = setup_run(args)
+        link_work.rmdir()
+        for given, real in ((root / "prep-link", prepared), (root / "runs-link", root / "runs-real"),
+                            (root / "runs-link.raw", root / "runs-real.raw")):
+            assert f"Read(/{Path(os.path.abspath(given))}/**)" in link_denied, (given, link_denied)
+            assert f"Read(/{real.resolve()}/**)" in link_denied, (real, link_denied)
 
         # PREPARED_DIR and RUNS_DIR are under the system temp dir, and so is the default work folder.
         assert run_main(["--kb-baseline", str(bin_dir / "kb-baseline")]) == 1
