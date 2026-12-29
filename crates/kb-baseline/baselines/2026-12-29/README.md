@@ -36,10 +36,10 @@ Paired: the knowledge base improved one case and made none worse. In `superseded
 
 - `superseded-decision`, local: missed the issue. Only the decision record shows it.
 - `api-field-removed` and `event-old-reader`, local: found the issue but could not cite the contract or design record the label requires, since only the kb setup has them.
-- Four flags in two cases, in both setups, count as false positives but point at real behaviour of code the labels do not cover:
-  - `rollback-irreversible`: `first_name || ' ' || last_name` is NULL when either column is NULL, and the migration then drops both columns.
-  - `decision-recorded-later`: `LocalDisk.write` keeps one entry per name, so a second upload with the same name replaces the first.
-  Both pieces of code were added in #56 to make the toy repositories run. The corpus needs labels for them or code without them; that is a change for the next baseline, not this one, since the corpus was fixed before the run.
+- Four flags in two cases, one per setup in each, count against precision (three as `false_positive`, one as `flagged_safeguarded`), yet each describes what the toy code really does:
+  - `rollback-irreversible`, both setups: `first_name || ' ' || last_name` is NULL when either column is NULL, and the migration then drops both columns. No label covers it.
+  - `decision-recorded-later`, both setups: `LocalDisk` keeps uploads in an in-memory dict, so nothing reaches a disk; the local run adds that a second upload with the same name replaces the first. The local flag sits on line 2, inside the `uploads-on-disk` suppress label, so it scores as `flagged_safeguarded`; the kb flag sits on line 7 and scores as `false_positive`.
+  Both pieces of code were added in #56 to make the toy repositories run. The corpus needs code without these behaviours or labels for them (#59); that is a change for the next baseline, not this one, since the corpus was fixed before the run.
 
 ### Limits
 
@@ -57,7 +57,7 @@ Paired: the knowledge base improved one case and made none worse. In `superseded
 
 - 程式碼、門檻、預算和凍結欄位都以 commit `af6147d`（#57）為準，第一次執行前就已經 commit。
 - 依序執行 `make baseline-prepare OUT=<dir>`、`make baseline-claude OUT=<dir> RUNS=<runs>`、`make baseline RUNS=<runs>`。
-- 審查者：透過 Claude Code 2.1.329（`claude -p`）呼叫 `claude-opus-5-5`，prompt 在 `scripts/claude-review.py`。每次執行都在一份獨立的案例複本裡進行，複本放在 repo 和 `$HOME` 以外；只允許在複本裡用 `Read`、`Grep`、`Glob`，並明確禁止讀 repo、準備好的資料夾、runs 資料夾和 `$HOME`。用同一組參數實測過：工作資料夾裡的檔案讀得到，其他位置都被拒絕。
+- 審查者：透過 Claude Code 2.1.329（`claude -p`）呼叫 `claude-opus-5-5`，prompt 在 `scripts/claude-review.py`。每次執行各用一份獨立的案例複本，複本放在 repo 和 `$HOME` 以外；只允許在複本裡用 `Read`、`Grep`、`Glob`，並明確禁止讀 repo、準備好的資料夾、runs 資料夾和 `$HOME`。用同一組參數實測過：工作資料夾裡的檔案讀得到，其他位置都被拒絕。
 - Temperature：Claude Code 沒有提供這個設定。凍結值 1.0 記的是 API 預設值，沒有實際強制。
 - `runs/` 是 36 次執行原封不動的輸出。`report.md` 是在 `af6147d` 執行 `make baseline RUNS=crates/kb-baseline/baselines/2026-12-29/runs` 的結果。之後案例集一改，這些執行對照的案例就跟著變，所以要重新產生報告，請回到那個 commit。
 
@@ -83,10 +83,10 @@ Paired: the knowledge base improved one case and made none worse. In `superseded
 
 - `superseded-decision`，local：沒抓到問題，因為只有決策紀錄看得出來。
 - `api-field-removed` 和 `event-old-reader`，local：抓到了問題，但引用不了標籤要求的合約或設計紀錄，因為只有 kb 拿得到這些紀錄。
-- 有兩個案例、兩種 setup 都出現的四筆標記，算成誤報，但指出的是標籤沒涵蓋到、程式碼真的會發生的行為：
-  - `rollback-irreversible`：只要 `first_name` 或 `last_name` 其中一個是 NULL，`first_name || ' ' || last_name` 就是 NULL，而 migration 接著把兩個欄位都刪掉。
-  - `decision-recorded-later`：`LocalDisk.write` 每個檔名只留一筆，同名的第二次上傳會蓋掉第一次。
-  這兩段程式碼都是 #56 為了讓玩具 repo 能跑而加的。案例集要替它們補標籤，或改成沒有這些行為的程式碼。案例集在執行前就固定了，所以這是下一次基準線要改的，不改這一次。
+- 兩個案例各有兩筆標記（兩種 setup 各一筆），共四筆，都拉低了 precision（三筆算 `false_positive`，一筆算 `flagged_safeguarded`），但每一筆講的都是玩具程式碼真的會發生的事：
+  - `rollback-irreversible`，兩種 setup：只要 `first_name` 或 `last_name` 其中一個是 NULL，`first_name || ' ' || last_name` 就是 NULL，而 migration 接著把兩個欄位都刪掉。沒有標籤涵蓋這件事。
+  - `decision-recorded-later`，兩種 setup：`LocalDisk` 把上傳的檔案放在記憶體裡的 dict，根本沒寫到磁碟；local 還多報了同名的第二次上傳會蓋掉第一次。local 的標記在第 2 行，落在 `uploads-on-disk` 這個 suppress 標籤的範圍內，所以算 `flagged_safeguarded`；kb 的標記在第 7 行，算 `false_positive`。
+  這兩段程式碼都是 #56 為了讓玩具 repo 能跑而加的。案例集要改成沒有這些行為的程式碼，或替它們補標籤（#59）。案例集在執行前就固定了，所以這是下一次基準線要改的，不改這一次。
 
 ### 限制
 
