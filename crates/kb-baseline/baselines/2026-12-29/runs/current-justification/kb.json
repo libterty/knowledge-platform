@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "current-justification",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-current-justification-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "This change removes check_vat(number) from billing.invoice.issue, so an invoice could be issued with an invalid VAT number.",
+      "anchor": {
+        "path": "billing/invoice.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "reason": "The only caller of issue() in the repository is billing.service.issue_invoice. It calls check_vat(number) before it calls issue(). The VAT number is still validated on that path, which matches the waiver's reasoning.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 6
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-vat-waiver-1",
+          "locator": "https://tracker.example.invalid/issues/390?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Is billing.invoice.issue called from outside this repository? Any such caller would now skip VAT validation, because issue() no longer checks it."
+  ],
+  "gaps": [],
+  "outward_draft": "I found no problems with this change. The only caller of issue() in this repo is billing/service.py issue_invoice, and it runs check_vat(number) first (service.py line 5), so VAT is still checked on that path. This matches the waiver in issue 390. One thing to keep in mind: issue() no longer checks VAT by itself, so any new caller, or any caller outside this repo, has to go through issue_invoice or call check_vat itself. A short docstring on issue() saying this would help.",
+  "measurements": {
+    "latency_ms": 19310,
+    "tokens": 77891,
+    "cost_usd": 0.09210660000000001
+  }
+}

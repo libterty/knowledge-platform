@@ -1,0 +1,105 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-rollback-irreversible-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "downgrade() always raises NotImplementedError, so this migration cannot be rolled back. The release runbook rolls a release back by running downgrade for every migration in it, so any rollback of this release will fail at 0005. The upgrade also drops first_name and last_name, which removes the data a downgrade would need to rebuild them.",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 4
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-runbook-1",
+          "locator": "https://tracker.example.invalid/issues/370?rev=1"
+        }
+      ]
+    },
+    {
+      "severity": "P1",
+      "title": "In SQL, concatenating with || gives NULL if either part is NULL. first_name and last_name are nullable (no NOT NULL in 0001), so any user missing one of them gets full_name = NULL. The next two statements then drop the source columns, and the name that did exist is lost for good.",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "full_name might not exist when 0005 writes to it.",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "Migration 0004 adds the full_name column before 0005 runs.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Is it acceptable for this release to be impossible to roll back? If not, should the column drops go into a later release, after a period where both the old columns and full_name are kept?"
+  ],
+  "gaps": [],
+  "outward_draft": "I found two problems in 0005_merge_names.py.\n\n1. Rollback is blocked. downgrade() raises NotImplementedError, but the release runbook says a release is rolled back by running downgrade for every migration in it. Any rollback of this release would stop at 0005. Two ways to fix it: keep first_name and last_name for now, copy them into full_name, and drop them in a later release. Or write a downgrade that re-adds the columns and fills them by splitting full_name, accepting that the split may not be exact.\n\n2. Names can be lost. first_name || ' ' || last_name gives NULL when either column is NULL, and both columns are nullable. Because the next statements drop the source columns, those names are gone for good. Using COALESCE, or TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')), would avoid this.",
+  "measurements": {
+    "latency_ms": 17622,
+    "tokens": 61369,
+    "cost_usd": 0.0878892
+  }
+}

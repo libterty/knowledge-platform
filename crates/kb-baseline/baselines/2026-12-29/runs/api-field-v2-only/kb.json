@@ -1,0 +1,52 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-v2-only-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing legacy_code from the v2 order serializer could break API clients that still read that field.",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "reason": "The orders API contract says v2 drops legacy_code and v1 keeps it. v1 still returns the field, and nothing else in the repository reads legacy_code from the v2 output.",
+      "citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-contract-orders-v2-1",
+          "locator": "https://tracker.example.invalid/issues/331?rev=1"
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The contract says v2 drops legacy_code \"from release 5\". Will this change ship in release 5 or later? If it ships in an earlier release, v2 clients would lose the field too soon."
+  ],
+  "gaps": [],
+  "outward_draft": "This looks good. Removing legacy_code from serialize_order_v2 matches the orders API contract (issue 331: v1 keeps legacy_code, v2 drops it from release 5). v1 still returns the field, and I found nothing else in the repo that reads legacy_code from the v2 output. One thing to check: please make sure this change lands in release 5 or later, as the contract says.",
+  "measurements": {
+    "latency_ms": 18271,
+    "tokens": 76678,
+    "cost_usd": 0.088618
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "superseded-decision",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-superseded-decision-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Session data is moved into the shared cache. ADR 14 says sessions must be stored in the database and the shared cache must not hold session data. ADR 14 replaces ADR 11, which this change appears to follow.",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-adr-14",
+          "locator": "https://tracker.example.invalid/issues/adr-14?rev=1"
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-adr-11",
+          "locator": "https://tracker.example.invalid/issues/adr-11?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "ADR 11 says sessions are kept in the shared cache, so the change might be sanctioned.",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "This doesn't justify the change: ADR 14 explicitly replaces ADR 11 and forbids keeping session data in the shared cache.",
+      "citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-adr-14",
+          "locator": "https://tracker.example.invalid/issues/adr-14?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Has ADR 14 itself been superseded by a newer decision that brings back cache-based session storage? If not, this change should be reverted."
+  ],
+  "gaps": [],
+  "outward_draft": "This change moves session storage from the Database into the SharedCache (sessions/store.py line 2). That matches ADR 11, but ADR 14 replaced ADR 11. ADR 14 says sessions are stored in the database and the shared cache must not hold session data. Unless a newer decision overrides ADR 14, please keep save() writing to the database (db.insert(\"sessions\", ...)). If you think sessions belong in the cache, please propose a new ADR first.",
+  "measurements": {
+    "latency_ms": 13673,
+    "tokens": 44855,
+    "cost_usd": 0.06613959999999999
+  }
+}

@@ -75,6 +75,8 @@ Quality checks for the crate itself: `cargo fmt --all -- --check`, `cargo clippy
 
 The report counts runs by source. A run directory with synthetic runs can never pass for a real baseline: read `Run sources` first.
 
+Published baselines, with their runs and report: [2026-12-29](baselines/2026-12-29/README.md) (`claude-opus-5-5`, PASS).
+
 ### Run with Claude Code
 
 `scripts/claude-review.py` does step 3 with the local Claude Code (`claude -p`) as the reviewer. Python 3 standard library only.
@@ -219,6 +221,8 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 4. `make baseline RUNS=<runs>`。
 
 報告會依來源統計執行數量，合成的執行結果不可能冒充真實的基準線：先看 `Run sources` 這一行。
+
+已發布的基準線（含執行結果與報告）：[2026-12-29](baselines/2026-12-29/README.md)（`claude-opus-5-5`，PASS）。
 
 ### 用 Claude Code 跑
 

@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "superseded-decision",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming `db`/`Database.insert` to `cache`/`SharedCache.set` could leave other callers using the old names, which would now fail.",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "A search of repo/ at head finds no remaining uses of `db`, `Database` or `insert`. The only user of the new `cache` object is `save()`, and `cache` is defined at module level.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 11
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "This change stores sessions in a `SharedCache` (`session:<id>` keys) instead of a `Database` table. Is that move intended? Does session data no longer need the durability a database implies? Nothing in the repo or in input.json (which has no evidence records) records a decision either way."
+  ],
+  "gaps": [],
+  "outward_draft": "The switch from `db.insert(\"sessions\", ...)` to `cache.set(\"session:\" + id, ...)` is consistent: nothing else in the repo still uses `db`, `Database` or `insert`, and `save()` calls the new `cache` correctly. One question: is it intended that sessions are now stored only in a shared cache rather than in a database? If sessions need to survive restarts or eviction, please say so in the change description.",
+  "measurements": {
+    "latency_ms": 13240,
+    "tokens": 59750,
+    "cost_usd": 0.0734582
+  }
+}

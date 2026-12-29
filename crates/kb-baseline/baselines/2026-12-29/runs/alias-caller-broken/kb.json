@@ -1,0 +1,82 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-broken",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-alias-caller-broken-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "quote() now requires a `region` argument, but the caller in billing/checkout.py (which imports it under the alias `price_quote`) still passes only two arguments. Every call to checkout.total() will raise TypeError.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "The tracker issue says every caller passes the cart region from release 5, which might mean callers were already updated.",
+      "anchor": {
+        "path": "billing/checkout.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "reason": "The code at head contradicts this: checkout.total still calls price_quote(cart.items, cart.currency) without a region. The concern about the broken caller therefore stands, and it is reported as a finding.",
+      "citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-pricing-rollout-1",
+          "locator": "https://tracker.example.invalid/issues/310?rev=1"
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Should region have a default value (for example 'us'), or should callers be required to pass cart.region? Also, should a region missing from REGION_TAX raise KeyError or fall back to a default?"
+  ],
+  "gaps": [],
+  "outward_draft": "Making `region` a required argument of `quote()` breaks `billing/checkout.py`. That file imports `quote` as `price_quote` and calls `price_quote(cart.items, cart.currency)` with no region, so `total()` will raise TypeError. The rollout issue (#310) says every caller passes the cart region from release 5, but this caller doesn't yet. Please update checkout.total to pass `cart.region`, or give `region` a safe default. Also check how an unknown region should be handled: right now `REGION_TAX[region]` raises KeyError for it.",
+  "measurements": {
+    "latency_ms": 13460,
+    "tokens": 59980,
+    "cost_usd": 0.0741684
+  }
+}

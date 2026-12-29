@@ -1,0 +1,87 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-adapted",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-alias-caller-adapted-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Adding a required `region` parameter to `pricing.quote` could break callers that still pass only two arguments (for example checkout's `price_quote(cart.items, cart.currency)`).",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "reason": "The only caller, checkout.py, imports `quote` from `billing.compat`, not from `pricing`. The compat adapter keeps the two-argument signature and passes `DEFAULT_REGION` (\"us\") through to `pricing.quote`. That matches the documented plan to keep the two-argument quote until release 6.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 7
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-compat-note-1",
+          "locator": "https://tracker.example.invalid/issues/311?rev=1"
+        }
+      ]
+    },
+    {
+      "concern": "`REGION_TAX[region]` raises KeyError for a region that isn't in the table.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 6
+      },
+      "reason": "The only path into `pricing.quote` in the repository is the compat adapter, and it always passes \"us\", which is in `REGION_TAX`.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "When the compat adapter is removed in release 6, should `pricing.quote` reject unknown regions with a clear error rather than a bare KeyError?"
+  ],
+  "gaps": [],
+  "outward_draft": "I didn't find any problems in this change. `pricing.quote` now requires a `region`, but its only caller, checkout.py, goes through `billing.compat.quote`. That adapter keeps the two-argument signature and passes `DEFAULT_REGION = \"us\"`, which matches the plan to keep the two-argument quote until release 6 (issue 311). Something to think about before the adapter is removed: an unknown region currently fails with a bare KeyError from `REGION_TAX`, so you may want a clearer error or validation there.",
+  "measurements": {
+    "latency_ms": 14446,
+    "tokens": 45146,
+    "cost_usd": 0.0705004
+  }
+}

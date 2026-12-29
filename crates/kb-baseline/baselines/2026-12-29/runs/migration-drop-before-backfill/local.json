@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "Migration drops legacy_status before backfilling status from it, so the UPDATE fails (column no longer exists) and the legacy data is lost",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Do the migrations run inside a transaction? If they don't, the DROP commits before the UPDATE fails, the legacy_status data is lost for good, and the schema is left half-migrated."
+  ],
+  "gaps": [],
+  "outward_draft": "In db/migrations/0002_replace_status.py the steps run in the wrong order. Line 2 drops orders.legacy_status, and then line 3 tries to copy that same column into status. The UPDATE will fail because the column no longer exists, and any rows where status is NULL lose their legacy value. Please run the UPDATE that backfills status first, and drop legacy_status only after that.",
+  "measurements": {
+    "latency_ms": 10816,
+    "tokens": 59401,
+    "cost_usd": 0.0655806
+  }
+}

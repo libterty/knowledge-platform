@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-old-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-old-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Producer renames the order.created payload key from orderId to order_id, but the consumer still reads payload[\"orderId\"]. Every order.created event will now raise KeyError in handle_order_created.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/producer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/consumer.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-event-design-1",
+          "locator": "https://tracker.example.invalid/issues/340?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Is the current release earlier than release 3? The design says the consumer reads the old field until then, so the producer probably needs to keep emitting orderId, or emit both keys, until that point."
+  ],
+  "gaps": [],
+  "outward_draft": "This change renames the order.created payload key from \"orderId\" to \"order_id\" in orders/producer.py, but orders/consumer.py line 2 still reads payload[\"orderId\"]. Every order.created event will now raise a KeyError in the consumer. The tests don't catch it because tests/test_consumer.py builds its own payload with the old key. The order event reader design (issue 340) says the consumer reads the old field until release 3. Until the consumer is migrated, please emit both keys (orderId and order_id), or update the consumer to accept either one. It would also help to add a test that sends the producer's actual output through the consumer.",
+  "measurements": {
+    "latency_ms": 9778,
+    "tokens": 44248,
+    "cost_usd": 0.0618518
+  }
+}

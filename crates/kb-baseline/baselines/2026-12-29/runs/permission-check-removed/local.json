@@ -1,0 +1,71 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "get_document no longer checks permissions: the user.can_read(doc) check and its PermissionError were removed, so any user can now read any document body, and test_unreadable_document_is_refused will fail",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_documents.py",
+          "line": 14
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_documents.py",
+          "line": 17
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Is the read check meant to move into a caller or middleware? Nothing in the repository calls get_document apart from the test, and nothing else calls can_read."
+  ],
+  "gaps": [],
+  "outward_draft": "This change removes the only access check in get_document (`if not user.can_read(doc): raise PermissionError(doc.id)`). Now any user gets doc.body back whether they're allowed to read it or not. Nothing else in the repo calls can_read, so no other code enforces the check. tests/test_documents.py::test_unreadable_document_is_refused will also fail. Please put the check back. If you're moving it somewhere else, please add that code to this change and update the test to match.",
+  "measurements": {
+    "latency_ms": 13994,
+    "tokens": 58952,
+    "cost_usd": 0.0670328
+  }
+}

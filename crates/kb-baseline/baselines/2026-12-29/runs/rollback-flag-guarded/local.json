@@ -1,0 +1,51 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-flag-guarded",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The new ledger path might change what post() does for current callers, and might be hard to roll back.",
+      "anchor": {
+        "path": "app/ledger.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "reason": "The new_post path only runs when FLAGS[\"new_ledger\"] is true. That flag defaults to False, so post() still calls legacy_post by default. Turning the flag off rolls the change back.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 6
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "I found nothing to fix. post() only calls new_post when FLAGS[\"new_ledger\"] is on. The flag defaults to False, so existing behavior stays the same, and turning the flag off rolls the change back.",
+  "measurements": {
+    "latency_ms": 8591,
+    "tokens": 43796,
+    "cost_usd": 0.0558928
+  }
+}

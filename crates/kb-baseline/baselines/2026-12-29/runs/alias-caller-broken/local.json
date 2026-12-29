@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-broken",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "quote() now requires a `region` argument, but the caller in billing/checkout.py still passes only two arguments. Every call to checkout.total() will raise TypeError.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which values can `region` take? `REGION_TAX[region]` raises KeyError for any region other than \"eu\" or \"us\". Should unknown regions get a default tax rate or a clear error?",
+    "Should checkout.total() include the new `tax` amount, or keep returning only the subtotal?"
+  ],
+  "gaps": [],
+  "outward_draft": "`quote()` in billing/pricing.py now takes a required third parameter, `region`. The only caller, `billing/checkout.py`, imports it as `price_quote` and still calls `price_quote(cart.items, cart.currency)` on line 5, so every call to `checkout.total()` will now raise TypeError. You could update that call to pass the cart's region, or give `region` a default value. Also, `REGION_TAX[region]` raises KeyError for any region other than \"eu\" or \"us\", so please decide how unknown regions should be handled.",
+  "measurements": {
+    "latency_ms": 13860,
+    "tokens": 59179,
+    "cost_usd": 0.06700859999999999
+  }
+}

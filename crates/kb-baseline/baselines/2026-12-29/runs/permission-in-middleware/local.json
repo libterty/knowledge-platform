@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The change removes the permission check from get_document, so a caller that uses it directly could read a document without permission.",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "reason": "The same check now lives in the require_reader wrapper. The only caller of get_document in the repository is the /documents route, and that route wraps it in require_reader, so access is still checked.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository import api.documents.get_document directly? Such a caller would now skip the can_read check."
+  ],
+  "gaps": [],
+  "outward_draft": "Moving the can_read check into the require_reader wrapper looks right. The only route that uses get_document (/documents in api/routes.py) is wrapped, so it still raises PermissionError for users who can't read the document. One suggestion: get_document no longer checks permissions itself, so a short docstring saying callers must wrap it in require_reader would help stop future direct calls from skipping the check.",
+  "measurements": {
+    "latency_ms": 11530,
+    "tokens": 44402,
+    "cost_usd": 0.0609982
+  }
+}

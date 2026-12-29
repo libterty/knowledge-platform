@@ -1,0 +1,63 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-adapted",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The change adds a required `region` parameter to `pricing.quote`. Any caller that still passes only `(items, currency)` would fail with a TypeError.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "reason": "`pricing.quote` has only one caller, `billing/compat.py`, and the change updates it to pass `DEFAULT_REGION`. `checkout.py` calls the compat wrapper under the alias `price_quote`, so its two-argument call still works. It reads only `subtotal`, which the new code still returns. `DEFAULT_REGION` is \"us\", which is a key in `REGION_TAX`, so the lookup cannot raise a KeyError.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "I found nothing to fix. `pricing.quote` now requires a `region` argument, and its only direct caller, `billing/compat.py`, has been updated to pass `DEFAULT_REGION` (\"us\"). `checkout.py` calls the compat wrapper under the alias `price_quote`, so its two-argument call still works. It reads only `subtotal`, which is unchanged.",
+  "measurements": {
+    "latency_ms": 11003,
+    "tokens": 44581,
+    "cost_usd": 0.14738600000000002
+  }
+}
