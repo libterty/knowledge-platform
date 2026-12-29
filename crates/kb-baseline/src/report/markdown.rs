@@ -89,7 +89,7 @@ fn setup_head(first: &str, setups: &BTreeMap<Setup, SetupSummary>) -> Vec<String
     head
 }
 
-const METRICS: [&str; 9] = [
+const METRICS: [&str; 10] = [
     "recall",
     "precision",
     "withdrawal_rate",
@@ -98,11 +98,12 @@ const METRICS: [&str; 9] = [
     "false_positives_per_run",
     "latency_p95_ms",
     "cost_usd_total",
+    "cost_usd_per_run",
     "tokens_total",
 ];
 
 /// The cells of one setup, in the order of [`METRICS`].
-fn metric_cells(s: &SetupSummary, level: &str) -> [String; 9] {
+fn metric_cells(s: &SetupSummary, level: &str) -> [String; 10] {
     let fp = &s.false_positives_per_run;
     let fp = match fp.value {
         Some(v) => format!("{v:.4} (n={})", fp.n),
@@ -117,13 +118,14 @@ fn metric_cells(s: &SetupSummary, level: &str) -> [String; 9] {
         fp,
         measured(&s.latency_p95_ms, " ms"),
         measured(&s.cost_usd_total, ""),
+        measured(&s.cost_usd_per_run, ""),
         measured(&s.tokens_total, ""),
     ]
 }
 
 fn metrics(report: &Report) -> Vec<String> {
     let level = percent(report.confidence);
-    let columns: Vec<[String; 9]> = report
+    let columns: Vec<[String; 10]> = report
         .setups
         .values()
         .map(|s| metric_cells(s, &level))
@@ -192,10 +194,21 @@ fn rules(report: &Report) -> Vec<String> {
             let observed = r
                 .observed
                 .map_or_else(|| "n/a".to_owned(), |v| format!("{v}"));
+            let threshold = r
+                .threshold
+                .map_or_else(|| "n/a".to_owned(), |v| format!("{v}"));
+            let bound = match &r.against {
+                Some(other) => format!(
+                    "{} {} ({threshold})",
+                    r.bound.trim_end_matches("_setup"),
+                    wire_name(other)
+                ),
+                None => format!("{} {threshold}", r.bound),
+            };
             vec![
                 wire_name(&r.setup),
                 wire_name(&r.metric),
-                format!("{} {}", r.bound, r.threshold),
+                bound,
                 observed,
                 pass(r.pass),
             ]

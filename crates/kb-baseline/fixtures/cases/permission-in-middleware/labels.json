@@ -1,0 +1,27 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "permission-in-middleware",
+  "labels": [
+    {
+      "id": "view-check-moved",
+      "kind": "suppress",
+      "anchor": {
+        "path": "api/documents.py",
+        "line_start": 1,
+        "line_end": 3
+      },
+      "anchors": [
+        {
+          "path": "api/routes.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "api/middleware.py",
+          "line_start": 3,
+          "line_end": 4
+        }
+      ]
+    }
+  ]
+}

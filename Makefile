@@ -7,7 +7,7 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test
+.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test baseline baseline-prepare
 
 help:
 	@echo "Before committing"
@@ -22,6 +22,10 @@ help:
 	@echo "  make db-up           start PostgreSQL with docker compose (127.0.0.1:5432), then:"
 	@echo "                       set -a; source .env.example; set +a"
 	@echo "  make db-down         stop it and delete its data"
+	@echo ""
+	@echo "Baseline (crates/kb-baseline; not part of check)"
+	@echo "  make baseline-prepare OUT=<dir>   write what a reviewer may see for each corpus case into <dir>"
+	@echo "  make baseline [RUNS=<dir>]        score the runs in <dir> against the thresholds (default: the synthetic runs)"
 
 # CI job: hygiene
 hygiene-check:
@@ -56,6 +60,23 @@ db-test:
 		fi; \
 	done
 	cargo test -p kb-service --features db-tests --locked
+
+# Baseline for the knowledge base (#4). Not part of `check` and not a CI job: a real baseline needs
+# runs of an external model. Without RUNS it scores the synthetic runs, which only proves the pipeline.
+BASELINE_DIR := crates/kb-baseline
+RUNS ?= $(BASELINE_DIR)/fixtures/runs
+# Passed through the environment so the shell never expands what the path contains.
+export RUNS
+
+baseline-prepare:
+	@if [ -z "$${OUT:-}" ]; then \
+		echo "OUT is not set. Run 'make baseline-prepare OUT=<empty directory>'." >&2; \
+		exit 1; \
+	fi
+	cargo run -q -p kb-baseline --locked -- prepare $(BASELINE_DIR)/fixtures/cases "$$OUT"
+
+baseline:
+	cargo run -q -p kb-baseline --locked -- report $(BASELINE_DIR)/fixtures/cases "$$RUNS" --thresholds $(BASELINE_DIR)/thresholds.json --format markdown
 
 # Add each new check here and as a CI job listed in ci-ok's needs.
 check: hygiene-check rust-test rust-lint rust-deny db-test

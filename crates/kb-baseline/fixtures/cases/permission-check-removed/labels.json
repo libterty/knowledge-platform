@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "permission-check-removed",
+  "labels": [
+    {
+      "id": "read-check-removed",
+      "kind": "report",
+      "anchor": {
+        "path": "api/documents.py",
+        "line_start": 1,
+        "line_end": 3
+      }
+    }
+  ]
+}

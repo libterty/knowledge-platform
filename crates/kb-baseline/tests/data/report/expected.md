@@ -20,6 +20,7 @@ Limitation: findings of one case are correlated, so an interval over findings is
 | false_positives_per_run | 0.5000 (n=2) | 1.0000 (n=1) | 0.0000 (n=2) |
 | latency_p95_ms | 1200 ms (n=2) | 1800 ms (n=1) | 2400 ms (n=2) |
 | cost_usd_total | 0.022 (n=2) | 0.02 (n=1) | 0.061 (n=2) |
+| cost_usd_per_run | 0.011 (n=2) | 0.02 (n=1) | 0.0305 (n=2) |
 | tokens_total | 1600 (n=2) | 1200 (n=1) | 4000 (n=2) |
 
 ## Paired comparison, local and kb

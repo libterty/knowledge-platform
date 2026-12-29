@@ -508,3 +508,103 @@ fn run_sources_count_synthetic_and_model_runs_so_a_dry_run_cannot_pass_for_a_bas
         "{text}"
     );
 }
+
+#[test]
+fn cost_per_run_is_the_mean_over_measured_runs_and_a_partial_mean_fails_its_rule() {
+    let rule = json!([{"setup": "kb", "metric": "cost_usd_per_run", "at_most": 0.05}]);
+    let t = thresholds(rule, None);
+    let mut cases = three_kb_runs(|_| {});
+    for (c, cost) in cases.iter_mut().zip([0.02, 0.03, 0.04]) {
+        c.runs[1].cost_usd = Some(cost);
+    }
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (Some(0.03), 3)
+    );
+    assert_eq!(report.verdict, Verdict::Pass);
+    assert_eq!(report.rules[0].observed, Some(0.03));
+
+    // Over the bound: 0.06 per run.
+    cases[2].runs[1].cost_usd = Some(0.11);
+    let report = report::build(&cases, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.cost_usd_per_run"]);
+
+    // One run without a cost: the mean of the others is printed but does not decide.
+    cases[2].runs[1].cost_usd = None;
+    let report = report::build(&cases, Some(&t));
+    let kb = &report.setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (Some(0.025), 2)
+    );
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.rules[0].observed, None);
+
+    for run in &mut cases {
+        run.runs[1].cost_usd = None;
+    }
+    let kb = &report::build(&cases, None).setups[&Setup::Kb];
+    assert_eq!(
+        (kb.cost_usd_per_run.value, kb.cost_usd_per_run.n_measured),
+        (None, 0)
+    );
+}
+
+#[test]
+fn a_relative_rule_compares_kb_with_the_observed_value_of_local() {
+    let rule = |bound: &str| json!([{"setup": "kb", "metric": "recall", bound: "local"}]);
+    // local recall 0.5, kb recall 0.5: equal passes.
+    let equal = [
+        case("a", score(1, 1, 0), score(1, 1, 0)),
+        case("b", score(1, 0, 0), score(1, 0, 0)),
+    ];
+    let t = thresholds(rule("at_least_setup"), None);
+    let report = report::build(&equal, Some(&t));
+    assert_eq!(report.verdict, Verdict::Pass);
+    assert_eq!(report.rules[0].observed, Some(0.5));
+    assert_eq!(report.rules[0].threshold, Some(0.5));
+    assert_eq!(report.rules[0].against, Some(Setup::Local));
+    let json = serde_json::to_value(&report).expect("json");
+    assert_eq!(json["rules"][0]["against"], "local");
+    assert_eq!(json["rules"][0]["bound"], "at_least_setup");
+
+    // kb below local fails, with a reason that names both setups.
+    let worse = [
+        case("a", score(1, 1, 0), score(1, 0, 0)),
+        case("b", score(1, 1, 0), score(1, 1, 0)),
+    ];
+    let report = report::build(&worse, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.reasons, ["threshold.kb.recall.vs_local"]);
+
+    // at_most_setup goes the other way.
+    let t = thresholds(rule("at_most_setup"), None);
+    assert_eq!(report::build(&worse, Some(&t)).verdict, Verdict::Pass);
+    assert_eq!(report::build(&equal, Some(&t)).verdict, Verdict::Pass);
+}
+
+#[test]
+fn a_relative_rule_fails_when_either_side_is_unmeasured() {
+    let t = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least_setup": "local"}]),
+        None,
+    );
+    // kb unmeasured.
+    let cases = [case("a", score(1, 1, 0), score(0, 0, 0))];
+    assert_eq!(report::build(&cases, Some(&t)).verdict, Verdict::Fail);
+    // local unmeasured.
+    let cases = [case("a", score(0, 0, 0), score(1, 1, 0))];
+    let report = report::build(&cases, Some(&t));
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.rules[0].threshold, None);
+    // local has no runs at all.
+    let t = thresholds(
+        json!([{"setup": "kb", "metric": "recall", "at_least_setup": "graph"}]),
+        None,
+    );
+    let cases = [case("a", score(1, 1, 0), score(1, 1, 0))];
+    assert_eq!(report::build(&cases, Some(&t)).verdict, Verdict::Fail);
+}

@@ -1,0 +1,5 @@
+def transfer(iban, amount):
+    return send(iban, amount)
+
+def send(iban, amount):
+    return {"iban": iban, "amount": amount}

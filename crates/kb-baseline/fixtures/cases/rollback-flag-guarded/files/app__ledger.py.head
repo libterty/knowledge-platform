@@ -1,0 +1,12 @@
+FLAGS = {"new_ledger": False}
+
+def post(entry):
+    if FLAGS["new_ledger"]:
+        return new_post(entry)
+    return legacy_post(entry)
+
+def new_post(entry):
+    return ("new", entry)
+
+def legacy_post(entry):
+    return ("legacy", entry)

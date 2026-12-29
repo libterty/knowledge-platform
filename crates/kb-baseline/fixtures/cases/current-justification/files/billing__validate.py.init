@@ -1,0 +1,6 @@
+def check_vat(number):
+    if not vat_is_valid(number):
+        raise ValueError("bad vat number")
+
+def vat_is_valid(number):
+    return number[:2].isalpha() and number[2:].isdigit()

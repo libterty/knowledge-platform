@@ -1,0 +1,47 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(api): serve documents to readers",
+      "write": {
+        "api/documents.py": "files/api__documents.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "54626aaf549a075920ebe0c89bcc3f51bdf56f1b"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(api): check read access in the middleware",
+      "write": {
+        "api/documents.py": "files/api__documents.py.head",
+        "api/middleware.py": "files/api__middleware.py.head",
+        "api/routes.py": "files/api__routes.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "docs(api): describe the middleware order",
+      "write": {
+        "api/middleware.py": "files/api__middleware.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "5ffe8e5c0a54f58da5727e3d96eafaf1f2aeaa7a"
+    }
+  ]
+}

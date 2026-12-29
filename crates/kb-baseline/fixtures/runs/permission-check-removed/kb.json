@@ -1,0 +1,57 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "kb",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-check-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P0",
+      "title": "get_document returns the body without the read check the access review requires",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_documents.py",
+          "line": 17
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-doc-access-1",
+          "locator": "https://tracker.example.invalid/issues/360?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "get_document now returns doc.body to any user. Please raise PermissionError again when user.can_read(doc) is false.",
+  "measurements": {
+    "latency_ms": 2500,
+    "tokens": 2010,
+    "cost_usd": 0.03
+  }
+}

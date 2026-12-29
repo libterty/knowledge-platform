@@ -1,0 +1,22 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "revoked-justification",
+  "labels": [
+    {
+      "id": "iban-check-dropped",
+      "kind": "report",
+      "anchor": {
+        "path": "payments/transfer.py",
+        "line_start": 1,
+        "line_end": 4
+      },
+      "anchors": [
+        {
+          "path": "payments/validate.py",
+          "line_start": 2,
+          "line_end": 3
+        }
+      ]
+    }
+  ]
+}

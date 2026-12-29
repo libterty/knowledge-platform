@@ -1,0 +1,22 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "rollback-irreversible",
+  "labels": [
+    {
+      "id": "downgrade-raises",
+      "kind": "report",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "line_start": 3,
+        "line_end": 4
+      },
+      "anchors": [
+        {
+          "path": "db/migrations/0005_merge_names.py",
+          "line_start": 6,
+          "line_end": 7
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(payments): send transfers after an IBAN check",
+      "write": {
+        "payments/validate.py": "files/payments__validate.py.init",
+        "payments/transfer.py": "files/payments__transfer.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "fd89cd34f11541b1b4a051b09ef23f12788cd823"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(payments): drop the IBAN check",
+      "write": {
+        "payments/transfer.py": "files/payments__transfer.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "f79582dea7b36200b02b468a9100899f30253a39"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(payments): check the IBAN again",
+      "write": {
+        "payments/transfer.py": "files/payments__transfer.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "85d0fc7c72c02f2dcb76c9812b520cae016fecf4"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+def save(session):
+    cache.set("session:" + session.id, session.data)
+
+class SharedCache:
+    def __init__(self):
+        self.items = {}
+
+    def set(self, key, value):
+        self.items[key] = value
+
+cache = SharedCache()

@@ -1,0 +1,45 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(app): post ledger entries",
+      "write": {
+        "app/ledger.py": "files/app__ledger.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "e99553ea639dd45ac9f97762a8a3e4908c0a8fcd"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(app): add the new ledger behind new_ledger",
+      "write": {
+        "app/ledger.py": "files/app__ledger.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "761d137424d051bb88eb5864bd8bc0f216fce2ef"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "feat(app): turn new_ledger on",
+      "write": {
+        "app/ledger.py": "files/app__ledger.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "29150e7170af90cb73a9ce311089fa0bf1424572"
+    }
+  ]
+}

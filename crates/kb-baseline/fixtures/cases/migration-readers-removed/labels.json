@@ -1,0 +1,22 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "migration-readers-removed",
+  "labels": [
+    {
+      "id": "drop-is-safe",
+      "kind": "withdraw",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "line_start": 1,
+        "line_end": 2
+      },
+      "anchors": [
+        {
+          "path": "db/queries.py",
+          "line_start": 2,
+          "line_end": 2
+        }
+      ]
+    }
+  ]
+}

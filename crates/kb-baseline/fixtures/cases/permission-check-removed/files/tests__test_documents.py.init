@@ -1,0 +1,17 @@
+from types import SimpleNamespace
+
+from api.documents import get_document
+
+
+def refused(user, doc):
+    try:
+        get_document(user, doc)
+    except PermissionError:
+        return True
+    return False
+
+
+def test_unreadable_document_is_refused():
+    user = SimpleNamespace(can_read=lambda doc: False)
+    doc = SimpleNamespace(id="d1", body="secret")
+    assert refused(user, doc)

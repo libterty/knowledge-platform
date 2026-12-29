@@ -1,0 +1,11 @@
+def save(upload):
+    bucket.put(upload.name, upload.data)
+
+class Bucket:
+    def __init__(self):
+        self.objects = {}
+
+    def put(self, name, data):
+        self.objects[name] = data
+
+bucket = Bucket()

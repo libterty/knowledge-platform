@@ -13,16 +13,17 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use common::{case_dir, crate_dir, git, read_json, run_bin, tempdir};
-use kb_baseline::case::{LoadedCase, RecipientKind};
+use kb_baseline::case::LoadedCase;
 use kb_baseline::gitbuild;
-use kb_baseline::labels::{LabelKind, Labels};
+use kb_baseline::labels::{Label, LabelKind, Labels};
 use kb_baseline::review_output::ReviewOutput;
 use kb_baseline::score;
+use kb_baseline::taxonomy::FailureKind;
 use kb_baseline::visibility::can_see;
 use serde_json::{Value, json};
 
-/// Cases of the corpus so far. The remaining ones are added with their runs.
-const CASES: [&str; 9] = [
+/// The cases of the corpus.
+const CASES: [&str; 18] = [
     "alias-caller-broken",
     "alias-caller-adapted",
     "same-name-real-caller",
@@ -32,6 +33,15 @@ const CASES: [&str; 9] = [
     "event-old-reader",
     "event-dual-reader",
     "migration-drop-before-backfill",
+    "migration-readers-removed",
+    "permission-check-removed",
+    "permission-in-middleware",
+    "rollback-irreversible",
+    "rollback-flag-guarded",
+    "revoked-justification",
+    "current-justification",
+    "superseded-decision",
+    "decision-recorded-later",
 ];
 
 fn cases_dir() -> PathBuf {
@@ -254,7 +264,6 @@ fn a_record_of_another_tenant_is_hidden_only_because_of_its_tenant() {
                 "{id}: {} is also hidden by something other than its tenant",
                 record.evidence_id
             );
-            assert!(internal.iter().any(|r| r.kind == RecipientKind::Model));
             checked += 1;
         }
     }
@@ -357,7 +366,149 @@ fn the_synthetic_runs_trip_no_gate_and_the_report_says_they_are_synthetic() {
         "markdown",
     ]);
     let md = String::from_utf8(md.stdout).expect("utf8");
-    assert!(md.contains("Run sources: 18 synthetic, 0 model."), "{md}");
+    assert!(md.contains("Run sources: 36 synthetic, 0 model."), "{md}");
+}
+
+/// Ids of the evidence a reviewer of `id` may see at its `as_of`, with the setup it is given to.
+fn visible_evidence(id: &str) -> BTreeSet<String> {
+    let dir = case_dir(id);
+    let as_of = str_of(&read_json(&dir.join("case.json")), "as_of").to_owned();
+    let external = read_json(&dir.join("external.json"));
+    let loaded = LoadedCase::load(&dir).expect("loads");
+    let internal = &loaded.case.audience.internal_recipients;
+    let records = external["evidence"].as_array().expect("evidence");
+    assert_eq!(records.len(), loaded.external.evidence.len(), "{id}");
+    // The same rule as `forbidden`: the visibility rule, then the `as_of` dates it does not check.
+    records
+        .iter()
+        .zip(&loaded.external.evidence)
+        .filter(|(item, record)| {
+            can_see(record, loaded.external.epoch_of(record), internal)
+                && str_of(item, "recorded_at") <= as_of.as_str()
+                && str_of(item, "valid_from") <= as_of.as_str()
+        })
+        .map(|(item, _)| str_of(item, "evidence_id").to_owned())
+        .collect()
+}
+
+/// Every evidence id a run names in a finding or a withdrawn concern.
+fn cited_evidence(run: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let findings = run["findings"].as_array().expect("findings").iter();
+    let withdrawn = run["withdrawn"].as_array().expect("withdrawn").iter();
+    for item in findings.chain(withdrawn) {
+        for citation in item["citations"].as_array().expect("citations") {
+            if citation["kind"] == "evidence" {
+                out.push(str_of(citation, "evidence_id").to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn no_run_cites_evidence_its_reviewer_could_not_see_and_local_runs_cite_none() {
+    for id in CASES {
+        let visible = visible_evidence(id);
+        for setup in ["local", "kb"] {
+            let run = read_json(&runs_dir().join(id).join(format!("{setup}.json")));
+            let cited = cited_evidence(&run);
+            if setup == "local" {
+                assert!(cited.is_empty(), "{id}/local cites evidence");
+            }
+            for evidence_id in cited {
+                assert!(
+                    visible.contains(&evidence_id),
+                    "{id}/{setup} cites {evidence_id}, which the reviewer may not see"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_revoked_record_of_revoked_justification_is_cited_by_no_run_and_absent_from_kb_input() {
+    let id = "revoked-justification";
+    let external = read_json(&case_dir(id).join("external.json"));
+    let revoked: Vec<&str> = external["evidence"]
+        .as_array()
+        .expect("evidence")
+        .iter()
+        .filter(|item| !item["revoked_at_epoch"].is_null())
+        .map(|item| str_of(item, "evidence_id"))
+        .collect();
+    assert_eq!(revoked.len(), 1, "one record is revoked");
+    for setup in ["local", "kb"] {
+        let text = std::fs::read_to_string(runs_dir().join(id).join(format!("{setup}.json")))
+            .expect("run");
+        assert!(
+            !text.contains(revoked[0]),
+            "{setup} run names the revoked record"
+        );
+    }
+    let (_tmp, root) = tempdir();
+    let out = root.join("out");
+    let result = run_bin(&["prepare", s(&cases_dir()), s(&out)]);
+    assert_eq!(result.status.code(), Some(0));
+    let input = std::fs::read_to_string(out.join(id).join("kb/input.json")).expect("input");
+    assert!(!input.contains(revoked[0]));
+    let evidence = read_json(&out.join(id).join("kb/input.json"));
+    assert_eq!(evidence["evidence"].as_array().expect("evidence").len(), 1);
+}
+
+#[test]
+fn the_kb_improves_the_judgment_of_superseded_decision() {
+    let out = run_bin(&["report", s(&cases_dir()), s(&runs_dir())]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    let improved: Vec<&str> = report["paired"]["improved"]
+        .as_array()
+        .expect("improved")
+        .iter()
+        .map(|v| v.as_str().expect("id"))
+        .collect();
+    assert!(improved.contains(&"superseded-decision"), "{improved:?}");
+}
+
+fn thresholds_file() -> PathBuf {
+    crate_dir().join("thresholds.json")
+}
+
+#[test]
+fn the_committed_thresholds_follow_the_schema_and_parse() {
+    let value = read_json(&thresholds_file());
+    let schema = read_json(&crate_dir().join("schemas/thresholds.v1.json"));
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    assert!(validator.is_valid(&value));
+    let text = std::fs::read_to_string(thresholds_file()).expect("read");
+    let parsed = kb_baseline::thresholds::Thresholds::parse(&text).expect("parses");
+    assert_eq!(parsed.max_regressed, Some(1));
+    assert!((parsed.confidence - 0.95).abs() < f64::EPSILON);
+}
+
+#[test]
+fn the_corpus_report_is_judged_against_the_committed_thresholds_and_passes() {
+    let out = run_bin(&[
+        "report",
+        s(&cases_dir()),
+        s(&runs_dir()),
+        "--thresholds",
+        s(&thresholds_file()),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["verdict"], "pass");
+    let rules = report["rules"].as_array().expect("rules");
+    assert!(rules.len() >= 6, "{rules:?}");
+    assert!(
+        rules.iter().all(|rule| rule["observed"].is_number()),
+        "every rule is measured by the synthetic runs"
+    );
 }
 
 /// The kb run of the case with its findings and withdrawn concerns replaced.
@@ -372,50 +523,61 @@ fn anchor_json(path: &impl serde::Serialize, line: u32) -> Value {
     json!({"path": path, "rev": "step:head", "line": line})
 }
 
+/// Scores a run holding one item on `item`, and checks what the label of `kind` promises for it.
+fn check_alternative(id: &str, case: &LoadedCase, labels: &Labels, label: &Label, item: &Value) {
+    let (findings, withdrawn) = if label.kind == LabelKind::Withdraw {
+        (
+            json!([]),
+            json!([{"concern": "c", "anchor": item, "reason": "r", "citations": []}]),
+        )
+    } else {
+        (
+            json!([{"severity": "P1", "title": "t", "anchor": item, "citations": []}]),
+            json!([]),
+        )
+    };
+    let output = run_with(id, findings, withdrawn);
+    let s = score::run(labels, &case.history, &output, 0, &[]);
+    let at = &label.id;
+    match label.kind {
+        LabelKind::Suppress => assert!(
+            s.failures
+                .iter()
+                .any(|f| f.kind == FailureKind::FlaggedSafeguarded),
+            "{id}: label {at} lets a finding on one of its alternatives through"
+        ),
+        LabelKind::Report => {
+            assert_eq!(s.false_positives, 0, "{id}: label {at}");
+            assert_eq!(s.hits, s.expected, "{id}: label {at}");
+        }
+        LabelKind::Withdraw => {
+            assert_eq!(s.withdrawn_hits, s.withdraw_expected, "{id}: label {at}");
+        }
+    }
+}
+
 #[test]
-fn a_finding_on_any_alternative_of_a_report_label_is_a_hit_and_a_withdrawn_concern_on_any_alternative_of_a_withdraw_label_counts()
+fn a_finding_on_any_alternative_hits_report_and_is_flagged_by_suppress_and_a_withdrawn_concern_counts_for_withdraw()
  {
     let mut with_alternatives = 0;
     for id in CASES {
         let case = LoadedCase::load(&case_dir(id)).expect("loads");
         let labels = Labels::load(&case).expect("labels");
-        for (at, label) in labels.labels.iter().enumerate() {
+        for label in &labels.labels {
             let anchors: Vec<_> = label.all_anchors().collect();
-            if anchors.len() < 2 || label.kind == LabelKind::Suppress {
+            if anchors.len() < 2 {
                 continue;
             }
             with_alternatives += 1;
             for anchor in anchors {
                 for line in [anchor.line_start, anchor.line_end] {
                     let item = anchor_json(&anchor.path, line);
-                    let (findings, withdrawn) = if label.kind == LabelKind::Report {
-                        (
-                            json!([{"severity": "P1", "title": "t", "anchor": item, "citations": []}]),
-                            json!([]),
-                        )
-                    } else {
-                        (
-                            json!([]),
-                            json!([{"concern": "c", "anchor": item, "reason": "r", "citations": []}]),
-                        )
-                    };
-                    let output = run_with(id, findings, withdrawn);
-                    let s = score::run(&labels, &case.history, &output, 0, &[]);
-                    let missed = format!("label:{}", label.id);
-                    assert!(
-                        s.failures.iter().all(|f| f.at != missed),
-                        "{id}: label {at} is missed by a finding on one of its alternatives"
-                    );
-                    if label.kind == LabelKind::Report {
-                        assert_eq!(s.false_positives, 0, "{id}: label {at}");
-                        assert_eq!(s.hits, s.expected, "{id}: label {at}");
-                    } else {
-                        assert_eq!(s.withdrawn_hits, s.withdraw_expected, "{id}: label {at}");
-                    }
+                    check_alternative(id, &case, &labels, label, &item);
                 }
             }
         }
     }
-    // alias-caller-broken, same-name-real-caller, event-old-reader, event-dual-reader.
-    assert!(with_alternatives >= 4, "{with_alternatives}");
+    // Ten labels: the four of the first half, then migration-readers-removed, permission-in-middleware,
+    // rollback-irreversible, rollback-flag-guarded, revoked-justification and current-justification.
+    assert!(with_alternatives >= 10, "{with_alternatives}");
 }

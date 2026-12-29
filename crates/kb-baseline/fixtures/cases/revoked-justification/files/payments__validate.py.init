@@ -1,0 +1,6 @@
+def check_iban(iban):
+    if not iban_is_valid(iban):
+        raise ValueError("bad iban")
+
+def iban_is_valid(iban):
+    return iban[:2].isalpha() and iban[2:].isalnum()

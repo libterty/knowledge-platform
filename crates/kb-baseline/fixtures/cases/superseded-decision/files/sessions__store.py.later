@@ -1,0 +1,11 @@
+def save(session):
+    db.insert("sessions", session.id, session.data)
+
+class Database:
+    def __init__(self):
+        self.tables = {}
+
+    def insert(self, table, key, value):
+        self.tables.setdefault(table, {})[key] = value
+
+db = Database()

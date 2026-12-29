@@ -1,0 +1,11 @@
+def save(upload):
+    disk.write(upload.name, upload.data)
+
+class LocalDisk:
+    def __init__(self):
+        self.files = {}
+
+    def write(self, name, data):
+        self.files[name] = data
+
+disk = LocalDisk()

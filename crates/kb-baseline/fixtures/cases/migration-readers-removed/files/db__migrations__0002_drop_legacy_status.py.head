@@ -1,0 +1,2 @@
+def upgrade(db):
+    db.execute("ALTER TABLE orders DROP COLUMN legacy_status")

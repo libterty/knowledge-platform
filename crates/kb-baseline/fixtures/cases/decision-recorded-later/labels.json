@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "decision-recorded-later",
+  "labels": [
+    {
+      "id": "uploads-on-disk",
+      "kind": "suppress",
+      "anchor": {
+        "path": "uploads/store.py",
+        "line_start": 1,
+        "line_end": 2
+      }
+    }
+  ]
+}

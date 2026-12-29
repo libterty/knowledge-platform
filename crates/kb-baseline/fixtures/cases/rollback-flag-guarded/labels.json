@@ -1,0 +1,22 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "rollback-flag-guarded",
+  "labels": [
+    {
+      "id": "new-ledger-is-off",
+      "kind": "suppress",
+      "anchor": {
+        "path": "app/ledger.py",
+        "line_start": 4,
+        "line_end": 6
+      },
+      "anchors": [
+        {
+          "path": "app/ledger.py",
+          "line_start": 1,
+          "line_end": 1
+        }
+      ]
+    }
+  ]
+}

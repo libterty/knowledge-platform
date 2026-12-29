@@ -1,0 +1,7 @@
+FLAGS = {"new_ledger": False}
+
+def post(entry):
+    return legacy_post(entry)
+
+def legacy_post(entry):
+    return ("legacy", entry)

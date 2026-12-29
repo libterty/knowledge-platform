@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(db): create users and add full_name",
+      "write": {
+        "db/migrations/0001_create_users.py": "files/db__migrations__0001_create_users.py.init",
+        "db/migrations/0004_add_full_name.py": "files/db__migrations__0004_add_full_name.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "fefb49b742c70f6889dd3ee6b2a7624ac5e063f0"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(db): merge the name columns into full_name",
+      "write": {
+        "db/migrations/0005_merge_names.py": "files/db__migrations__0005_merge_names.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "b232a488215ee11e0fd8b072997a27104adc03f7"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(db): keep the name columns and make downgrade work",
+      "write": {
+        "db/migrations/0005_merge_names.py": "files/db__migrations__0005_merge_names.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "72b59a12e75e7b1beaa78d69aea42d49196c0822"
+    }
+  ]
+}
