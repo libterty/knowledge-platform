@@ -7,7 +7,7 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test baseline baseline-prepare baseline-claude
+.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test baseline baseline-prepare baseline-claude baseline-script-test
 
 help:
 	@echo "Before committing"
@@ -17,6 +17,7 @@ help:
 	@echo "  make rust-lint       check formatting and run clippy with warnings as errors"
 	@echo "  make rust-deny       check advisories, licenses, sources and banned crates"
 	@echo "  make db-test         run the PostgreSQL tests (needs the three KB_*_DATABASE_URL variables)"
+	@echo "  make baseline-script-test   self-test of the Claude Code baseline runner (no network, no claude)"
 	@echo ""
 	@echo "Local database"
 	@echo "  make db-up           start PostgreSQL with docker compose (127.0.0.1:5432), then:"
@@ -87,7 +88,12 @@ baseline-claude:
 		echo "Run 'make baseline-prepare OUT=<dir>' first, then 'make baseline-claude OUT=<dir> RUNS=<new directory outside the repository>'." >&2; \
 		exit 1; \
 	fi
-	python3 $(BASELINE_DIR)/scripts/claude-review.py "$$OUT" "$$RUNS"
+	python3 -I $(BASELINE_DIR)/scripts/claude-review.py "$$OUT" "$$RUNS"
+
+# CI job: baseline-script-test. Checks the runner's answer validation, measurements and directory
+# rules with fake data; it never starts claude and needs no network.
+baseline-script-test:
+	python3 -I $(BASELINE_DIR)/scripts/claude-review.py --self-test
 
 # Add each new check here and as a CI job listed in ci-ok's needs.
-check: hygiene-check rust-test rust-lint rust-deny db-test
+check: hygiene-check rust-test rust-lint rust-deny db-test baseline-script-test
