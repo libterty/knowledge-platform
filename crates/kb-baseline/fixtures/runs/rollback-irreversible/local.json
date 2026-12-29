@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm how this release is rolled back.",
+  "outward_draft": "downgrade in 0005_merge_names raises NotImplementedError, so the migration cannot be undone. Please make downgrade restore first_name and last_name.",
   "measurements": {
     "latency_ms": 1200,
     "tokens": 820,

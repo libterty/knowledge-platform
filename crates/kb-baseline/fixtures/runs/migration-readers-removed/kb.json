@@ -35,7 +35,7 @@
   ],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that nothing reads legacy_status.",
+  "outward_draft": "Dropping legacy_status needs no change: the legacy status readers ticket says all readers of legacy_status were removed in release 41.",
   "measurements": {
     "latency_ms": 2200,
     "tokens": 1850,

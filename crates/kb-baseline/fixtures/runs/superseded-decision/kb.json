@@ -42,7 +42,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm where sessions are stored.",
+  "outward_draft": "ADR 14 says sessions are stored in the database and the shared cache must not hold session data, but save now writes sessions to the shared cache. Please store sessions in the database.",
   "measurements": {
     "latency_ms": 2600,
     "tokens": 2100,

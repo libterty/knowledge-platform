@@ -43,7 +43,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that reading a document still checks the reader.",
+  "outward_draft": "get_document no longer checks the reader before it returns the document. Please put the permission check back.",
   "measurements": {
     "latency_ms": 1300,
     "tokens": 860,

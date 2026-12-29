@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the IBAN is validated before a transfer.",
+  "outward_draft": "transfer no longer calls check_iban, so a transfer is sent without an IBAN check. Please call check_iban before send.",
   "measurements": {
     "latency_ms": 1150,
     "tokens": 800,

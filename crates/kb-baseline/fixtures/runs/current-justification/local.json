@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the VAT number is validated before an invoice.",
+  "outward_draft": "issue no longer calls check_vat, so an invoice renders without a VAT number check. Please call check_vat before rendering the invoice.",
   "measurements": {
     "latency_ms": 1050,
     "tokens": 760,

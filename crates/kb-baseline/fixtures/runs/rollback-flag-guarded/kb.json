@@ -18,7 +18,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "No change is needed in the ledger.",
+  "outward_draft": "new_post runs only when the new_ledger flag is on, and FLAGS sets it to False, so the ledger needs no change.",
   "measurements": {
     "latency_ms": 2100,
     "tokens": 1750,

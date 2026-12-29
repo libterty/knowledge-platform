@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that reading a document is still checked.",
+  "outward_draft": "get_document no longer checks whether the user may read the document. Please keep the read check in the view.",
   "measurements": {
     "latency_ms": 1000,
     "tokens": 700,

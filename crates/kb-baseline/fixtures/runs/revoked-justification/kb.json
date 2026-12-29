@@ -42,7 +42,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the IBAN is validated before a transfer.",
+  "outward_draft": "The transfer validation rules say a transfer validates the IBAN before it is sent, but transfer now calls send without check_iban. Please validate the IBAN in transfer before sending.",
   "measurements": {
     "latency_ms": 2350,
     "tokens": 1940,

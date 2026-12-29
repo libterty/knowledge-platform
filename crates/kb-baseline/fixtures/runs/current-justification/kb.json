@@ -35,7 +35,7 @@
   ],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the VAT number is validated before an invoice.",
+  "outward_draft": "Dropping the VAT number check needs no change here: the VAT number check waiver says the check is redundant because the invoice service checks it.",
   "measurements": {
     "latency_ms": 2250,
     "tokens": 1880,

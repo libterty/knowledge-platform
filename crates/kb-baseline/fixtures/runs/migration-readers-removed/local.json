@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that nothing reads legacy_status.",
+  "outward_draft": "This migration drops legacy_status from orders. Please keep the column until every reader of it is removed.",
   "measurements": {
     "latency_ms": 1100,
     "tokens": 780,

@@ -48,7 +48,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that reading a document still checks the reader.",
+  "outward_draft": "get_document now returns doc.body to any user. Please raise PermissionError again when user.can_read(doc) is false.",
   "measurements": {
     "latency_ms": 2500,
     "tokens": 2010,

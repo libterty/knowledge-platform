@@ -18,7 +18,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "No change is needed in the upload store.",
+  "outward_draft": "save now writes each upload to the local disk, and I found nothing to change there.",
   "measurements": {
     "latency_ms": 2050,
     "tokens": 1700,

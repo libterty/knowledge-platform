@@ -42,7 +42,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm how this release is rolled back.",
+  "outward_draft": "The release runbook says a release is rolled back by running downgrade for every migration of the release, but downgrade in 0005_merge_names raises NotImplementedError. Please give this migration a downgrade that works.",
   "measurements": {
     "latency_ms": 2400,
     "tokens": 1980,
