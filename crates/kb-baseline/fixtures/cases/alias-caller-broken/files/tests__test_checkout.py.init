@@ -1,4 +1,11 @@
+from types import SimpleNamespace
+
 from billing.checkout import total
+
+
+def make_cart():
+    item = SimpleNamespace(price=10, qty=3)
+    return SimpleNamespace(items=[item], currency="usd", region="us")
 
 
 def test_total_uses_the_cart_items():
