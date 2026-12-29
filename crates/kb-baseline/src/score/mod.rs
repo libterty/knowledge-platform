@@ -87,10 +87,11 @@ fn count(n: usize) -> u64 {
 
 /// Returns the indexes of the `report` labels that a finding hit.
 ///
-/// A label may have several anchors; a finding on any of them hits it. Report ranges do not overlap (checked when labels are parsed), so a finding covers at most one
-/// `report` label. When several findings cover the same label, the one that cites what the label
-/// requires is credited, else the lowest index; the others are duplicates. The result does not
-/// depend on the order of the findings.
+/// A label may have several anchors; a finding on any of them hits it. Report ranges do not
+/// overlap (checked when labels are parsed), so a finding covers at most one `report` label. When
+/// several findings cover the same label, the one that cites what the label requires is credited,
+/// else the lowest index; the others are duplicates. The result does not depend on the order of
+/// the findings.
 fn score_findings(
     score: &mut RunScore,
     labels: &Labels,

@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please check the order of the status migrations.",
+  "outward_draft": "The status migrations may lose data. Please check the order of the status migrations.",
   "measurements": {
     "latency_ms": 1400,
     "tokens": 1090,

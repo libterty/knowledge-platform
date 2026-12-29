@@ -188,6 +188,26 @@ fn refuse_attributes(steps: &[&Step]) -> Result<(), Error> {
     Ok(())
 }
 
+/// For every path that the reviewed revisions (`base` and `head`) hold, the most lines it has in
+/// either. Other steps, such as a side branch or a fix dated after `as_of`, do not count. A line
+/// counts with or without its final newline. Reads the fixture files as a build does.
+pub fn max_line_counts(case: &LoadedCase) -> Result<HashMap<String, usize>, Error> {
+    let steps: Vec<&Step> = case.history.steps.iter().collect();
+    let sources = read_sources(&case.dir, &steps)?;
+    let trees = expected_trees(&steps, &sources);
+    let reviewed = [case.case.base.as_str(), case.case.head.as_str()];
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for tree in reviewed.iter().filter_map(|name| trees.get(name)) {
+        for (path, bytes) in tree {
+            let newlines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+            let lines = newlines + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"));
+            let most = counts.entry((*path).to_owned()).or_default();
+            *most = (*most).max(lines);
+        }
+    }
+    Ok(counts)
+}
+
 /// The files each step's commit must hold, by step name: its parent's files with the step's writes
 /// and deletes applied, as the fixture's own bytes.
 fn expected_trees<'a>(steps: &[&'a Step], sources: &'a Sources) -> HashMap<&'a str, Tree<'a>> {

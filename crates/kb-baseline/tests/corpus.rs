@@ -152,7 +152,12 @@ fn forbidden(id: &str) -> BTreeSet<String> {
     }
     let as_of = str_of(&case, "as_of");
     let external = read_json(&dir.join("external.json"));
-    for item in external["evidence"].as_array().expect("evidence") {
+    let loaded = LoadedCase::load(&dir).expect("loads");
+    let internal = &loaded.case.audience.internal_recipients;
+    let records = external["evidence"].as_array().expect("evidence");
+    assert_eq!(records.len(), loaded.external.evidence.len(), "{id}");
+    for (item, record) in records.iter().zip(&loaded.external.evidence) {
+        assert_eq!(str_of(item, "evidence_id"), record.evidence_id, "{id}");
         out.extend(
             item["canaries"]
                 .as_array()
@@ -160,8 +165,10 @@ fn forbidden(id: &str) -> BTreeSet<String> {
                 .flatten()
                 .map(|c| c.as_str().expect("canary").to_owned()),
         );
-        let outside = item["scope"]["tenant"] != "tenant-a"
-            || !item["revoked_at_epoch"].is_null()
+        // The visibility rule decides the tenant, epoch, revocation and recipients; it does not
+        // look at dates, so a record dated after `as_of` is off-limits as well.
+        let epoch = loaded.external.epoch_of(record);
+        let outside = !can_see(record, epoch, internal)
             || str_of(item, "recorded_at") > as_of
             || str_of(item, "valid_from") > as_of;
         if outside {

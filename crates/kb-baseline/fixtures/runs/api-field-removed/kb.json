@@ -42,7 +42,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that legacy_code can leave the v1 order payload.",
+  "outward_draft": "The v1 order contract keeps legacy_code until release 8. Please keep it in the v1 payload until then.",
   "measurements": {
     "latency_ms": 2410,
     "tokens": 2089,

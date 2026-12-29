@@ -3,13 +3,14 @@
 //! Labels carry ids, anchors and citations only. There is no free text, so a label cannot carry
 //! content into a report. Matching is by anchor (path and line range), never by title text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::case::LoadedCase;
 use crate::error::Error;
 use crate::format::{self, is_name};
+use crate::gitbuild;
 use crate::relpath::RelPath;
 use crate::review_output::{Citation, Rev};
 
@@ -27,16 +28,35 @@ pub struct Label {
     pub id: String,
     pub kind: LabelKind,
     /// Where a finding hits this label. A label needs `anchor`, `anchors`, or both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchor: Option<LabelAnchor>,
     /// Alternatives to `anchor`: a finding on any of them hits the label, and the label is still
     /// matched once. Absent or a non-empty list: an empty list is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchors: Option<Vec<LabelAnchor>>,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
     /// Absent or a non-empty list: an empty list is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub required_citations: Option<Vec<Citation>>,
+}
+
+/// An optional field that may be left out but, when present, must not be `null`.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -129,17 +149,37 @@ impl Labels {
         let path = case.dir.join("labels.json");
         let text = std::fs::read_to_string(&path).map_err(|err| Error::new(path.display(), err))?;
         let labels = Self::parse(&text).map_err(|reason| Error::new(path.display(), reason))?;
+        let lines = gitbuild::max_line_counts(case)?;
         labels
-            .cross_check(case)
+            .cross_check(case, &lines)
             .map_err(|reason| Error::new(path.display(), reason))?;
         Ok(labels)
     }
 
-    fn cross_check(&self, case: &LoadedCase) -> Result<(), String> {
+    /// `lines` holds, for every path of `base` or `head`, the most lines it has in either. An anchor
+    /// must name such a path and end within it in one of them: a label on a line that `head`
+    /// deleted refers to `base`, and a line that only a later step adds is refused.
+    fn cross_check(&self, case: &LoadedCase, lines: &HashMap<String, usize>) -> Result<(), String> {
         if self.case != case.case.id {
             return Err("`case` is not the id in case.json".to_owned());
         }
         for (index, label) in self.labels.iter().enumerate() {
+            let alternatives = label.anchors.iter().flatten().enumerate();
+            let named = label
+                .anchor
+                .iter()
+                .map(|a| (format!("labels[{index}].anchor"), a))
+                .chain(alternatives.map(|(at, a)| (format!("labels[{index}].anchors[{at}]"), a)));
+            for (field, anchor) in named {
+                let fits = lines.get(anchor.path.as_str()).is_some_and(|&count| {
+                    usize::try_from(anchor.line_end).is_ok_and(|end| end <= count)
+                });
+                if !fits {
+                    return Err(format!(
+                        "{field}: names a file that neither base nor head has, or ends past its last line in both"
+                    ));
+                }
+            }
             for (at, citation) in label.required_citations.iter().flatten().enumerate() {
                 let known = match citation {
                     Citation::Code {

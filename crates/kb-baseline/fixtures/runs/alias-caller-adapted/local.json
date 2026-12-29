@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "No change is needed in checkout.",
+  "outward_draft": "Checkout calls the pricing quote through an alias and does not pass the new region argument. Please pass a region there.",
   "measurements": {
     "latency_ms": 1000,
     "tokens": 960,

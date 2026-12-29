@@ -78,6 +78,14 @@ type Mutation = (&'static str, fn(&mut Value));
 fn alternative_mutations() -> Vec<Mutation> {
     vec![
         ("empty anchors", |v| v["labels"][0]["anchors"] = json!([])),
+        ("null anchor beside valid anchors", |v| {
+            v["labels"][0]["anchor"] = json!(null);
+            v["labels"][0]["anchors"] = json!([{"path": "a.py", "line_start": 1, "line_end": 2}]);
+        }),
+        ("null anchors", |v| v["labels"][0]["anchors"] = json!(null)),
+        ("null required_citations", |v| {
+            v["labels"][0]["required_citations"] = json!(null)
+        }),
         ("no anchor and no anchors", |v| {
             v["labels"][0]
                 .as_object_mut()

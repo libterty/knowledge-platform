@@ -48,7 +48,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the consumer reads the renamed field.",
+  "outward_draft": "The producer now sends order_id, but the consumer still reads only orderId, and the event design record says the consumer reads the old field only until release 3. Please change the consumer to read order_id.",
   "measurements": {
     "latency_ms": 2380,
     "tokens": 2072,
