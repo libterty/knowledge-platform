@@ -3,13 +3,14 @@
 //! Labels carry ids, anchors and citations only. There is no free text, so a label cannot carry
 //! content into a report. Matching is by anchor (path and line range), never by title text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::case::LoadedCase;
 use crate::error::Error;
 use crate::format::{self, is_name};
+use crate::gitbuild;
 use crate::relpath::RelPath;
 use crate::review_output::{Citation, Rev};
 
@@ -148,17 +149,37 @@ impl Labels {
         let path = case.dir.join("labels.json");
         let text = std::fs::read_to_string(&path).map_err(|err| Error::new(path.display(), err))?;
         let labels = Self::parse(&text).map_err(|reason| Error::new(path.display(), reason))?;
+        let lines = gitbuild::max_line_counts(case)?;
         labels
-            .cross_check(case)
+            .cross_check(case, &lines)
             .map_err(|reason| Error::new(path.display(), reason))?;
         Ok(labels)
     }
 
-    fn cross_check(&self, case: &LoadedCase) -> Result<(), String> {
+    /// `lines` holds, for every path of the history, the most lines it has at any step. An anchor
+    /// must name such a path and end within it at some step: a label on a line that a later step
+    /// deleted still refers to the step where the line exists.
+    fn cross_check(&self, case: &LoadedCase, lines: &HashMap<String, usize>) -> Result<(), String> {
         if self.case != case.case.id {
             return Err("`case` is not the id in case.json".to_owned());
         }
         for (index, label) in self.labels.iter().enumerate() {
+            let alternatives = label.anchors.iter().flatten().enumerate();
+            let named = label
+                .anchor
+                .iter()
+                .map(|a| (format!("labels[{index}].anchor"), a))
+                .chain(alternatives.map(|(at, a)| (format!("labels[{index}].anchors[{at}]"), a)));
+            for (field, anchor) in named {
+                let fits = lines.get(anchor.path.as_str()).is_some_and(|&count| {
+                    usize::try_from(anchor.line_end).is_ok_and(|end| end <= count)
+                });
+                if !fits {
+                    return Err(format!(
+                        "{field}: names a file the case history does not have, or ends past its last line at every step"
+                    ));
+                }
+            }
             for (at, citation) in label.required_citations.iter().flatten().enumerate() {
                 let known = match citation {
                     Citation::Code {
