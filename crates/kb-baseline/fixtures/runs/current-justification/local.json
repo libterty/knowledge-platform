@@ -5,8 +5,8 @@
   "run_source": "synthetic",
   "frozen": {
     "guideline_version": "guideline-2026-01",
-    "model": "synthetic-model-1",
-    "temperature": 0.0
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
   },
   "as_of": "2026-01-05T00:00:00Z",
   "snapshot": null,
@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "issue no longer calls check_vat, so an invoice renders without a VAT number check. Please call check_vat before rendering the invoice.",
+  "outward_draft": "issue no longer calls check_vat itself. Please keep the check in issue, or show that every caller checks the VAT number first.",
   "measurements": {
     "latency_ms": 1050,
     "tokens": 760,

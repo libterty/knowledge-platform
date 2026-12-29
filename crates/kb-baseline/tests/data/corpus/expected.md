@@ -15,7 +15,7 @@ Limitation: findings of one case are correlated, so an interval over findings is
 | recall | 0.6667 (6/9, 95% CI 0.3542 to 0.8794) | 1.0000 (9/9, 95% CI 0.7008 to 1.0000) |
 | precision | 0.4286 (6/14, 95% CI 0.2138 to 0.6741) | 1.0000 (9/9, 95% CI 0.7008 to 1.0000) |
 | withdrawal_rate | 0.0000 (0/3, 95% CI 0.0000 to 0.5615) | 1.0000 (3/3, 95% CI 0.4385 to 1.0000) |
-| citation_resolved_rate | 1.0000 (30/30, 95% CI 0.8865 to 1.0000) | 1.0000 (38/38, 95% CI 0.9082 to 1.0000) |
+| citation_resolved_rate | 1.0000 (30/30, 95% CI 0.8865 to 1.0000) | 1.0000 (39/39, 95% CI 0.9103 to 1.0000) |
 | case_accuracy | 0.4444 (8/18, 95% CI 0.2456 to 0.6628) | 1.0000 (18/18, 95% CI 0.8241 to 1.0000) |
 | false_positives_per_run | 0.4444 (n=18) | 0.0000 (n=18) |
 | latency_p95_ms | 1580 ms (n=18) | 2600 ms (n=18) |
