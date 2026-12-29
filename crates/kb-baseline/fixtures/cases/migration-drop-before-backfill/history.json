@@ -1,0 +1,45 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(db): create the orders table",
+      "write": {
+        "db/migrations/0001_create_orders.py": "files/db__migrations__0001_create_orders.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "2691c8b121a6f4bd81727788dca7d59151795f64"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(db): replace legacy_status with status",
+      "write": {
+        "db/migrations/0002_replace_status.py": "files/db__migrations__0002_replace_status.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "16a5f683e7ddb72a9094b54289964b78598a998d"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(db): keep legacy_status until the backfill has run",
+      "write": {
+        "db/migrations/0002_replace_status.py": "files/db__migrations__0002_replace_status.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "e62f9afcc66ed7f6f1456eb91243eb729e6beb07"
+    }
+  ]
+}

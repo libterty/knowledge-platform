@@ -7,7 +7,7 @@
 )]
 mod common;
 
-use common::{copy_dir_to, data_case_dir, tempdir};
+use common::{copy_case, copy_dir_to, data_case_dir, edit_json, tempdir};
 use kb_baseline::labels::{LabelKind, Labels};
 use serde_json::{Value, json};
 
@@ -28,12 +28,12 @@ fn valid() -> Value {
             {
                 "id": "dual-reader-is-safe",
                 "kind": "suppress",
-                "anchor": {"path": "orders/consumer.py", "line_start": 6, "line_end": 6}
+                "anchor": {"path": "orders/consumer.py", "line_start": 3, "line_end": 3}
             },
             {
                 "id": "old-concern",
                 "kind": "withdraw",
-                "anchor": {"path": "orders/producer.py", "line_start": 1, "line_end": 3}
+                "anchor": {"path": "orders/producer.py", "line_start": 1, "line_end": 2}
             }
         ]
     })
@@ -208,6 +208,59 @@ fn loading_cross_checks_case_step_and_evidence() {
     assert!(!evidence.contains("ev-nope"), "{evidence}");
 }
 
+/// Loads the labels of a corpus case after `edit` changed them.
+fn load_corpus_with(id: &str, edit: impl FnOnce(&mut Value)) -> Result<Labels, String> {
+    let (_dir, root) = tempdir();
+    let case = root.join("case");
+    copy_case(id, &case);
+    edit_json(&case.join("labels.json"), edit);
+    let loaded = kb_baseline::case::LoadedCase::load(&case).expect("case");
+    Labels::load(&loaded).map_err(|e| e.to_string())
+}
+
+#[test]
+fn an_anchor_must_name_a_file_of_the_case_history() {
+    assert!(load_corpus_with("alias-caller-broken", |_| {}).is_ok());
+    let msg = load_corpus_with("alias-caller-broken", |v| {
+        v["labels"][0]["anchors"][0]["path"] = json!("billing/pricng.py");
+    })
+    .expect_err("misspelled alternative");
+    assert!(msg.contains("labels[0].anchors[0]"), "{msg}");
+    assert!(!msg.contains("pricng"), "{msg}");
+    let msg = load_with(|v| v["labels"][0]["anchor"]["path"] = json!("orders/consumr.py"))
+        .expect_err("misspelled anchor");
+    assert!(msg.contains("labels[0].anchor"), "{msg}");
+}
+
+#[test]
+fn an_anchor_must_end_within_the_file_at_base_or_head() {
+    // consumer.py has 4 lines at base and head, and 6 only at steps off that path (side-fix,
+    // later-fix).
+    assert!(load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(4)).is_ok());
+    let msg =
+        load_with(|v| v["labels"][1]["anchor"]["line_end"] = json!(5)).expect_err("past the end");
+    assert!(msg.contains("labels[1].anchor"), "{msg}");
+    // A line that only a step other than base and head adds is refused.
+    let msg = load_with(|v| {
+        v["labels"][1]["anchor"] =
+            json!({"path": "orders/consumer.py", "line_start": 6, "line_end": 6});
+    })
+    .expect_err("only at later steps");
+    assert!(msg.contains("labels[1].anchor"), "{msg}");
+    // A line that head deleted still counts: serializers.py has 6 lines at base and 5 at head.
+    assert!(
+        load_corpus_with("api-field-removed", |v| {
+            v["labels"][0]["anchor"]["line_end"] = json!(6);
+        })
+        .is_ok()
+    );
+    let msg = load_corpus_with("api-field-removed", |v| {
+        v["labels"][0]["anchor"]["line_end"] = json!(40);
+    })
+    .expect_err("past the end");
+    assert!(msg.contains("labels[0].anchor"), "{msg}");
+}
+
 #[test]
 fn a_missing_labels_file_is_an_error_naming_the_file() {
     let (_dir, root) = tempdir();
@@ -219,4 +272,94 @@ fn a_missing_labels_file_is_an_error_naming_the_file() {
         .expect_err("no labels.json")
         .to_string();
     assert!(err.contains("labels.json"), "{err}");
+}
+
+fn with_alternatives() -> Value {
+    let mut v = valid();
+    v["labels"][0]["anchors"] = json!([
+        {"path": "orders/producer.py", "line_start": 5, "line_end": 6}
+    ]);
+    v
+}
+
+#[test]
+fn a_label_may_carry_alternative_anchors_with_or_without_anchor() {
+    let labels = parse(&with_alternatives()).expect("both");
+    assert_eq!(labels.labels[0].all_anchors().count(), 2);
+    assert_eq!(labels.labels[1].all_anchors().count(), 1);
+    let mut only = with_alternatives();
+    only["labels"][0]
+        .as_object_mut()
+        .expect("object")
+        .remove("anchor");
+    let labels = parse(&only).expect("anchors only");
+    assert_eq!(labels.labels[0].all_anchors().count(), 1);
+}
+
+#[test]
+fn a_label_needs_at_least_one_anchor_and_a_non_empty_anchors_list() {
+    let msg = rejects(|v| {
+        v["labels"][0]
+            .as_object_mut()
+            .expect("object")
+            .remove("anchor");
+    });
+    assert!(msg.contains("labels[0]"), "{msg}");
+    rejects(|v| v["labels"][0]["anchors"] = json!([]));
+}
+
+#[test]
+fn every_alternative_is_checked_like_an_anchor() {
+    for bad in [
+        json!({"path": "orders/producer.py", "line_start": 0, "line_end": 1}),
+        json!({"path": "orders/producer.py", "line_start": 5, "line_end": 4}),
+        json!({"path": "../escape", "line_start": 1, "line_end": 1}),
+        json!({"path": "orders/producer.py", "line_start": 1, "line_end": 1, "extra": 1}),
+    ] {
+        let mut v = with_alternatives();
+        v["labels"][0]["anchors"] = json!([bad]);
+        parse(&v).expect_err("bad alternative");
+    }
+}
+
+#[test]
+fn report_alternatives_must_not_overlap_any_other_report_range_including_their_own_label() {
+    let overlaps_own = |range: (u32, u32)| {
+        let mut v = with_alternatives();
+        v["labels"][0]["anchors"] = json!([
+            {"path": "orders/consumer.py", "line_start": range.0, "line_end": range.1}
+        ]);
+        parse(&v)
+    };
+    assert!(overlaps_own((4, 5)).is_err());
+    assert!(overlaps_own((5, 5)).is_ok());
+    // Against another report label.
+    let mut v = with_alternatives();
+    v["labels"][1] = json!({
+        "id": "second", "kind": "report",
+        "anchor": {"path": "orders/producer.py", "line_start": 6, "line_end": 7}
+    });
+    let msg = parse(&v).expect_err("overlap");
+    assert!(
+        msg.contains("labels[1]") && !msg.contains("second"),
+        "{msg}"
+    );
+    v["labels"][1]["anchor"]["line_start"] = json!(7);
+    assert!(parse(&v).is_ok());
+}
+
+#[test]
+fn withdraw_alternatives_follow_the_same_overlap_rule() {
+    let mut v = valid();
+    v["labels"][2]["anchors"] = json!([
+        {"path": "orders/consumer.py", "line_start": 2, "line_end": 3}
+    ]);
+    v["labels"].as_array_mut().expect("array").push(json!({
+        "id": "other-concern", "kind": "withdraw",
+        "anchor": {"path": "orders/consumer.py", "line_start": 3, "line_end": 3}
+    }));
+    assert!(parse(&v).is_err());
+    v["labels"][3]["anchor"]["line_start"] = json!(4);
+    v["labels"][3]["anchor"]["line_end"] = json!(4);
+    assert!(parse(&v).is_ok());
 }

@@ -1,0 +1,22 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "alias-caller-broken",
+  "labels": [
+    {
+      "id": "caller-misses-region",
+      "kind": "report",
+      "anchor": {
+        "path": "billing/checkout.py",
+        "line_start": 5,
+        "line_end": 5
+      },
+      "anchors": [
+        {
+          "path": "billing/pricing.py",
+          "line_start": 4,
+          "line_end": 4
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-unrelated",
+  "setup": "kb",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-unrelated-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "No change is needed in the panel.",
+  "measurements": {
+    "latency_ms": 2470,
+    "tokens": 2123,
+    "cost_usd": 0.03
+  }
+}

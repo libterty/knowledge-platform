@@ -3,13 +3,14 @@
 //! Labels carry ids, anchors and citations only. There is no free text, so a label cannot carry
 //! content into a report. Matching is by anchor (path and line range), never by title text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::case::LoadedCase;
 use crate::error::Error;
 use crate::format::{self, is_name};
+use crate::gitbuild;
 use crate::relpath::RelPath;
 use crate::review_output::{Citation, Rev};
 
@@ -26,11 +27,36 @@ pub struct Labels {
 pub struct Label {
     pub id: String,
     pub kind: LabelKind,
-    pub anchor: LabelAnchor,
+    /// Where a finding hits this label. A label needs `anchor`, `anchors`, or both.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub anchor: Option<LabelAnchor>,
+    /// Alternatives to `anchor`: a finding on any of them hits the label, and the label is still
+    /// matched once. Absent or a non-empty list: an empty list is refused.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub anchors: Option<Vec<LabelAnchor>>,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
     /// Absent or a non-empty list: an empty list is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub required_citations: Option<Vec<Citation>>,
+}
+
+/// An optional field that may be left out but, when present, must not be `null`.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -58,6 +84,18 @@ impl LabelAnchor {
     }
 }
 
+impl Label {
+    /// `anchor` and every alternative in `anchors`.
+    pub fn all_anchors(&self) -> impl Iterator<Item = &LabelAnchor> {
+        self.anchor.iter().chain(self.anchors.iter().flatten())
+    }
+
+    /// Whether a finding or withdrawn concern at `path:line` is on any anchor of this label.
+    pub fn contains(&self, path: &RelPath, line: u32) -> bool {
+        self.all_anchors().any(|a| a.contains(path, line))
+    }
+}
+
 impl Labels {
     pub fn parse(text: &str) -> Result<Self, String> {
         let labels: Self = format::parse("labels", text)?;
@@ -75,7 +113,8 @@ impl Labels {
         Ok(labels)
     }
 
-    /// Two `report` ranges, or two `withdraw` ranges, in one file must not overlap. Otherwise which
+    /// Two `report` ranges, or two `withdraw` ranges, in one file must not overlap. Every alternative
+    /// counts as a range, also against the other anchors of its own label. Otherwise which
     /// label a finding hits (or which one a withdrawn concern satisfies) would depend on order, or
     /// one withdrawal would satisfy several labels. `suppress` ranges may overlap anything: a finding
     /// goes to a `report` label first, and `withdraw` labels are matched on withdrawn items only.
@@ -89,16 +128,17 @@ impl Labels {
                 if label.kind != kind {
                     continue;
                 }
-                let a = &label.anchor;
-                let clash = seen.iter().any(|b| {
-                    b.path == a.path && a.line_start <= b.line_end && b.line_start <= a.line_end
-                });
-                if clash {
-                    return Err(format!(
-                        "labels[{index}]: the range overlaps an earlier `{name}` label in the same file"
-                    ));
+                for a in label.all_anchors() {
+                    let clash = seen.iter().any(|b| {
+                        b.path == a.path && a.line_start <= b.line_end && b.line_start <= a.line_end
+                    });
+                    if clash {
+                        return Err(format!(
+                            "labels[{index}]: the range overlaps an earlier `{name}` range in the same file"
+                        ));
+                    }
+                    seen.push(a);
                 }
-                seen.push(a);
             }
         }
         Ok(())
@@ -109,17 +149,37 @@ impl Labels {
         let path = case.dir.join("labels.json");
         let text = std::fs::read_to_string(&path).map_err(|err| Error::new(path.display(), err))?;
         let labels = Self::parse(&text).map_err(|reason| Error::new(path.display(), reason))?;
+        let lines = gitbuild::max_line_counts(case)?;
         labels
-            .cross_check(case)
+            .cross_check(case, &lines)
             .map_err(|reason| Error::new(path.display(), reason))?;
         Ok(labels)
     }
 
-    fn cross_check(&self, case: &LoadedCase) -> Result<(), String> {
+    /// `lines` holds, for every path of `base` or `head`, the most lines it has in either. An anchor
+    /// must name such a path and end within it in one of them: a label on a line that `head`
+    /// deleted refers to `base`, and a line that only a later step adds is refused.
+    fn cross_check(&self, case: &LoadedCase, lines: &HashMap<String, usize>) -> Result<(), String> {
         if self.case != case.case.id {
             return Err("`case` is not the id in case.json".to_owned());
         }
         for (index, label) in self.labels.iter().enumerate() {
+            let alternatives = label.anchors.iter().flatten().enumerate();
+            let named = label
+                .anchor
+                .iter()
+                .map(|a| (format!("labels[{index}].anchor"), a))
+                .chain(alternatives.map(|(at, a)| (format!("labels[{index}].anchors[{at}]"), a)));
+            for (field, anchor) in named {
+                let fits = lines.get(anchor.path.as_str()).is_some_and(|&count| {
+                    usize::try_from(anchor.line_end).is_ok_and(|end| end <= count)
+                });
+                if !fits {
+                    return Err(format!(
+                        "{field}: names a file that neither base nor head has, or ends past its last line in both"
+                    ));
+                }
+            }
             for (at, citation) in label.required_citations.iter().flatten().enumerate() {
                 let known = match citation {
                     Citation::Code {
@@ -150,11 +210,18 @@ impl Label {
         if !seen.insert(self.id.clone()) {
             return Err("`id` repeats an earlier label".to_owned());
         }
-        let (start, end) = (self.anchor.line_start, self.anchor.line_end);
-        if start == 0 || end < start {
-            return Err(
-                "`anchor` lines start at 1 and `line_end` is not before `line_start`".to_owned(),
-            );
+        if self.anchor.is_none() && self.anchors.is_none() {
+            return Err("a label needs `anchor` or `anchors`".to_owned());
+        }
+        if self.anchors.as_ref().is_some_and(Vec::is_empty) {
+            return Err("`anchors` must not be empty; leave it out instead".to_owned());
+        }
+        for anchor in self.all_anchors() {
+            if anchor.line_start == 0 || anchor.line_end < anchor.line_start {
+                return Err(
+                    "anchor lines start at 1 and `line_end` is not before `line_start`".to_owned(),
+                );
+            }
         }
         if self.required_citations.is_some() && self.kind != LabelKind::Report {
             return Err("only `report` labels have `required_citations`".to_owned());

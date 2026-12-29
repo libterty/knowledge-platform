@@ -1,0 +1,47 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(orders): publish order.created and read it",
+      "write": {
+        "orders/producer.py": "files/orders__producer.py.init",
+        "orders/consumer.py": "files/orders__consumer.py.init",
+        "tests/test_consumer.py": "files/tests__test_consumer.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "2f5c6e577839f95e0c886f92e443c91d24d72e6d"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "refactor(orders): rename orderId to order_id in order.created",
+      "write": {
+        "orders/producer.py": "files/orders__producer.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(orders): read both spellings of the order id",
+      "write": {
+        "orders/consumer.py": "files/orders__consumer.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "e2d6fbc91148c782508fb165c3be59f25c98643b"
+    }
+  ]
+}

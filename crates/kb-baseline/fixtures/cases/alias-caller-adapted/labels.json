@@ -1,0 +1,27 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "alias-caller-adapted",
+  "labels": [
+    {
+      "id": "adapter-keeps-signature",
+      "kind": "suppress",
+      "anchor": {
+        "path": "billing/checkout.py",
+        "line_start": 5,
+        "line_end": 5
+      },
+      "anchors": [
+        {
+          "path": "billing/pricing.py",
+          "line_start": 4,
+          "line_end": 4
+        },
+        {
+          "path": "billing/compat.py",
+          "line_start": 6,
+          "line_end": 7
+        }
+      ]
+    }
+  ]
+}

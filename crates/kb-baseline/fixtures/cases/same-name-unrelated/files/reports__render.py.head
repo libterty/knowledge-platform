@@ -1,0 +1,7 @@
+THEME_PREFIX = {"plain": "", "bold": "*"}
+
+
+def render(doc, width, theme):
+    prefix = THEME_PREFIX[theme]
+    lines = [prefix + line[:width] for line in doc.lines]
+    return "\n".join(lines)

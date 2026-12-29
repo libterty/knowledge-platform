@@ -1,0 +1,3 @@
+def render(doc, width):
+    lines = [line[:width] for line in doc.lines]
+    return "\n".join(lines)

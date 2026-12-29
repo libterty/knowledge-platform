@@ -1,0 +1,5 @@
+from billing import pricing
+
+
+def quote(items, currency):
+    return pricing.quote(items, currency)

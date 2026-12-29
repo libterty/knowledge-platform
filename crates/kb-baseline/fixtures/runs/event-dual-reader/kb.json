@@ -1,0 +1,44 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "kb",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-dual-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The consumer may miss the renamed field",
+      "anchor": {
+        "path": "orders/consumer.py",
+        "rev": "step:head",
+        "line": 3
+      },
+      "reason": "The acceptance record says both spellings are read",
+      "citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-42-v3",
+          "locator": "https://tracker.example.invalid/issues/42?rev=3"
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "The consumer already reads both order_id and orderId, so the rename needs no change on the reader side.",
+  "measurements": {
+    "latency_ms": 2100,
+    "tokens": 1900,
+    "cost_usd": 0.03
+  }
+}

@@ -1,0 +1,3 @@
+def quote(items, currency):
+    subtotal = sum(item.price * item.qty for item in items)
+    return {"subtotal": subtotal, "currency": currency}

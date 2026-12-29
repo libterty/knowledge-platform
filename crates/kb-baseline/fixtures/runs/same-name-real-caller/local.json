@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-real-caller",
+  "setup": "local",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P1",
+      "title": "Export call does not pass the theme",
+      "anchor": {
+        "path": "reports/export.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/render.py",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "id": "f2",
+      "severity": "P2",
+      "title": "Panel call may break after the signature change",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/render.py",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "Please check that the export call passes a theme, and that the panel call still works after the signature change.",
+  "measurements": {
+    "latency_ms": 1040,
+    "tokens": 973,
+    "cost_usd": 0.01
+  }
+}

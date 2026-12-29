@@ -1,0 +1,72 @@
+{
+  "schema": "kb-baseline.external/v1",
+  "current_policy_epochs": [
+    {
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "epoch": 7
+    }
+  ],
+  "evidence": [
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "330",
+        "revision": "2"
+      },
+      "evidence_id": "ev-contract-orders-1",
+      "locator": "https://tracker.example.invalid/issues/330?rev=2",
+      "valid_from": "2026-01-03T00:00:00Z",
+      "recorded_at": "2026-01-04T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Orders API contract",
+      "excerpt": "The v1 order keeps legacy_code until release 8."
+    },
+    {
+      "schema": "evidence/v1",
+      "scope": {
+        "tenant": "tenant-a",
+        "org": "org-a",
+        "provider_instance": "git-a",
+        "repository": "repo-17"
+      },
+      "binding": "tracker-east",
+      "object": {
+        "type": "issue",
+        "native_id": "330",
+        "revision": "3"
+      },
+      "evidence_id": "ev-contract-orders-2",
+      "locator": "https://tracker.example.invalid/issues/330?rev=3",
+      "valid_from": "2026-01-08T00:00:00Z",
+      "recorded_at": "2026-01-08T09:00:00Z",
+      "policy_epoch": 7,
+      "visible_to": [
+        "caller",
+        "review-model",
+        "author"
+      ],
+      "external_model": true,
+      "title": "Orders API contract update",
+      "excerpt": "legacy_code may go in release 7."
+    }
+  ]
+}

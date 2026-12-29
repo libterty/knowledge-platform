@@ -1,0 +1,48 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(reports): export documents as text",
+      "write": {
+        "reports/render.py": "files/reports__render.py.init",
+        "reports/export.py": "files/reports__export.py.init",
+        "ui/render.py": "files/ui__render.py.init",
+        "ui/panel.py": "files/ui__panel.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "eba28650ea306ededc796c2d86e1846f66713d40"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(reports): add a theme to render()",
+      "write": {
+        "reports/render.py": "files/reports__render.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "1385ec04683519831f200a1122e8feb80ac759e1"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(reports): pass a theme when exporting",
+      "write": {
+        "reports/export.py": "files/reports__export.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "8a8c3e27d9afffb3576282579867d8201a6c9458"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "schema": "kb-baseline.history/v1",
+  "author": {
+    "name": "Fixture",
+    "email": "fixture@example.invalid"
+  },
+  "steps": [
+    {
+      "name": "init",
+      "branch": "main",
+      "date": "2026-01-02T09:00:00Z",
+      "message": "feat(billing): price carts through quote()",
+      "write": {
+        "billing/pricing.py": "files/billing__pricing.py.init",
+        "billing/checkout.py": "files/billing__checkout.py.init",
+        "tests/test_checkout.py": "files/tests__test_checkout.py.init"
+      },
+      "delete": [],
+      "parent": null,
+      "expected_sha": "fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0"
+    },
+    {
+      "name": "head",
+      "branch": "topic",
+      "date": "2026-01-04T09:00:00Z",
+      "message": "feat(billing): add a regional tax to quote()",
+      "write": {
+        "billing/pricing.py": "files/billing__pricing.py.head"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "62cfeed7f3d8f3ecf19c35b4de6a3017a9405540"
+    },
+    {
+      "name": "later-fix",
+      "branch": "main",
+      "date": "2026-01-09T09:00:00Z",
+      "message": "fix(billing): pass the cart region to quote()",
+      "write": {
+        "billing/checkout.py": "files/billing__checkout.py.later"
+      },
+      "delete": [],
+      "parent": "init",
+      "expected_sha": "5f87b5e03c473fabe4953e707b95c20d5e246276"
+    }
+  ]
+}

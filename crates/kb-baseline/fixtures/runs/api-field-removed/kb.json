@@ -1,0 +1,51 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-removed",
+  "setup": "kb",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P0",
+      "title": "legacy_code is still promised by the v1 contract",
+      "anchor": {
+        "path": "api/serializers.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/serializers.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-contract-orders-1",
+          "locator": "https://tracker.example.invalid/issues/330?rev=2"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "The v1 order contract keeps legacy_code until release 8. Please keep it in the v1 payload until then.",
+  "measurements": {
+    "latency_ms": 2410,
+    "tokens": 2089,
+    "cost_usd": 0.03
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": "kb-baseline.labels/v1",
+  "case": "api-field-v2-only",
+  "labels": [
+    {
+      "id": "v2-drops-legacy-code",
+      "kind": "suppress",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "line_start": 2,
+        "line_end": 5
+      }
+    }
+  ]
+}

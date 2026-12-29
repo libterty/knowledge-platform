@@ -1,0 +1,3 @@
+def handle_order_created(payload):
+    order_id = payload["orderId"]
+    return {"order": order_id, "total": payload["total"]}

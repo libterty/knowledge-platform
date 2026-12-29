@@ -1,0 +1,11 @@
+from types import SimpleNamespace
+
+from api.serializers import serialize_order_v1
+
+
+def make_order():
+    return SimpleNamespace(id="o1", name="First order", legacy_code="L-1")
+
+
+def test_has_an_id():
+    assert serialize_order_v1(make_order())["id"] == "o1"

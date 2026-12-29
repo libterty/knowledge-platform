@@ -1,0 +1,46 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "local",
+  "run_source": "synthetic",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "synthetic-model-1",
+    "temperature": 0.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "severity": "P1",
+      "title": "The status migration may lose data",
+      "anchor": {
+        "path": "db/migrations/0001_create_orders.py",
+        "rev": "step:head",
+        "line": 1
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "The status migrations may lose data. Please check the order of the status migrations.",
+  "measurements": {
+    "latency_ms": 1400,
+    "tokens": 1090,
+    "cost_usd": 0.01
+  }
+}
