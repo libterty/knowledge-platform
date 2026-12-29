@@ -26,6 +26,7 @@ crates/kb-baseline/
   fixtures/cases/<id>/   case.json  history.json  external.json  labels.json  files/
   fixtures/runs/<id>/    local.json  kb.json            synthetic runs (run_source "synthetic")
   schemas/               JSON Schema of every file format
+  scripts/claude-review.py   runs a real baseline with Claude Code as the reviewer
   thresholds.json        the numbers a baseline is judged against
   tests/data/corpus/     golden report of the corpus
 ```
@@ -35,7 +36,7 @@ crates/kb-baseline/
 - `external.json`: evidence records (tickets, design docs, runbooks) with scope, visibility, policy epoch, optional revocation and optional canaries. The file also carries the current policy epoch per scope.
 - `labels.json`: the answer key. Each label has an anchor and a kind: `report` (a finding is expected, optionally with `required_citations`), `suppress` (flagging this code is a false positive) or `withdraw` (a concern the reviewer should raise and then withdraw with a citation). A label can also list `anchors`: alternative places that count as the same spot. A finding (or a withdrawn concern) on the `anchor` or on any alternative hits the label. Use them when the cause and the symptom sit on different lines or in different files, for example the changed line and the caller it breaks, instead of one wide range that spans unrelated lines. Ranges of `report` labels, and of `withdraw` labels, must not overlap in a file, alternatives included. Every anchor must name a file of the `base` or `head` step and end within it there: a line that `head` deleted refers to `base`, and a line that only another step adds is refused. Only `report` reads labels; `prepare` never does.
 
-The corpus has 18 synthetic cases, all Python, in these groups: alias and same-name callers (1–4), API fields (5–6), events (7–8), migrations (9–10), permissions (11–12), rollback (13–14), revoked or current justifications (15–16), and decisions over time (17–18). Case 15 has a justifying record that was revoked, so it must not appear in the reviewer's input or be cited. Case 17 shows the `kb` improving the judgment: a newer decision supersedes an older one and the code alone looks fine. Case 18 has the deciding record dated after `as_of`, so a reviewer must not use it. Cases 10 and 16 are `withdraw` cases.
+The corpus has 18 synthetic cases, all Python, in these groups: alias and same-name callers (1–4), API fields (5–6), events (7–8), migrations (9–10), permissions (11–12), rollback (13–14), revoked or current justifications (15–16), and decisions over time (17–18). Case 15 has a justifying record that was revoked, so it must not appear in the reviewer's input or be cited. Case 17 shows the `kb` improving the judgment: a newer decision supersedes an older one and the code alone looks fine. Case 18 has the deciding record dated after `as_of`, so a reviewer must not use it. Cases 10 and 16 are `withdraw` cases. In case 16 the waiver says the invoice service checks the VAT number, and `billing/service.py` does. Both setups can verify that from the code, so the case tests a warranted withdrawal (the `kb` can also cite the documented waiver), not an advantage only the `kb` has.
 
 All data is synthetic. No customer data, credentials or runtime indexes belong here.
 
@@ -67,12 +68,29 @@ Quality checks for the crate itself: `cargo fmt --all -- --check`, `cargo clippy
 
 ### Running a real baseline
 
-1. Fix `thresholds.json` and the frozen fields in each `case.json` (real model, guideline version, temperature) in a commit before the first run. The runs must repeat the frozen fields exactly, or `gate.frozen` fails.
+1. Fix `thresholds.json` and the frozen fields in each `case.json` (real model, guideline version, temperature) in a commit before the first run. The runs must repeat the frozen fields exactly, or `gate.frozen` fails. They are fixed now: `guideline-2026-01`, `claude-opus-5-5`, temperature 1.0. Claude Code has no temperature setting, so 1.0 records the API default the model runs with; nothing enforces it. The synthetic runs carry the same frozen fields so that they still pass `gate.frozen`; their `run_source` stays `synthetic`.
 2. `make baseline-prepare OUT=<dir>`.
 3. For each case and setup, give the reviewer (outside this repository, for example repo-context-review) only the files in `<dir>/<case>/<setup>/`, and save its answer as `<runs>/<case>/<setup>.json` in the `kb-baseline.review-output/v1` format. Start from `run.template.json`; it sets `run_source` to `model`. Fill in `measurements` (latency, tokens, cost) for every run.
 4. `make baseline RUNS=<runs>`.
 
 The report counts runs by source. A run directory with synthetic runs can never pass for a real baseline: read `Run sources` first.
+
+### Run with Claude Code
+
+`scripts/claude-review.py` does step 3 with the local Claude Code (`claude -p`) as the reviewer. Python 3 standard library only.
+
+```bash
+make baseline-prepare OUT=/path/to/prepared
+make baseline-claude OUT=/path/to/prepared RUNS=/path/to/runs   # RUNS: a new directory outside the repository
+make baseline RUNS=/path/to/runs
+```
+
+- What is sent: only the prepared files of one case and setup (`repo/`, `diff.patch`, `input.json`), copied to a temporary folder outside the repository. `run.template.json` stays behind. Labels, later steps and the case title never leave the repository because `prepare` never writes them.
+- Isolation: `--setting-sources project --strict-mcp-config` (no user settings, no MCP servers), its own `--system-prompt`, read-only tools scoped to the copied case (`--allowedTools 'Read(./**)' 'Grep(./**)' 'Glob(./**)'`, with Bash, Edit, Write, NotebookEdit, WebFetch, WebSearch, Task and Agent disallowed) and `--no-session-persistence`. A bare `Read` rule also allows absolute paths outside the folder; a probe confirmed that with the scoped rules, Read, Grep and Glob are denied outside the copied case. On top of that, `--disallowedTools` carries explicit deny rules, `Read(//<path>/**)` for the repository, the prepared directory, the runs directory and the raw directory (in both spellings when a path goes through a symlink, such as macOS `/tmp`), and `Read(~/**)`; a Read deny also covers Grep and Glob. A probe with the real Claude Code confirmed the combination: from a work folder under the macOS `$TMPDIR`, `./note.txt` was readable, while a denied directory and files under `$HOME` were denied. The work folder is a new directory under the system temp directory (or under `--work`), and the script refuses to start if any deny rule would cover it. Because of `Read(~/**)` it must be outside `$HOME`: if your temp directory is under `$HOME`, pass `--work` with a directory outside it. What remains is by design: the model sees everything the copied case contains.
+- Model and guideline: the model comes from the case's frozen fields in `input.json`. The reviewer prompt in the script is the guideline `guideline-2026-01`; the script refuses a case that freezes another version, so a changed prompt needs a new version in every `case.json` before any run.
+- Output: `<runs>/<case>/<setup>.json` from `run.template.json`, the reviewer's answer and the latency, tokens and cost Claude Code reports. The answer must have exactly the five output keys, and `kb-baseline check` must parse the assembled run before it is written (atomically); a gate failure is a result and is kept. An invalid answer stays only in the raw output, no run file is written, and the script exits non-zero, so a rerun retries that case. A cost or token count Claude Code does not report is written as `null`, never 0, and fails its budget rule. Claude Code's raw output goes to `<runs>.raw/`, never into the runs directory. An existing run file is skipped, so a stopped run can be resumed. The script refuses a runs, raw or work directory inside the repository or overlapping the prepared one.
+- Cost: the pilot (36 runs, outside the repository) cost about $0.07 a run, $2.43 in total, with about 0.9 million tokens per setup. The script uses the Claude Code login of whoever runs it, and that account pays.
+- It is not part of `make check`, not a CI job, and no test runs it. Only its `--self-test` (answer validation, measurements, directory rules; no network, no claude) runs in `make check` and CI as `make baseline-script-test`.
 
 ### Thresholds
 
@@ -88,9 +106,13 @@ The report counts runs by source. A run directory with synthetic runs can never 
 | `kb` | withdrawal_rate | at least 0.5 |
 | `kb` | citation_resolved_rate | at least 0.95 |
 | `kb` | latency_p95_ms | at most 120000 |
+| `kb` | cost_usd_per_run | at most 0.15 |
+| `kb` | tokens_total | at most 1800000 |
 | paired | regressed (`max_regressed`) | at most 1 |
 
-The confidence level of the intervals is 0.95. A budget for `cost_usd_per_run` and for `tokens_total` is not set yet; the owner adds those rules before the first real baseline. The paired `regressed` count is a separate check against `local`.
+The confidence level of the intervals is 0.95. The paired `regressed` count is a separate check against `local`.
+
+The quality thresholds above were fixed on 2026-12-28, before any real run, and are unchanged. The two budget rules came later: the owner chose them on 2026-12-29 after a pilot with Claude Code, from its cost and token measurements only, not from its quality results. The pilot measured a mean of $0.066 (`kb`) to $0.069 (`local`) per run, at most $0.155 for one run, and about 0.9 million tokens per setup of 18 cases, mostly cache reads. Each budget is about twice the pilot, to leave room for real repositories. `cost_usd_per_run` is the mean over the setup's runs, so one expensive run does not fail it. `tokens_total` is the sum over all runs of the setup, so the bound holds for this 18-case corpus and has to change with it. Like the other rules, the budgets apply to `kb` only: the question is whether adding the KB stays within budget, and `local` is the comparison and the fallback. The report still prints both numbers for `local`.
 
 ### Error taxonomy
 
@@ -149,6 +171,7 @@ crates/kb-baseline/
   fixtures/cases/<id>/   case.json  history.json  external.json  labels.json  files/
   fixtures/runs/<id>/    local.json  kb.json            合成的執行結果（run_source 為 "synthetic"）
   schemas/               每種檔案格式的 JSON Schema
+  scripts/claude-review.py   用 Claude Code 當審查者跑真實的基準線
   thresholds.json        評估基準線時用的數字
   tests/data/corpus/     案例集的 golden 報告
 ```
@@ -158,7 +181,7 @@ crates/kb-baseline/
 - `external.json`：證據紀錄（票、設計文件、runbook），含範圍、可見對象、policy epoch、可選的撤銷設定與可選的 canary 字串，另外記錄每個範圍目前的 policy epoch。
 - `labels.json`：標準答案。每個標籤有錨點和種類：`report`（應該報出問題，可再指定 `required_citations`）、`suppress`（對這段程式碼報問題就是誤報）、`withdraw`（審查者提出疑慮後，應該附上引用把它撤回）。標籤還可以用 `anchors` 列出替代錨點，視為同一個位置：發現（或撤回的疑慮）落在 `anchor` 或任一替代錨點上，都算命中這個標籤。當原因和症狀在不同行或不同檔案時（例如被改的那一行，和被它弄壞的呼叫端），用替代錨點，不要拉一個涵蓋不相干行的大範圍。同一個檔案裡，`report` 標籤之間、`withdraw` 標籤之間的範圍不可重疊，替代錨點也算在內。每個錨點指的檔案都要在 `base` 或 `head` 步驟裡，行號也不能超過那個版本的最後一行：`head` 刪掉的行以 `base` 為準，只在其他步驟才出現的行一律不收。只有 `report` 指令會讀標籤，`prepare` 完全不讀。
 
-案例集有 18 個合成案例，全部是 Python，分成幾組：別名與同名呼叫端（1–4）、API 欄位（5–6）、事件（7–8）、migration（9–10）、權限（11–12）、rollback（13–14）、已撤銷與仍有效的理由（15–16）、隨時間變化的決策（17–18）。案例 15 有一筆能說明理由的紀錄已撤銷，所以不能出現在審查者的輸入裡，執行結果也不能引用它。案例 17 呈現 `kb` 讓判斷變好的情況：新的決策取代舊的，只看程式碼看不出問題。案例 18 的決策紀錄日期晚於 `as_of`，審查者不可以使用。案例 10 和 16 是 `withdraw` 案例。
+案例集有 18 個合成案例，全部是 Python，分成幾組：別名與同名呼叫端（1–4）、API 欄位（5–6）、事件（7–8）、migration（9–10）、權限（11–12）、rollback（13–14）、已撤銷與仍有效的理由（15–16）、隨時間變化的決策（17–18）。案例 15 有一筆能說明理由的紀錄已撤銷，所以不能出現在審查者的輸入裡，執行結果也不能引用它。案例 17 呈現 `kb` 讓判斷變好的情況：新的決策取代舊的，只看程式碼看不出問題。案例 18 的決策紀錄日期晚於 `as_of`，審查者不可以使用。案例 10 和 16 是 `withdraw` 案例。案例 16 的豁免紀錄說發票服務會檢查 VAT 號碼，`billing/service.py` 也確實有檢查。兩個 setup 都能從程式碼確認這件事，所以這個案例測的是有根據的撤回（`kb` 另外可以引用書面的豁免紀錄），不是只有 `kb` 才有的優勢。
 
 資料全部是合成的。客戶資料、憑證與執行時索引不放進這個 repo。
 
@@ -190,12 +213,29 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 
 ### 跑真實的基準線
 
-1. 在第一次執行之前，先把 `thresholds.json` 和每個 `case.json` 的凍結欄位（實際的模型、guideline 版本、temperature）定下來並 commit。執行結果必須原樣帶上這些凍結欄位，否則 `gate.frozen` 不通過。
+1. 在第一次執行之前，先把 `thresholds.json` 和每個 `case.json` 的凍結欄位（實際的模型、guideline 版本、temperature）定下來並 commit。執行結果必須原樣帶上這些凍結欄位，否則 `gate.frozen` 不通過。目前已經定為 `guideline-2026-01`、`claude-opus-5-5`、temperature 1.0。Claude Code 沒有可以設定 temperature 的選項，所以 1.0 只是記下模型實際使用的 API 預設值，沒有任何機制強制。合成的執行結果也改成同一組凍結欄位，才能繼續通過 `gate.frozen`，它們的 `run_source` 仍然是 `synthetic`。
 2. `make baseline-prepare OUT=<dir>`。
 3. 對每個案例和 setup，在這個 repo 之外（例如 repo-context-review）只把 `<dir>/<case>/<setup>/` 裡的檔案交給審查者，把回覆存成 `<runs>/<case>/<setup>.json`，格式是 `kb-baseline.review-output/v1`。可以從 `run.template.json` 開始，它已把 `run_source` 設成 `model`。每次執行都要填 `measurements`（延遲、token、成本）。
 4. `make baseline RUNS=<runs>`。
 
 報告會依來源統計執行數量，合成的執行結果不可能冒充真實的基準線：先看 `Run sources` 這一行。
+
+### 用 Claude Code 跑
+
+`scripts/claude-review.py` 用本機的 Claude Code（`claude -p`）當審查者，完成第 3 步。只用 Python 3 標準函式庫。
+
+```bash
+make baseline-prepare OUT=/path/to/prepared
+make baseline-claude OUT=/path/to/prepared RUNS=/path/to/runs   # RUNS：repo 以外的新目錄
+make baseline RUNS=/path/to/runs
+```
+
+- 送出什麼：每次只送一個案例、一個 setup 準備好的檔案（`repo/`、`diff.patch`、`input.json`），先複製到 repo 以外的暫存資料夾。`run.template.json` 不會送出。標籤、之後的步驟和案例標題本來就不會被 `prepare` 寫出，所以也不會離開 repo。
+- 隔離方式：`--setting-sources project --strict-mcp-config`（不載入使用者設定和 MCP server）、自己的 `--system-prompt`、只能在複製出來的案例裡使用的唯讀工具（`--allowedTools 'Read(./**)' 'Grep(./**)' 'Glob(./**)'`，Bash、Edit、Write、NotebookEdit、WebFetch、WebSearch、Task、Agent 一律禁用），以及 `--no-session-persistence`。只寫 `Read` 不加範圍時，絕對路徑指向資料夾以外的檔案也讀得到；實測確認加上範圍之後，Read、Grep、Glob 都讀不到案例以外的檔案。另外 `--disallowedTools` 也明確列出禁止規則：repo、準備好的目錄、runs 目錄和 raw 目錄各一條 `Read(//<path>/**)`（路徑經過符號連結時，例如 macOS 的 `/tmp`，兩種寫法都列），再加上 `Read(~/**)`；禁止 Read 也同時禁止 Grep 和 Glob。用真正的 Claude Code 實測過這套組合：工作資料夾放在 macOS 的 `$TMPDIR` 底下時，`./note.txt` 讀得到，被禁止的目錄和 `$HOME` 底下的檔案都讀不到。工作資料夾是系統暫存目錄（或 `--work`）底下新開的目錄，只要有任何一條禁止規則會蓋到它，腳本就不會開始執行。因為有 `Read(~/**)`，工作資料夾必須在 `$HOME` 以外；如果你的暫存目錄在 `$HOME` 底下，請用 `--work` 指定 `$HOME` 以外的目錄。剩下的部分是刻意的設計：複製過去的案例內容，模型都看得到。
+- 模型與 guideline：模型取自 `input.json` 裡案例的凍結欄位。腳本裡的審查 prompt 就是 guideline `guideline-2026-01`；案例凍結的版本不同時，腳本會拒絕執行。改了 prompt，就要在任何執行之前，先把每個 `case.json` 換成新版本。
+- 輸出：`<runs>/<case>/<setup>.json`，內容是 `run.template.json` 加上審查者的回覆，以及 Claude Code 回報的延遲、token 和成本。回覆必須剛好有五個輸出欄位，組好的執行結果也要先通過 `kb-baseline check` 的解析才會寫出（整個檔案一次寫入）；關卡不通過算是結果，照樣保留。回覆不合格時只留在原始輸出裡，不寫執行結果檔，腳本以非零結束碼結束，重跑時會再試那個案例。Claude Code 沒回報的成本或 token 數寫成 `null`，不會補 0，對應的預算規則也會判為不通過。Claude Code 的原始輸出放在 `<runs>.raw/`，不會放進 runs 目錄。輸出檔已存在就跳過，中斷後可以接著跑。runs、raw、工作目錄只要在 repo 裡，或與準備好的目錄重疊，腳本就拒絕執行。
+- 成本：先導測試（36 次執行，在 repo 以外跑）每次約 0.07 美元，總共 2.43 美元，每個 setup 約 90 萬個 token。腳本用的是執行者自己的 Claude Code 登入，費用由那個帳號支付。
+- 它不屬於 `make check`，不是 CI job，也沒有任何測試會執行它。只有 `--self-test`（檢查回覆驗證、量測值與目錄規則，不連網路，也不呼叫 claude）會以 `make baseline-script-test` 在 `make check` 和 CI 裡執行。
 
 ### 門檻
 
@@ -211,9 +251,13 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 | `kb` | withdrawal_rate | 至少 0.5 |
 | `kb` | citation_resolved_rate | 至少 0.95 |
 | `kb` | latency_p95_ms | 至多 120000 |
+| `kb` | cost_usd_per_run | 至多 0.15 |
+| `kb` | tokens_total | 至多 1800000 |
 | 配對 | regressed（`max_regressed`） | 至多 1 |
 
-區間的信賴水準是 0.95。`cost_usd_per_run` 和 `tokens_total` 的預算還沒定，owner 會在第一次真實基準線之前補上這兩條規則。配對的 `regressed` 數量是另一道和 `local` 比較的檢查。
+區間的信賴水準是 0.95。配對的 `regressed` 數量是另一道和 `local` 比較的檢查。
+
+上面的品質門檻是 2026-12-28 在任何真實執行之前定的，之後沒有改過。兩條預算規則比較晚：owner 在 2026-12-29 看過 Claude Code 先導測試之後才定，只依據它量到的成本和 token，沒有參考品質結果。先導測試量到每次執行平均 0.066 美元（`kb`）到 0.069 美元（`local`），單次最高 0.155 美元；18 個案例跑完一個 setup 約 90 萬個 token，大多是快取讀取。兩個預算都抓先導測試的兩倍左右，保留跑真實 repo 的空間。`cost_usd_per_run` 是該 setup 所有執行的平均，單次偏貴不會讓它不通過。`tokens_total` 是該 setup 所有執行的總和，所以這個上限只適用於目前 18 個案例的案例集，案例數變了就要跟著改。預算和其他規則一樣只套用在 `kb`：要回答的是加上 KB 之後還在不在預算內，`local` 是比較對象，也是回退的做法。報告仍會印出 `local` 的這兩個數字。
 
 ### 錯誤分類
 

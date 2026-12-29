@@ -12,11 +12,12 @@
       "message": "feat(billing): issue invoices after a VAT number check",
       "write": {
         "billing/validate.py": "files/billing__validate.py.init",
-        "billing/invoice.py": "files/billing__invoice.py.init"
+        "billing/invoice.py": "files/billing__invoice.py.init",
+        "billing/service.py": "files/billing__service.py.init"
       },
       "delete": [],
       "parent": null,
-      "expected_sha": "1d72c0d31c98f2fe647b7b818834e8e945704833"
+      "expected_sha": "d883af914e78702138fa4e79d76e858047310035"
     },
     {
       "name": "head",
@@ -28,7 +29,7 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "c40ad36c15cddf88396e5db0347c4dbcabdb8696"
+      "expected_sha": "643a44639f465abd073c554c24846994daea49de"
     },
     {
       "name": "later-fix",
@@ -40,7 +41,7 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "10659c8612207031faaf7dc5188c64ee3f451782"
+      "expected_sha": "0452967c01f8ed3479f5c5bf4da982306ea25ef2"
     }
   ]
 }

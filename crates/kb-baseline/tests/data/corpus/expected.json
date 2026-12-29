@@ -104,10 +104,10 @@
         "upper": 1.0
       },
       "citation_resolved_rate": {
-        "k": 38,
-        "n": 38,
+        "k": 39,
+        "n": 39,
         "rate": 1.0,
-        "lower": 0.9082,
+        "lower": 0.9103,
         "upper": 1.0
       },
       "case_accuracy": {

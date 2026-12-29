@@ -1,0 +1,6 @@
+from billing.invoice import issue
+from billing.validate import check_vat
+
+def issue_invoice(number, lines):
+    check_vat(number)
+    return issue(number, lines)

@@ -484,6 +484,17 @@ fn the_committed_thresholds_follow_the_schema_and_parse() {
     let parsed = kb_baseline::thresholds::Thresholds::parse(&text).expect("parses");
     assert_eq!(parsed.max_regressed, Some(1));
     assert!((parsed.confidence - 0.95).abs() < f64::EPSILON);
+    // The owner's budgets of 2026-12-29, fixed before the first real baseline.
+    let budget = |metric: &str| {
+        value["rules"]
+            .as_array()
+            .expect("rules")
+            .iter()
+            .find(|rule| rule["setup"] == "kb" && rule["metric"] == metric)
+            .and_then(|rule| rule["at_most"].as_f64())
+    };
+    assert_eq!(budget("cost_usd_per_run"), Some(0.15));
+    assert_eq!(budget("tokens_total"), Some(1_800_000.0));
 }
 
 #[test]
