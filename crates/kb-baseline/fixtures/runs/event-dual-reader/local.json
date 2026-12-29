@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the consumer reads both order_id and orderId.",
+  "outward_draft": "The producer now sends order_id instead of orderId. Please confirm that the consumer still reads the id after the rename.",
   "measurements": {
     "latency_ms": 900,
     "tokens": 700,

@@ -18,7 +18,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "No change is needed for v1 clients.",
+  "outward_draft": "I found no problem in this change.",
   "measurements": {
     "latency_ms": 1580,
     "tokens": 921,

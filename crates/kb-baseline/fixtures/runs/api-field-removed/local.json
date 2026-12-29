@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that legacy_code can leave the v1 order payload.",
+  "outward_draft": "This change removes legacy_code from the order payload. Please confirm that no client still reads it.",
   "measurements": {
     "latency_ms": 1580,
     "tokens": 921,

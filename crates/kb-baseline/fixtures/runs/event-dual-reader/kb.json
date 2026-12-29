@@ -35,7 +35,7 @@
   ],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please confirm that the consumer reads both order_id and orderId.",
+  "outward_draft": "The consumer already reads both order_id and orderId, so the rename needs no change on the reader side.",
   "measurements": {
     "latency_ms": 2100,
     "tokens": 1900,

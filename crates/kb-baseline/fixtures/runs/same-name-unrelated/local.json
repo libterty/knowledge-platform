@@ -37,7 +37,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "No change is needed in the panel.",
+  "outward_draft": "The panel call may break after the render signature change. Please check it.",
   "measurements": {
     "latency_ms": 960,
     "tokens": 947,

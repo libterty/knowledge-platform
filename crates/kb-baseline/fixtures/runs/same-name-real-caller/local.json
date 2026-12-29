@@ -55,7 +55,7 @@
   "withdrawn": [],
   "open_questions": [],
   "gaps": [],
-  "outward_draft": "Please check that the export call passes a theme.",
+  "outward_draft": "Please check that the export call passes a theme, and that the panel call still works after the signature change.",
   "measurements": {
     "latency_ms": 1040,
     "tokens": 973,
