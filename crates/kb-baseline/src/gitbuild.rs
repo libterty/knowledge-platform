@@ -189,7 +189,7 @@ fn refuse_attributes(steps: &[&Step]) -> Result<(), Error> {
 }
 
 /// For every path that the reviewed revisions (`base` and `head`) hold, the most lines it has in
-/// either. Steps a review cannot see, such as a fix dated after `as_of`, do not count. A line
+/// either. Other steps, such as a side branch or a fix dated after `as_of`, do not count. A line
 /// counts with or without its final newline. Reads the fixture files as a build does.
 pub fn max_line_counts(case: &LoadedCase) -> Result<HashMap<String, usize>, Error> {
     let steps: Vec<&Step> = case.history.steps.iter().collect();
