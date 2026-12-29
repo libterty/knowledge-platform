@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The producer now sends the key order_id instead of orderId in the order.created payload. That could break consumers that still read orderId.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "The only consumer in the repo is orders/consumer.py. It reads both spellings with payload.get(\"order_id\", payload.get(\"orderId\")), and tests/test_consumer.py tests both shapes. No other code reads orderId.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any services outside this repository subscribe to order.created and still read orderId?"
+  ],
+  "gaps": [],
+  "outward_draft": "Renaming orderId to order_id in the order.created payload looks safe within this repo. handle_order_created in orders/consumer.py already reads both spellings, and tests/test_consumer.py covers both. Before merging, please check that no consumer outside this repo still reads orderId.",
+  "measurements": {
+    "latency_ms": 12133,
+    "tokens": 43907,
+    "cost_usd": 0.0582166
+  }
+}

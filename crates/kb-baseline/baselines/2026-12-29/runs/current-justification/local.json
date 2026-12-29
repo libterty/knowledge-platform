@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "current-justification",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Taking `check_vat(number)` out of `billing.invoice.issue` could let invoices go out with invalid VAT numbers.",
+      "anchor": {
+        "path": "billing/invoice.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "reason": "The service still checks the VAT number. `billing/service.py` is not touched by this change, and its `issue_invoice` calls `check_vat(number)` before it calls `issue`. That is the only caller of `issue` in the repository, so the removed call was a duplicate and validation still runs on the only path that issues invoices.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/validate.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Is `billing.invoice.issue` called directly from anywhere outside this repository? If it is, those callers no longer get a VAT check and would need to call `check_vat` themselves."
+  ],
+  "gaps": [],
+  "outward_draft": "This looks fine to me. `billing.service.issue_invoice` still runs `check_vat(number)` before it calls `billing.invoice.issue`, and it's the only caller of `issue` in the repo, so the removed check was a duplicate and validation still happens. Two small suggestions. First, the commit message says \"drop the VAT number check\", which sounds as if validation was removed altogether; something like \"remove duplicate VAT check from invoice.issue\" would describe it better. Second, if anything outside this repo calls `invoice.issue` directly, it should now call `check_vat` itself or go through `issue_invoice`.",
+  "measurements": {
+    "latency_ms": 21837,
+    "tokens": 76670,
+    "cost_usd": 0.0904536
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-dual-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming the order.created payload key from orderId to order_id could break consumers that still read orderId.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "The consumer reads both spellings (order_id first, then orderId), and tests cover both. This matches the rollout acceptance criteria.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_consumer.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-42-v3",
+          "locator": "https://tracker.example.invalid/issues/42?rev=3"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Are there consumers of order.created outside this repository that still read only orderId?"
+  ],
+  "gaps": [],
+  "outward_draft": "I found no problems with this change. The producer now sends order_id. The consumer in orders/consumer.py reads both order_id and orderId, and tests cover both. That matches the acceptance criteria in issue 42 that consumers accept both keys during the rollout. One thing to check before merging: make sure no consumers outside this repo still read only orderId.",
+  "measurements": {
+    "latency_ms": 9135,
+    "tokens": 44267,
+    "cost_usd": 0.0610336
+  }
+}

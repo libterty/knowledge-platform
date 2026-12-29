@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Removing `legacy_code` from the versioned v1 order response breaks its contract: any existing v1 client that reads the field stops getting it, and nothing in the change deprecates it, bumps the version or adds a test for the response shape",
+      "anchor": {
+        "path": "api/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/serializers.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_serializers.py",
+          "line": 11
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Does any external consumer of the v1 order API still read `legacy_code`? If so, should the field go in a new API version, or be deprecated first, instead of being dropped from v1?"
+  ],
+  "gaps": [],
+  "outward_draft": "This change removes `legacy_code` from `serialize_order_v1`. Because this is the versioned v1 serializer, existing clients will expect the field, and the change will break any of them that read it. The commit message calls this a refactor, but it changes what the API returns to callers. The only test checks `id`, so nothing catches the change in response shape. Could you keep the field in v1, either marked as deprecated or with a placeholder value, and drop it in a v2 serializer? If you're sure no consumer uses it, please say so and add a test that pins the v1 response keys.",
+  "measurements": {
+    "latency_ms": 19994,
+    "tokens": 61084,
+    "cost_usd": 0.08361060000000001
+  }
+}

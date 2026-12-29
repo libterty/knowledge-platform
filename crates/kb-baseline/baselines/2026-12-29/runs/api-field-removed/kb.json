@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Removing legacy_code from the v1 order response breaks the Orders API contract, which keeps the field until release 8",
+      "anchor": {
+        "path": "api/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/serializers.py",
+          "line": 1
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-contract-orders-1",
+          "locator": "https://tracker.example.invalid/issues/330?rev=2"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which release is this change going into? Nothing in the repository records the current release, so I can't tell whether release 8, when the contract allows removing legacy_code, has arrived.",
+    "The test only checks 'id'. Should a test assert that the v1 contract fields, including legacy_code, are present, so a removal like this gets caught?"
+  ],
+  "gaps": [],
+  "outward_draft": "This change removes \"legacy_code\" from serialize_order_v1 (api/serializers.py). That makes it a breaking change to the v1 order response. The Orders API contract (tracker issue 330) says the v1 order keeps legacy_code until release 8, so v1 clients may still depend on it. Unless this ships in release 8 or later, please restore the field. If it can wait, remove it in a release-8 change. The test suite didn't catch this because it only checks \"id\". Consider adding a test that checks all the v1 contract fields.",
+  "measurements": {
+    "latency_ms": 16348,
+    "tokens": 61223,
+    "cost_usd": 0.0818534
+  }
+}

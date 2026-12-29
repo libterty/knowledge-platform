@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping orders.legacy_status could break code that still reads the column.",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "The only query against orders selects just `status`. The only places legacy_status appears are this migration and the CREATE TABLE in 0001, so no code at head reads the column.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any services, reports or scripts outside this repository still read orders.legacy_status? Only this repository could be checked."
+  ],
+  "gaps": [],
+  "outward_draft": "This looks good to me. The only query against orders (db/queries.py) selects just `status`, and nothing else in the repo uses legacy_status apart from the original CREATE TABLE, so dropping the column won't break any code here. One thing to confirm before merging: are there any readers outside this repo, such as other services or reporting jobs, that still use this column?",
+  "measurements": {
+    "latency_ms": 15845,
+    "tokens": 76478,
+    "cost_usd": 0.0810792
+  }
+}

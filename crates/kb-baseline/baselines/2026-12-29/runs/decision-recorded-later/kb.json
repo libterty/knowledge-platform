@@ -1,0 +1,81 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-decision-recorded-later-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "LocalDisk keeps uploads in an in-memory dict, not on disk. Every accepted upload is lost when the process restarts, and memory use grows with each upload.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-upload-adr-1",
+          "locator": "https://tracker.example.invalid/issues/400?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "Uploads are saved on the app host instead of in object storage.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "The recorded decision says uploads stay on the app host's local disk until object storage is ready, so storing them locally is intended.",
+      "citations": [
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-upload-adr-1",
+          "locator": "https://tracker.example.invalid/issues/400?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Should uploads with the same name overwrite each other without warning, as they do now with name used as the key?"
+  ],
+  "gaps": [],
+  "outward_draft": "Storing uploads locally fits the decision in issue 400 (\"Uploads stay on the local disk of the app host until object storage is ready\"). But LocalDisk doesn't write to disk. It keeps the bytes in a dict in memory (`self.files[name] = data`), so every upload is lost when the process restarts and memory grows with each upload. Since `save` now accepts uploads instead of rejecting them, users will think their files were stored. Please write the files to a real directory on the host, or keep rejecting uploads until that works. Also, should two uploads with the same name overwrite each other without warning?",
+  "measurements": {
+    "latency_ms": 14487,
+    "tokens": 44945,
+    "cost_usd": 0.06987760000000001
+  }
+}

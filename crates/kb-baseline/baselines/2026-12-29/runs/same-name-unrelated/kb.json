@@ -1,0 +1,62 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-unrelated",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-unrelated-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The new required `theme` parameter on `render` could break other callers. `ui/panel.py` calls `render(node)` without a theme.",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "reason": "`ui/panel.py` imports a different function, `ui.render.render`, not `reports.render.render`. The only caller of the changed `render` is `reports/export.py`, and it was updated to pass \"plain\". The tracker issue also says the panel renderer is separate.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-render-scope-1",
+          "locator": "https://tracker.example.invalid/issues/321?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "No problems found. `reports/export.py` is the only caller of `reports.render.render`, and it now passes \"plain\", so it renders exactly as before. `ui/panel.py` calls a different function (`ui.render.render`), so the new required `theme` argument doesn't affect it. That matches issue 321: only the report renderer takes a theme. One optional tweak: giving `theme` a default value of \"plain\" would protect any callers added later.",
+  "measurements": {
+    "latency_ms": 12280,
+    "tokens": 44645,
+    "cost_usd": 0.0633886
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-in-middleware-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The read-permission check was taken out of get_document, so the document body could be returned to a user who is not allowed to read it.",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "reason": "The check moved into the require_reader middleware, and the only route that calls get_document is wrapped with it. Nothing else in the repository calls get_document. The tracker record also says read permission is meant to be checked in the middleware.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-middleware-adr-1",
+          "locator": "https://tracker.example.invalid/issues/361?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "get_document no longer checks permission itself. Should it be renamed or documented so that future callers know it must only be reached through require_reader?"
+  ],
+  "gaps": [],
+  "outward_draft": "Moving the read-permission check into require_reader looks correct. The only route, /documents, is wrapped with it, and nothing else calls get_document, so no caller has lost the check. This matches the decision that every document route checks read permission in the middleware (issue 361). One suggestion: get_document no longer checks permission on its own. A docstring or a clearer name would help stop it being registered on a new route without the wrapper.",
+  "measurements": {
+    "latency_ms": 12448,
+    "tokens": 44763,
+    "cost_usd": 0.06301860000000001
+  }
+}

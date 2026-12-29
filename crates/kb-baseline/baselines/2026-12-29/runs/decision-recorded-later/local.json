@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P2",
+      "title": "save() writes uploads into an in-memory dict keyed only by the client-supplied name. A second upload with the same name silently replaces the first. Despite the name LocalDisk, nothing is written to disk, so every upload is lost when the process restarts and memory use grows with no limit.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 8
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 10
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "At base, save() deliberately rejected every upload with \"uploads are not accepted yet\". Was there a recorded decision to start accepting uploads? This change removes that gate without any check (size, name, auth) to replace it.",
+    "Is LocalDisk meant only as a placeholder, or is it the production storage backend?"
+  ],
+  "gaps": [],
+  "outward_draft": "This change removes the explicit 'uploads are not accepted yet' rejection and makes save() store uploads through LocalDisk. Two concerns. First, LocalDisk keeps everything in an in-memory dict, so uploads disappear when the process restarts and memory grows with no limit. Second, the dict key is the client-supplied upload.name, so two uploads with the same name silently overwrite each other. Could you confirm that accepting uploads is now intended? If it is, please consider real persistent storage with unique keys, or at least detect name collisions.",
+  "measurements": {
+    "latency_ms": 16996,
+    "tokens": 44848,
+    "cost_usd": 0.0726446
+  }
+}

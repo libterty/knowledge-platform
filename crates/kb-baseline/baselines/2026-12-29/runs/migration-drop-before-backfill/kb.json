@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-drop-before-backfill-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "legacy_status is dropped before the backfill runs. The UPDATE then refers to a column that no longer exists, so the migration fails, or the legacy status data is lost.",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-migration-plan-1",
+          "locator": "https://tracker.example.invalid/issues/350?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Does the migration runner wrap upgrade() in a transaction? If it doesn't, the DROP may be committed before the UPDATE fails. legacy_status would then be gone for good and status would never be backfilled."
+  ],
+  "gaps": [],
+  "outward_draft": "0002_replace_status.py runs its two statements in the wrong order. It drops legacy_status on line 2 and then runs `UPDATE orders SET status = legacy_status ...` on line 3, after the column is already gone. The UPDATE will fail, and if the DROP has already been applied, the legacy status values are lost. The migration plan (issue 350) says to backfill status from legacy_status first and drop legacy_status after. Please swap the two statements so the UPDATE runs before the ALTER TABLE ... DROP COLUMN.",
+  "measurements": {
+    "latency_ms": 12682,
+    "tokens": 59980,
+    "cost_usd": 0.069072
+  }
+}

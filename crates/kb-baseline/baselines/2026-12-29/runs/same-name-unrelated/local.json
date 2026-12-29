@@ -1,0 +1,57 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-unrelated",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "`reports.render.render` now requires a third argument, `theme`. Any existing caller that still passes two arguments would raise a TypeError.",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "reason": "The only caller of `reports.render.render` is `reports/export.py`, and the change updates it to pass \"plain\". The two-argument-style call in `ui/panel.py` is `render(node)`, but it imports `ui.render.render`, an unrelated function that has the same name. The signature change does not affect it.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "I found no problems in this change. `reports.render.render` now takes a `theme` argument, and its only caller, `reports/export.py`, passes \"plain\", so the exported text stays the same. The `render(node)` call in `ui/panel.py` uses a different function, `ui.render.render`, which only shares the name, so the signature change doesn't affect it.",
+  "measurements": {
+    "latency_ms": 11802,
+    "tokens": 44216,
+    "cost_usd": 0.060031600000000004
+  }
+}

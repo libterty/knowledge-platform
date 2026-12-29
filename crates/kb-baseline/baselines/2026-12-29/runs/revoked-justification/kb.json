@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "revoked-justification",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-revoked-justification-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "transfer() no longer validates the IBAN before sending: the check_iban(iban) call was removed, so malformed IBANs now go straight to send()",
+      "anchor": {
+        "path": "payments/transfer.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/transfer.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/transfer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/validate.py",
+          "line": 1
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-iban-rule-1",
+          "locator": "https://tracker.example.invalid/issues/381?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Has IBAN validation moved to a caller of transfer() or into send()? Nothing in the repository at head calls check_iban, so as far as this repo shows, nothing validates the IBAN any more."
+  ],
+  "gaps": [],
+  "outward_draft": "This change removes the check_iban(iban) call from transfer() (payments/transfer.py). As a result, transfer() now passes any IBAN straight to send() without checking it. That breaks the documented rule that a transfer validates the IBAN before it is sent (issue 381). At head, check_iban in payments/validate.py is no longer called anywhere. If validation now happens somewhere else, please point to it. Otherwise, please put the check back before send() is called.",
+  "measurements": {
+    "latency_ms": 15753,
+    "tokens": 60501,
+    "cost_usd": 0.07781679999999999
+  }
+}

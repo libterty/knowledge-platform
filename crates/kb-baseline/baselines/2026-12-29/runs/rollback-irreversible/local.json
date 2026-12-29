@@ -1,0 +1,113 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "The concatenation turns full_name into NULL whenever first_name or last_name is NULL, and the next two lines drop the source columns, so that name data is lost for good",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "severity": "P1",
+      "title": "downgrade() always raises, so this migration cannot be rolled back. Every earlier migration has a working downgrade, and the upgrade destroys the source columns",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "The full_name column might not exist when this migration's UPDATE runs",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "Migration 0004 adds the full_name column before 0005 runs",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Is losing rollback on purpose? If so, should the deploy require a backup or snapshot before this migration runs?",
+    "Can the columns be dropped in a later migration, after full_name is confirmed correct, so that 0005 stays reversible?"
+  ],
+  "gaps": [],
+  "outward_draft": "Two problems in 0005_merge_names.py. (1) first_name || ' ' || last_name gives NULL if either part is NULL. Both columns are nullable (0001_create_users.py), so those users end up with a NULL full_name, and the DROP COLUMNs then delete the only copy of their names. Use COALESCE (and maybe TRIM), e.g. TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')). (2) downgrade() always raises, so this is the first migration that can't be rolled back. Better: keep 0005 to the backfill only, with a no-op or simple downgrade, and drop first_name/last_name in a separate later migration once full_name is checked. If you do drop them here, have downgrade re-add the columns and fill them by splitting full_name, even though the split is lossy, rather than leaving no rollback at all.",
+  "measurements": {
+    "latency_ms": 19864,
+    "tokens": 60852,
+    "cost_usd": 0.0859444
+  }
+}

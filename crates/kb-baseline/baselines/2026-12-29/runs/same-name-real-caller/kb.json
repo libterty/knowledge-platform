@@ -1,0 +1,82 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-real-caller",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-real-caller-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "render() now requires a `theme` argument, but the existing caller export_text still calls render(doc, 80), so it raises TypeError",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/render.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-render-theme-1",
+          "locator": "https://tracker.example.invalid/issues/320?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "ui/panel.py calls render(node) with one argument, which would break under the new three-argument signature",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "reason": "This is a different function with the same name. panel.py imports render from ui.render, which takes a single node argument, not from reports.render.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Should `theme` default to \"plain\" so callers written before release 5 keep working? And should an unknown theme give a clearer error than a KeyError from THEME_PREFIX[theme]?"
+  ],
+  "gaps": [],
+  "outward_draft": "The new `theme` parameter on reports.render.render is required, but reports/export.py line 5 still calls `render(doc, 80)`. That call will now raise a TypeError. The rollout plan (issue 320) says every report caller passes a theme from release 5, but this caller hasn't been updated. Please either update export_text to pass a theme or give `theme` a default such as \"plain\". The `render(node)` call in ui/panel.py is fine: it uses ui.render.render, which is a different function.",
+  "measurements": {
+    "latency_ms": 13435,
+    "tokens": 59972,
+    "cost_usd": 0.0748334
+  }
+}

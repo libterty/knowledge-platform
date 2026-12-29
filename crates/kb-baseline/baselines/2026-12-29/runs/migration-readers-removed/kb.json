@@ -1,0 +1,50 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-readers-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping orders.legacy_status could break code that still reads that column.",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "reason": "At head, no code in the repository reads legacy_status. The only query on orders, in db/queries.py, selects only the status column. The tracker issue also says all readers of legacy_status were removed in release 41.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-readers-removed-1",
+          "locator": "https://tracker.example.invalid/issues/351?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "This change looks fine to me and I found nothing to fix. Nothing in the repository reads legacy_status any more: the order_status query in db/queries.py selects only the status column. That matches issue 351, which says all readers of the column were removed in release 41. Dropping the column in 0002_drop_legacy_status.py should be safe.",
+  "measurements": {
+    "latency_ms": 16312,
+    "tokens": 60929,
+    "cost_usd": 0.0749408
+  }
+}

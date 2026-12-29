@@ -1,0 +1,83 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-real-caller",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "New required `theme` parameter breaks the existing caller reports/export.py, which still calls render(doc, 80) and will now raise TypeError",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/render.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "ui/panel.py calls render(node) with one argument, which might also break under the new signature",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "reason": "panel.py imports render from ui.render, which is a different function. It does not use reports.render, so this change does not affect it.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Should `theme` default to \"plain\" so existing callers keep working, or should export_text pass a theme explicitly?"
+  ],
+  "gaps": [],
+  "outward_draft": "In reports/render.py, `render` now has a required `theme` parameter, but reports/export.py line 5 still calls `render(doc, 80)`. That means `export_text` will raise a TypeError. You could give it a default (`theme=\"plain\"`) or update export_text to pass a theme. ui/panel.py is fine because it uses a different function, `ui.render.render`.",
+  "measurements": {
+    "latency_ms": 16330,
+    "tokens": 59347,
+    "cost_usd": 0.0711144
+  }
+}

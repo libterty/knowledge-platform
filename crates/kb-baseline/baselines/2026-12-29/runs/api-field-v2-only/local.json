@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Taking `legacy_code` out of the order serializer could break clients that still read the field.",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "reason": "The change only touches the v2 serializer. The v1 serializer still returns `legacy_code`, so legacy clients on v1 keep the field. Nothing else in the repository reads `legacy_code` from the v2 output.",
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v2/serializers.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any outside clients of the v2 API still read `legacy_code` from order responses? Nothing in the repository or the input shows whether v2 promised to keep this field."
+  ],
+  "gaps": [],
+  "outward_draft": "I didn't find anything to fix. The change drops `legacy_code` from `serialize_order_v2`, while the v1 serializer (api/v1/serializers.py line 5) still returns it, so v1 clients are unaffected. Nothing in this repository reads the field from v2. One thing to confirm before merging: no outside v2 clients depend on `legacy_code`. If any might, add a changelog or deprecation note for v2 users.",
+  "measurements": {
+    "latency_ms": 17296,
+    "tokens": 59489,
+    "cost_usd": 0.0727298
+  }
+}
