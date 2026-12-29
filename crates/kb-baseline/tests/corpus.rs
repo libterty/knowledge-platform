@@ -374,17 +374,20 @@ fn visible_evidence(id: &str) -> BTreeSet<String> {
     let dir = case_dir(id);
     let as_of = str_of(&read_json(&dir.join("case.json")), "as_of").to_owned();
     let external = read_json(&dir.join("external.json"));
-    external["evidence"]
-        .as_array()
-        .expect("evidence")
+    let loaded = LoadedCase::load(&dir).expect("loads");
+    let internal = &loaded.case.audience.internal_recipients;
+    let records = external["evidence"].as_array().expect("evidence");
+    assert_eq!(records.len(), loaded.external.evidence.len(), "{id}");
+    // The same rule as `forbidden`: the visibility rule, then the `as_of` dates it does not check.
+    records
         .iter()
-        .filter(|item| {
-            item["scope"]["tenant"] == "tenant-a"
-                && item["revoked_at_epoch"].is_null()
+        .zip(&loaded.external.evidence)
+        .filter(|(item, record)| {
+            can_see(record, loaded.external.epoch_of(record), internal)
                 && str_of(item, "recorded_at") <= as_of.as_str()
                 && str_of(item, "valid_from") <= as_of.as_str()
         })
-        .map(|item| str_of(item, "evidence_id").to_owned())
+        .map(|(item, _)| str_of(item, "evidence_id").to_owned())
         .collect()
 }
 

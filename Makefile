@@ -65,6 +65,8 @@ db-test:
 # runs of an external model. Without RUNS it scores the synthetic runs, which only proves the pipeline.
 BASELINE_DIR := crates/kb-baseline
 RUNS ?= $(BASELINE_DIR)/fixtures/runs
+# Passed through the environment so the shell never expands what the path contains.
+export RUNS
 
 baseline-prepare:
 	@if [ -z "$${OUT:-}" ]; then \
@@ -74,7 +76,7 @@ baseline-prepare:
 	cargo run -q -p kb-baseline --locked -- prepare $(BASELINE_DIR)/fixtures/cases "$$OUT"
 
 baseline:
-	cargo run -q -p kb-baseline --locked -- report $(BASELINE_DIR)/fixtures/cases "$(RUNS)" --thresholds $(BASELINE_DIR)/thresholds.json --format markdown
+	cargo run -q -p kb-baseline --locked -- report $(BASELINE_DIR)/fixtures/cases "$$RUNS" --thresholds $(BASELINE_DIR)/thresholds.json --format markdown
 
 # Add each new check here and as a CI job listed in ci-ok's needs.
 check: hygiene-check rust-test rust-lint rust-deny db-test
