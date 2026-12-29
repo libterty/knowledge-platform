@@ -1,2 +1,5 @@
 def save(upload):
     return reject(upload)
+
+def reject(upload):
+    raise ValueError("uploads are not accepted yet: " + upload.name)

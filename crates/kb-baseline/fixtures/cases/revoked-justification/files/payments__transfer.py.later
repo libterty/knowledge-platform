@@ -3,3 +3,6 @@ from payments.validate import check_iban
 def transfer(iban, amount):
     check_iban(iban)
     return send(iban, amount)
+
+def send(iban, amount):
+    return {"iban": iban, "amount": amount}

@@ -1,2 +1,5 @@
 def issue(number, lines):
     return render(number, lines)
+
+def render(number, lines):
+    return {"number": number, "lines": list(lines)}

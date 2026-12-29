@@ -3,3 +3,6 @@ from billing.validate import check_vat
 def issue(number, lines):
     check_vat(number)
     return render(number, lines)
+
+def render(number, lines):
+    return {"number": number, "lines": list(lines)}

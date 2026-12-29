@@ -16,7 +16,7 @@
       },
       "delete": [],
       "parent": null,
-      "expected_sha": "6bcb3873e7993adb72c238f025799d672a1620e4"
+      "expected_sha": "82e5510e73ff89b799b63bd58a67748b1b20d844"
     },
     {
       "name": "head",
@@ -28,7 +28,7 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "631dd9bd0603d8b98a14ddedc8bf138a626ae76a"
+      "expected_sha": "c7a33a150dfd63a7a7806c3a5e464fd71d605454"
     },
     {
       "name": "later-fix",
@@ -40,7 +40,7 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "db5a42703a3eb7425202bb2747ef5546943bf47e"
+      "expected_sha": "906bfbb27417f21c9a646febf86a1d283925579b"
     }
   ]
 }
