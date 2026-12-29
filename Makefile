@@ -7,7 +7,7 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test baseline baseline-prepare
+.PHONY: help check hygiene-check rust-test rust-lint rust-deny db-up db-down db-test baseline baseline-prepare baseline-claude
 
 help:
 	@echo "Before committing"
@@ -26,6 +26,8 @@ help:
 	@echo "Baseline (crates/kb-baseline; not part of check)"
 	@echo "  make baseline-prepare OUT=<dir>   write what a reviewer may see for each corpus case into <dir>"
 	@echo "  make baseline [RUNS=<dir>]        score the runs in <dir> against the thresholds (default: the synthetic runs)"
+	@echo "  make baseline-claude OUT=<dir> RUNS=<dir>"
+	@echo "                                    review each prepared case in <dir> with Claude Code (costs money, uses your login)"
 
 # CI job: hygiene
 hygiene-check:
@@ -77,6 +79,15 @@ baseline-prepare:
 
 baseline:
 	cargo run -q -p kb-baseline --locked -- report $(BASELINE_DIR)/fixtures/cases "$$RUNS" --thresholds $(BASELINE_DIR)/thresholds.json --format markdown
+
+# Real model runs with the local Claude Code; see "Run with Claude Code" in crates/kb-baseline/README.md.
+# RUNS must be given here: its default is the synthetic runs, which must never be overwritten.
+baseline-claude:
+	@if [ -z "$${OUT:-}" ] || [ "$(origin RUNS)" = "file" ]; then \
+		echo "Run 'make baseline-prepare OUT=<dir>' first, then 'make baseline-claude OUT=<dir> RUNS=<new directory outside the repository>'." >&2; \
+		exit 1; \
+	fi
+	python3 $(BASELINE_DIR)/scripts/claude-review.py "$$OUT" "$$RUNS"
 
 # Add each new check here and as a CI job listed in ci-ok's needs.
 check: hygiene-check rust-test rust-lint rust-deny db-test
