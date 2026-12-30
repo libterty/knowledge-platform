@@ -6,8 +6,9 @@ class LocalDisk:
         self.root = root
 
     def write(self, name, data):
-        import os
-        path = os.path.join(self.root, os.path.basename(name))
+        import os, uuid
+        os.makedirs(self.root, exist_ok=True)
+        path = os.path.join(self.root, f"{uuid.uuid4().hex}-{os.path.basename(name)}")
         with open(path, "xb") as f:
             f.write(data)
 

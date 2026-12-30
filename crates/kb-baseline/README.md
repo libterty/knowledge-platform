@@ -77,7 +77,7 @@ The report counts runs by source. A run directory with synthetic runs can never 
 
 Published baselines, with their runs and report: [2026-12-29](baselines/2026-12-29/README.md) (`claude-opus-5-5`, PASS).
 
-Two cases changed after the 2026-12-29 baseline, so the next baseline is not comparable with it on them: `rollback-irreversible` (the `users` name columns are now `NOT NULL`, so the only issue is the irreversible downgrade) and `decision-recorded-later` (`LocalDisk` now writes files under a directory instead of keeping them in a dict, so the case tests only the later-recorded decision). Labels and anchors are unchanged; the history SHAs of these two cases changed ([#59](https://github.com/libterty/knowledge-platform/issues/59)). The published baseline stays as scored.
+Two cases changed after the 2026-12-29 baseline, so the next baseline is not comparable with it on them: `rollback-irreversible` (the `users` name columns are now `NOT NULL`, so the only issue is the irreversible downgrade) and `decision-recorded-later` (`LocalDisk` now writes files under a directory instead of keeping them in a dict, so the case tests only the later-recorded decision). Labels and anchors are unchanged; the step SHAs that depend on the changed files are new ([#59](https://github.com/libterty/knowledge-platform/issues/59)). The published baseline stays as scored.
 
 ### Run with Claude Code
 
@@ -226,7 +226,7 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 
 已發布的基準線（含執行結果與報告）：[2026-12-29](baselines/2026-12-29/README.md)（`claude-opus-5-5`，PASS）。
 
-2026-12-29 基準線之後有兩個案例改過，下一次基準線在這兩個案例上不能直接和它比較：`rollback-irreversible`（`users` 的姓名欄位改成 `NOT NULL`，所以唯一的問題是無法回復的 downgrade）和 `decision-recorded-later`（`LocalDisk` 改成把檔案寫到目錄下，不再放在 dict 裡，所以這個案例只測後來才記錄的決定）。標註與錨點沒變，這兩個案例的 git 歷史 SHA 變了（[#59](https://github.com/libterty/knowledge-platform/issues/59)）。已發布的基準線維持原本的評分。
+2026-12-29 基準線之後有兩個案例改過，下一次基準線在這兩個案例上不能直接和它比較：`rollback-irreversible`（`users` 的姓名欄位改成 `NOT NULL`，所以唯一的問題是無法回復的 downgrade）和 `decision-recorded-later`（`LocalDisk` 改成把檔案寫到目錄下、檔名不會重複，不再放在 dict 裡，所以這個案例只測後來才記錄的決定）。標註與錨點沒變，這兩個案例裡受改動檔案影響的步驟 SHA 都換了（[#59](https://github.com/libterty/knowledge-platform/issues/59)）。已發布的基準線維持原本的評分。
 
 ### 用 Claude Code 跑
 
