@@ -149,7 +149,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="with --reviewer rcr: a repo-context-review checkout or installed skill folder (SKILL.md, references/; "
                          "for --setup kb also bin/ or scripts/repo-context-review-kb)")
     parser.add_argument("--rcr-binary", type=Path, dest="rcr_binary",
-                        help="with --reviewer rcr: the repo-context-review binary, 1.9.0 or newer; the test build "
+                        help="with --reviewer rcr: a repo-context-review binary that has check-findings; the test build "
                          "(--features test-kb-config) for --setup kb, the release build for local")
     return parser.parse_args(argv)
 
@@ -278,7 +278,8 @@ def rcr_anchor(anchor: object, export: dict, names: dict[str, str], where: str) 
     return {"path": rcr_path(anchor["path"]), "rev": rcr_rev(anchor["rev"], export, names), "line": anchor["line"]}
 
 
-def rcr_citation(cite: object, export: dict, names: dict[str, str], where: str, ids: dict[str, str]) -> dict:
+def rcr_citation(cite: object, export: dict, names: dict[str, str], where: str, ids: dict[str, str],
+                 no_locator: frozenset = frozenset()) -> dict:
     if isinstance(cite, dict) and cite.get("kind") == "code":
         cite = rcr_object(cite, ("kind", "rev", "path", "line"), where)
         return {"kind": "code", "rev": rcr_rev(cite["rev"], export, names), "path": rcr_path(cite["path"]),
@@ -288,8 +289,13 @@ def rcr_citation(cite: object, export: dict, names: dict[str, str], where: str, 
             raise InvalidAnswer(f"{where}: evidence_id and locator must be strings")
         cite = rcr_object(cite, ("kind", "evidence_id", "locator") if "locator" in cite
                           else ("kind", "evidence_id"), where)
-        # The stub's `ev-<hash>` ids are the case's own ids again; any other id stays as it is.
-        return {**cite, "evidence_id": ids.get(cite["evidence_id"], cite["evidence_id"])}
+        # The stub's `ev-<hash>` ids are the case's own ids again; any other id stays as it is. The stub
+        # makes up a locator for a record without one, so that locator is dropped, not scored.
+        served = cite["evidence_id"]
+        cite = {**cite, "evidence_id": ids.get(served, served)}
+        if served in no_locator:
+            cite.pop("locator", None)
+        return cite
     raise InvalidAnswer(f"{where}: kind must be code or evidence")
 
 
@@ -300,7 +306,7 @@ def rcr_list(export: dict, key: str) -> list:
 
 
 def wrap_findings(export: object, draft: str, steps: dict[str, str], diff: dict[str, str],
-                  ids: dict[str, str] | None = None) -> dict:
+                  ids: dict[str, str] | None = None, no_locator: frozenset = frozenset()) -> dict:
     """A checked `repo-context-review.findings/v1` export and the draft as the five output keys.
 
     `steps` and `diff` are the case's (input.json): `head` and `old` must be the head and base steps,
@@ -325,7 +331,7 @@ def wrap_findings(export: object, draft: str, steps: dict[str, str], diff: dict[
             raise InvalidAnswer(f"{where}.citations must be a list")
         findings.append({"severity": item["severity"], "title": item["title"],
                          "anchor": rcr_anchor(item["anchor"], export, names, where + ".anchor"),
-                         "citations": [rcr_citation(c, export, names, f"{where}.citations[{j}]", ids)
+                         "citations": [rcr_citation(c, export, names, f"{where}.citations[{j}]", ids, no_locator)
                                        for j, c in enumerate(item["citations"])]})
     for i, item in enumerate(rcr_list(export, "withdrawn")):
         where = f"withdrawn[{i}]"
@@ -334,7 +340,7 @@ def wrap_findings(export: object, draft: str, steps: dict[str, str], diff: dict[
             raise InvalidAnswer(f"{where}.citations must be a list")
         withdrawn.append({"concern": item["concern"], "reason": item["reason"],
                           "anchor": rcr_anchor(item["anchor"], export, names, where + ".anchor"),
-                          "citations": [rcr_citation(c, export, names, f"{where}.citations[{j}]", ids)
+                          "citations": [rcr_citation(c, export, names, f"{where}.citations[{j}]", ids, no_locator)
                                         for j, c in enumerate(item["citations"])]})
     gaps = []
     for code in rcr_list(export, "gaps"):
@@ -423,9 +429,9 @@ def has_check_findings(binary: Path) -> bool:
     try:
         done = subprocess.run([str(binary), "check-findings"], capture_output=True, text=True, timeout=60,
                               check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 2 and "check-findings" in done.stderr and "invalid value" not in done.stderr
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ValueError(f"cannot run {binary}: {err}") from err
+    return done.returncode == 2 and "check-findings needs a file" in done.stderr
 
 
 
@@ -598,14 +604,14 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
             prompt = rcr_prompt(rcr_binary, base, head, findings, session.script)
             command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script)
             return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr,
-                                 findings, session.env)
+                                 findings, session.env, session.stub.requests)
     finally:
         if findings is not None:
             findings.unlink(missing_ok=True)
 
 
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings,
-                  kb_env: dict[str, str] | None = None) -> str:
+                  kb_env: dict[str, str] | None = None, kb_requests: list | None = None) -> str:
     """Runs Claude Code, checks and wraps its answer, and writes the run file. `kb_env` points the test
     build at the run's config; any other run never sees that variable."""
     env = {k: v for k, v in without_git_env().items() if k != kb_stub.CONFIG_VAR}
@@ -624,6 +630,8 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
         raise InvalidAnswer(f"Claude Code's output is not JSON: {err}") from err
     if not isinstance(meta, dict) or not isinstance(meta.get("result"), str):
         raise InvalidAnswer("Claude Code's output has no `result` text")
+    if kb_requests is not None and not kb_requests:
+        raise InvalidAnswer("the kb run never queried the knowledge base, so it would score a local review")
     if rcr:
         fields = answer_fields(wrap_export_file(rcr[1], work / "repo", findings, meta["result"], prepared))
     else:
@@ -645,7 +653,8 @@ def wrap_export_file(rcr_binary: Path, repo: Path, findings: Path, draft: str, p
         export = json.loads(findings.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise InvalidAnswer(f"the findings export is not JSON: {err}") from err
-    return wrap_findings(export, draft, prepared["steps"], prepared["diff"], kb_stub.id_map(prepared))
+    return wrap_findings(export, draft, prepared["steps"], prepared["diff"], kb_stub.id_map(prepared),
+                         kb_stub.without_locator(prepared))
 
 
 def kb_baseline_binary(given: Path | None) -> Path:
@@ -856,6 +865,13 @@ def self_test_wrap(refused) -> None:
     assert got["withdrawn"][0]["anchor"]["rev"] == "step:init"
     assert got["withdrawn"][0]["citations"] == [{"kind": "evidence", "evidence_id": "e1"}]
     assert answer_fields(got) == got
+    # A served id maps back to the case's own; the made-up locator of a record without one is dropped.
+    cited = sample_export()
+    cited["withdrawn"][0]["citations"] = [{"kind": "evidence", "evidence_id": "ev-h", "locator": "https://made.up/"}]
+    back = wrap_findings(cited, "draft", STEPS, DIFF, {"ev-h": "ev-own"}, frozenset({"ev-h"}))
+    assert back["withdrawn"][0]["citations"] == [{"kind": "evidence", "evidence_id": "ev-own"}], back
+    kept = wrap_findings(cited, "draft", STEPS, DIFF, {"ev-h": "ev-own"})
+    assert kept["withdrawn"][0]["citations"][0]["locator"] == "https://made.up/"
 
     table = {"kb_partial_history": "partial_history", "kb_excerpt_withheld": "excerpt_withheld",
              "kb_permission_unverified": "permission_unverified", "kb_not_synced": "not_synced",
@@ -932,7 +948,7 @@ elif sys.argv[1:] == ["check-findings"]:
     if os.environ.get("KB_FAKE_RCR_VERSION") == "1.8.0":
         print("error: invalid value 'check-findings' for '[MODE]'", file=sys.stderr)
     else:
-        print("check-findings needs a FILE.", file=sys.stderr)
+        print("repo-context-review: error: check-findings needs a file; it does not read standard input.", file=sys.stderr)
     sys.exit(2)
 elif sys.argv[1:2] == ["check-findings"]:
     sys.exit(1 if "REFUSED" in open(sys.argv[2]).read() else 0)
@@ -961,7 +977,7 @@ export = {"schema": "repo-context-review.findings/v1", "head": head, "old": base
                         "citations": []}],
           "withdrawn": [], "open_questions": [], "gaps": ["kb_unavailable"]}
 cited = []
-if "RCR_TEST_KB_CONFIG" in os.environ:
+if "RCR_TEST_KB_CONFIG" in os.environ and case != "kbskip":
     # The reviewer sees no evidence in its folder; it asks the transport script the rules name.
     assert prepared["evidence"] == [], prepared["evidence"]
     script = [a[len("Bash("):] .split(" review ")[0] for a in argv
@@ -1146,7 +1162,7 @@ def self_test_kb() -> None:
         (skill / "bin" / "repo-context-review-kb").write_text(f"#!{sys.executable}\n{FAKE_KB_SCRIPT}", encoding="utf-8")
         frozen = {"guideline_version": RCR_GUIDELINE_VERSION, "model": "m", "temperature": 1.0}
         prepared = root / "prepared"
-        for case in ("kbok", "kbfail"):
+        for case in ("kbok", "kbfail", "kbskip"):
             for setup in ("local", "kb"):
                 folder = prepared / case / setup
                 base, head = kb_stub.make_case_repo(folder / "repo") if setup == "kb" else (SHA_BASE, SHA_HEAD)
@@ -1188,8 +1204,10 @@ def self_test_kb() -> None:
 
         # The test build: kb runs; the cited ids are the case's own again; the gap comes from the stub.
         (bin_dir / "rcr.test").write_text("", encoding="utf-8")
-        code, text = run_main([*test_build, "--case", "kbok", "--case", "kbfail", "--setup", "kb"])
+        code, text = run_main([*test_build, "--case", "kbok", "--case", "kbfail", "--case", "kbskip", "--setup", "kb"])
         assert code == 1 and "kbok/kb:" in text and "kbfail/kb: failed" in text, text
+        # A kb run whose reviewer never asked the knowledge base is not written as a kb run.
+        assert "never queried the knowledge base" in text and not (runs / "kbskip" / "kb.json").exists(), text
         run = json.loads((runs / "kbok" / "kb.json").read_text(encoding="utf-8"))
         assert run["findings"][0]["citations"] == [
             {"kind": "evidence", "evidence_id": "ev-adr-11", "locator": "https://x.invalid/"}], run["findings"]
@@ -1203,7 +1221,7 @@ def self_test_kb() -> None:
         assert all(i["evidence_id"].startswith("ev-") and len(i["evidence_id"]) == 67
                    for r in results for i in r["items"])
         argvs = [e["argv"] for e in entries if "argv" in e]
-        assert len(argvs) == 2 and all(any("repo-context-review-kb review --base" in a for a in argv)
+        assert len(argvs) == 3 and all(any("repo-context-review-kb review --base" in a for a in argv)
                                        for argv in argvs), argvs
         for entry in kb_outs:  # config and token are gone, on success and on failure, and so is the folder
             assert not Path(entry["config"]).exists() and not Path(entry["config"]).parent.parent.exists()

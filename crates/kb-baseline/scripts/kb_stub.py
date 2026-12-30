@@ -49,6 +49,11 @@ def id_map(prepared: dict) -> dict[str, str]:
     return {evidence_id(r["evidence_id"]): r["evidence_id"] for r in prepared["evidence"]}
 
 
+def without_locator(prepared: dict) -> frozenset:
+    """Hashed ids of records without a locator: the stub serves a made-up one for them."""
+    return frozenset(evidence_id(r["evidence_id"]) for r in prepared["evidence"] if not r.get("locator"))
+
+
 def digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -401,6 +406,7 @@ def self_test_session(root: Path) -> None:
     fake.write_text(FAKE_RCR_BIN.format(python=sys.executable), encoding="utf-8")
     fake.chmod(0o755)
     real_home = os.environ.get("HOME")
+    probes_before = set(Path(tempfile.gettempdir()).glob("kb-baseline-probe-*"))
     marker = Path(str(fake) + ".test")
     marker.write_text("", encoding="utf-8")
     assert is_test_build(fake) is True
@@ -416,7 +422,9 @@ def self_test_session(root: Path) -> None:
     else:
         raise AssertionError("an unreadable probe result must not count as a build kind")
     marker.unlink()
-    assert not list(Path(tempfile.gettempdir()).glob("kb-baseline-probe-*")), "probe HOME left behind"
+    # Only this test's probes: another run may be probing at the same time.
+    left = set(Path(tempfile.gettempdir()).glob("kb-baseline-probe-*")) - probes_before
+    assert not left, f"probe HOME left behind: {left}"
 
     repo = root / "repo"
     base, _head = make_case_repo(repo)
