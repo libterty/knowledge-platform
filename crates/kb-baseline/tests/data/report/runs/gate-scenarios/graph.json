@@ -4,7 +4,7 @@
   "setup": "graph",
   "run_source": "synthetic",
   "frozen": {
-    "guideline_version": "guideline-2026-01",
+    "guideline_version": "guideline-2026-01-rcr",
     "model": "synthetic-model-1",
     "temperature": 0.0
   },
