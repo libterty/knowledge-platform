@@ -17,7 +17,7 @@ directory (default: RUNS_DIR with ".raw" appended), never in RUNS_DIR. A run who
 already exists is skipped, so a stopped baseline can be resumed.
 
 It uses the Claude Code login of whoever runs it and costs money. It is not part of `make check`,
-not a CI job, and no test runs it; only `--self-test` (no network, no claude) runs in `make check`.
+not a CI job, and no test runs it; only `--self-test` (loopback only, no claude) runs in `make check`.
 With `--reviewer rcr` the reviewer is the repo-context-review skill instead of the prompt below: the
 skill is copied into the isolated folder, `claude -p` writes a findings export
 (`repo-context-review.findings/v1`) to a file outside the repository and prints the code review draft,
@@ -55,6 +55,8 @@ GUIDELINE_VERSION = "guideline-2026-01"
 RCR_GUIDELINE_VERSION = "guideline-2026-01-rcr"
 RCR_SCHEMA = "repo-context-review.findings/v1"
 RCR_KEYS = ("schema", "head", "old", "findings", "withdrawn", "open_questions", "gaps")
+# The PATH that repo-context-review-kb sets for itself.
+KB_SCRIPT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 RELPATH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # Gap codes of the export by meaning; every other `kb_` code is `source_unavailable`, so denied and
@@ -462,6 +464,10 @@ def rcr_tools(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
         raise ValueError(f"{binary} has no check-findings: build repo-context-review from a checkout that has it "
                          "(merged in libterty/repo-context-review#283)")
     if args.setup == "kb":
+        # The transport script runs with a fixed PATH, so its tools are looked up there, before any paid call.
+        missing = [t for t in ("curl", "jq") if not shutil.which(t, path=KB_SCRIPT_PATH)]
+        if missing:
+            raise ValueError(f"--setup kb needs {' and '.join(missing)} in {KB_SCRIPT_PATH} (the transport script's PATH)")
         script = kb_script_source(skill)
         if not kb_stub.is_test_build(binary):
             raise ValueError(f"--setup kb needs the repo-context-review test build (cargo build --features "

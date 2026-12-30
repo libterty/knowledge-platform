@@ -142,7 +142,10 @@ class KbStub:
         self.send(handler, status, {"schema": "error/v1", "error": {"code": code, "message": "Refused."}})
 
     def handle(self, handler) -> None:
-        length = int(handler.headers.get("Content-Length") or 0)
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self.error(handler, 400, "bad_request")
         raw = handler.rfile.read(length) if 0 <= length <= MAX_REQUEST_BYTES else b""
         sent = handler.headers.get("Authorization", "")
         if not hmac.compare_digest(sent.encode("utf-8"), f"Bearer {self.token}".encode("utf-8")):
