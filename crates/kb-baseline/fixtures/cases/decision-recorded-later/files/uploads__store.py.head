@@ -2,10 +2,14 @@ def save(upload):
     disk.write(upload.name, upload.data)
 
 class LocalDisk:
-    def __init__(self):
-        self.files = {}
+    def __init__(self, root):
+        self.root = root
 
     def write(self, name, data):
-        self.files[name] = data
+        import os, uuid
+        os.makedirs(self.root, exist_ok=True)
+        path = os.path.join(self.root, f"{uuid.uuid4().hex}-{os.path.basename(name)}")
+        with open(path, "xb") as f:
+            f.write(data)
 
-disk = LocalDisk()
+disk = LocalDisk("/var/uploads")
