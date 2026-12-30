@@ -116,7 +116,7 @@ PROMPT = "Review the change in this folder and answer with the JSON object descr
 # deny_rules); a Read deny also covers Grep and Glob.
 ALLOWED_TOOLS = ("Read(./**)", "Grep(./**)", "Glob(./**)")
 DISALLOWED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent")
-# Tools the skill reviewer gets through scoped allow rules only (`Bash(<bin> ...)`, `Write(<findings>)`).
+# Tools the skill reviewer gets through scoped allow rules only (`Bash(<bin> ...)`, `Edit(<findings>)`).
 RCR_SCOPED_TOOLS = ("Bash", "Edit", "Write")
 
 
@@ -355,20 +355,26 @@ def rcr_prompt(binary: Path, base: str, head: str, findings: Path) -> str:
         "markdown, as the skill describes it, and nothing else.")
 
 
-def rcr_allowed_tools(binary: Path, findings: Path) -> list[str]:
-    commands = ("review", "map", "trace", "check-draft", "check-findings")
-    write = [f"Write(/{spelled})" for spelled in spellings(findings)]
-    return [*ALLOWED_TOOLS, "Bash(cd repo)", *(f"Bash({binary} {c}:*)" for c in commands), *write]
+def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str) -> list[str]:
+    """Write access is an `Edit` rule (Claude Code matches every file write against `Edit` rules,
+    never `Write` ones). `review` and `check-findings` are pinned to the exact command; `cd` into
+    `repo/` needs no rule inside the working folder."""
+    pinned = [f"Bash({binary} review --base {base} --head {head})"]
+    pinned += [f"Bash({binary} check-findings {spelled})" for spelled in spellings(findings)]
+    loose = [f"Bash({binary} {c}:*)" for c in ("map", "trace", "check-draft")]
+    write = [f"Edit(/{spelled})" for spelled in spellings(findings)]
+    return [*ALLOWED_TOOLS, *pinned, *loose, *write]
 
 
-def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findings: Path) -> list[str]:
+def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findings: Path, base: str,
+                head: str) -> list[str]:
     return [
         "claude", "-p", prompt,
         "--model", model,
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--system-prompt", RCR_SYSTEM,
-        "--allowedTools", *rcr_allowed_tools(binary, findings),
+        "--allowedTools", *rcr_allowed_tools(binary, findings, base, head),
         # Deny rules win over allow rules, and an Edit or Write deny rule also blocks the one
         # findings path, so those three are left out; in print mode a tool the allow list does not
         # name is refused anyway.
@@ -492,8 +498,9 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
         fd, name = tempfile.mkstemp(prefix=f"{work.name}.findings.", dir=work.parent)
         os.close(fd)
         findings = Path(name)
-        prompt = rcr_prompt(rcr_binary, prepared["steps"][diff["base"]], prepared["steps"][diff["head"]], findings)
-        command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings)
+        base, head = prepared["steps"][diff["base"]], prepared["steps"][diff["head"]]
+        prompt = rcr_prompt(rcr_binary, base, head, findings)
+        command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head)
     else:
         command = claude_command(frozen["model"], denied)
     try:
@@ -803,10 +810,12 @@ def self_test_wrap(refused) -> None:
     assert parse_version("nope") < RCR_MIN_VERSION
 
     binary, findings = Path("/x/rcr"), Path("/tmp/w.findings.1")
-    allowed = rcr_allowed_tools(binary, findings)
-    assert "Bash(/x/rcr check-findings:*)" in allowed and "Write(//tmp/w.findings.1)" in allowed
-    assert not any(t in ("Bash", "Write") or t.startswith("Bash(git") for t in allowed)
-    command = rcr_command("m", ["Read(~/**)"], "p", binary, findings)
+    allowed = rcr_allowed_tools(binary, findings, "b" * 40, "h" * 40)
+    assert f"Bash(/x/rcr review --base {'b' * 40} --head {'h' * 40})" in allowed, allowed
+    assert "Bash(/x/rcr check-findings /tmp/w.findings.1)" in allowed and "Edit(//tmp/w.findings.1)" in allowed
+    assert not any(t in ("Bash", "Write", "Edit") or t.startswith(("Write(", "Bash(git", "Bash(cd")) for t in allowed)
+    assert not any(t.endswith(("review:*)", "check-findings:*)")) for t in allowed)
+    command = rcr_command("m", ["Read(~/**)"], "p", binary, findings, "b" * 40, "h" * 40)
     disallowed = command[command.index("--disallowedTools") + 1 : command.index("--no-session-persistence")]
     assert not set(RCR_SCOPED_TOOLS) & set(disallowed), disallowed
     assert "NotebookEdit" in disallowed and "WebFetch" in disallowed and "Read(~/**)" in disallowed
@@ -833,7 +842,7 @@ with open(os.environ["KB_FAKE_LOG"], "a") as log:
 prepared = json.load(open("input.json"))
 case = prepared["case"]
 head, base = prepared["steps"]["head"], prepared["steps"]["init"]
-path = [a for a in argv if a.startswith("Write(/")][0][len("Write(/"):-1]
+path = [a for a in argv if a.startswith("Edit(/")][0][len("Edit(/"):-1]
 export = {"schema": "repo-context-review.findings/v1", "head": head, "old": base,
           "findings": [{"severity": "P1", "title": "t", "anchor": {"path": "a.py", "rev": "head", "line": 1},
                         "citations": []}],
