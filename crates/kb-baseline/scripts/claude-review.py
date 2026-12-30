@@ -53,7 +53,6 @@ GUIDELINE_VERSION = "guideline-2026-01"
 # No case.json freezes it yet: the version goes into every case.json in its own change, before any
 # real run (#60), so `--reviewer rcr` refuses every case until then.
 RCR_GUIDELINE_VERSION = "guideline-2026-01-rcr"
-RCR_MIN_VERSION = (1, 9, 0)
 RCR_SCHEMA = "repo-context-review.findings/v1"
 RCR_KEYS = ("schema", "head", "old", "findings", "withdrawn", "open_questions", "gaps")
 RELPATH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
@@ -417,9 +416,18 @@ def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findin
     ]
 
 
-def parse_version(text: str) -> tuple:
-    found = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", text)
-    return tuple(int(n) for n in found.groups()) if found else ()
+def has_check_findings(binary: Path) -> bool:
+    """Whether the binary knows `check-findings`. Asked of the command itself rather than the version,
+    since the crate version is not bumped until a release: without a FILE a binary that has it exits 2
+    with its own usage line, one that does not rejects the subcommand."""
+    try:
+        done = subprocess.run([str(binary), "check-findings"], capture_output=True, text=True, timeout=60,
+                              check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 2 and "check-findings" in done.stderr and "invalid value" not in done.stderr
+
+
 
 
 def kb_script_source(skill: Path) -> Path:
@@ -444,13 +452,9 @@ def rcr_tools(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
     if not is_shell_word(str(binary)):
         raise ValueError(f"--rcr-binary {binary}: the path goes into shell commands, so it may hold only "
                          "letters, digits and ._+-/ characters")
-    try:
-        done = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.TimeoutExpired) as err:
-        raise ValueError(f"cannot run {binary}: {err}") from err
-    if done.returncode != 0 or parse_version(done.stdout) < RCR_MIN_VERSION:
-        raise ValueError(f"{binary} must be repo-context-review 1.9.0 or newer (check-findings); got: "
-                         f"{done.stdout.strip() or done.stderr.strip()}")
+    if not has_check_findings(binary):
+        raise ValueError(f"{binary} has no check-findings: build repo-context-review from a checkout that has it "
+                         "(merged in libterty/repo-context-review#283)")
     if args.setup == "kb":
         script = kb_script_source(skill)
         if not kb_stub.is_test_build(binary):
@@ -900,8 +904,6 @@ def self_test_wrap(refused) -> None:
         assert refused(wrap, export)
     assert refused(wrap_findings, sample_export(), None, STEPS, DIFF)
     assert refused(wrap_findings, sample_export(), "d", {"init": SHA_BASE}, DIFF)
-    assert parse_version("repo-context-review 1.9.0\n") >= RCR_MIN_VERSION > parse_version("repo-context-review 1.8.0")
-    assert parse_version("nope") < RCR_MIN_VERSION
     assert is_shell_word("/tmp/w.findings.a_b-1") and not is_shell_word("/tmp/a b") and not is_shell_word("/tmp/$x")
     os.environ["GIT_DIR"] = "/elsewhere"
     try:
@@ -926,6 +928,12 @@ FAKE_RCR = """
 import os, sys
 if sys.argv[1:] == ["--version"]:
     print("repo-context-review " + __import__("os").environ.get("KB_FAKE_RCR_VERSION", "1.9.0"))
+elif sys.argv[1:] == ["check-findings"]:
+    if os.environ.get("KB_FAKE_RCR_VERSION") == "1.8.0":
+        print("error: invalid value 'check-findings' for '[MODE]'", file=sys.stderr)
+    else:
+        print("check-findings needs a FILE.", file=sys.stderr)
+    sys.exit(2)
 elif sys.argv[1:2] == ["check-findings"]:
     sys.exit(1 if "REFUSED" in open(sys.argv[2]).read() else 0)
 elif sys.argv[1:3] == ["install", "user"]:
