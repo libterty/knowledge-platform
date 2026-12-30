@@ -398,6 +398,9 @@ def rcr_tools(args: argparse.Namespace) -> tuple[Path, Path]:
         raise ValueError(f"--rcr-skill {skill} has no SKILL.md and references/")
     if not binary.is_file():
         raise ValueError(f"repo-context-review binary not found: {binary}")
+    if not is_shell_word(str(binary)):
+        raise ValueError(f"--rcr-binary {binary}: the path goes into shell commands, so it may hold only "
+                         "letters, digits and ._+-/ characters")
     try:
         done = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as err:
@@ -406,6 +409,16 @@ def rcr_tools(args: argparse.Namespace) -> tuple[Path, Path]:
         raise ValueError(f"{binary} must be repo-context-review 1.9.0 or newer (check-findings); got: "
                          f"{done.stdout.strip() or done.stderr.strip()}")
     return skill, binary
+
+
+def is_shell_word(text: str) -> bool:
+    """True when `text` needs no quoting in a shell command or a Claude Code Bash rule."""
+    return bool(text) and all(c.isascii() and (c.isalnum() or c in "._+-/") for c in text)
+
+
+def without_git_env() -> dict[str, str]:
+    """The caller's environment without GIT_* (a Git hook's GIT_DIR must not redirect the review)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 def install_skill(skill: Path, work: Path) -> None:
@@ -419,7 +432,7 @@ def install_skill(skill: Path, work: Path) -> None:
 
 def rcr_check_findings(binary: Path, repo: Path, findings: Path) -> None:
     """`check-findings` must exit 0. Run from the repository without the caller's Git environment."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = without_git_env()
     done = subprocess.run([str(binary), "check-findings", str(findings)], cwd=repo, env=env, capture_output=True,
                           text=True, timeout=120, check=False)
     if done.returncode != 0:
@@ -498,6 +511,10 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
         fd, name = tempfile.mkstemp(prefix=f"{work.name}.findings.", dir=work.parent)
         os.close(fd)
         findings = Path(name)
+        if not all(is_shell_word(str(p)) for p in spellings(findings)):
+            findings.unlink()
+            raise ValueError(f"the work directory {work.parent} goes into shell commands, so it may hold only "
+                             "letters, digits and ._+-/ characters; pass --work with such a path")
         base, head = prepared["steps"][diff["base"]], prepared["steps"][diff["head"]]
         prompt = rcr_prompt(rcr_binary, base, head, findings)
         command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head)
@@ -513,7 +530,8 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings) -> str:
     """Runs Claude Code, checks and wraps its answer, and writes the run file."""
     started = time.monotonic()
-    done = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)
+    done = subprocess.run(command, cwd=work, env=without_git_env(), capture_output=True, text=True,
+                          timeout=TIMEOUT_S, check=False)
     wall_ms = int((time.monotonic() - started) * 1000)
     raw_file.parent.mkdir(parents=True, exist_ok=True)
     raw_file.write_text(done.stdout, encoding="utf-8")
@@ -808,6 +826,12 @@ def self_test_wrap(refused) -> None:
     assert refused(wrap_findings, sample_export(), "d", {"init": SHA_BASE}, DIFF)
     assert parse_version("repo-context-review 1.9.0\n") >= RCR_MIN_VERSION > parse_version("repo-context-review 1.8.0")
     assert parse_version("nope") < RCR_MIN_VERSION
+    assert is_shell_word("/tmp/w.findings.a_b-1") and not is_shell_word("/tmp/a b") and not is_shell_word("/tmp/$x")
+    os.environ["GIT_DIR"] = "/elsewhere"
+    try:
+        assert "GIT_DIR" not in without_git_env()
+    finally:
+        del os.environ["GIT_DIR"]
 
     binary, findings = Path("/x/rcr"), Path("/tmp/w.findings.1")
     allowed = rcr_allowed_tools(binary, findings, "b" * 40, "h" * 40)
