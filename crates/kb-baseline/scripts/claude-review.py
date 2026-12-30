@@ -116,6 +116,8 @@ PROMPT = "Review the change in this folder and answer with the JSON object descr
 # deny_rules); a Read deny also covers Grep and Glob.
 ALLOWED_TOOLS = ("Read(./**)", "Grep(./**)", "Glob(./**)")
 DISALLOWED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent")
+# Tools the skill reviewer gets through scoped allow rules only (`Bash(<bin> ...)`, `Write(<findings>)`).
+RCR_SCOPED_TOOLS = ("Bash", "Edit", "Write")
 
 
 class InvalidAnswer(ValueError):
@@ -367,7 +369,10 @@ def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findin
         "--strict-mcp-config",
         "--system-prompt", RCR_SYSTEM,
         "--allowedTools", *rcr_allowed_tools(binary, findings),
-        "--disallowedTools", *(t for t in DISALLOWED_TOOLS if t != "Bash"), *denied,
+        # Deny rules win over allow rules, and an Edit or Write deny rule also blocks the one
+        # findings path, so those three are left out; in print mode a tool the allow list does not
+        # name is refused anyway.
+        "--disallowedTools", *(t for t in DISALLOWED_TOOLS if t not in RCR_SCOPED_TOOLS), *denied,
         "--no-session-persistence",
         "--output-format", "json",
     ]
@@ -491,6 +496,15 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
         command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings)
     else:
         command = claude_command(frozen["model"], denied)
+    try:
+        return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings)
+    finally:
+        if findings is not None:
+            findings.unlink(missing_ok=True)
+
+
+def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings) -> str:
+    """Runs Claude Code, checks and wraps its answer, and writes the run file."""
     started = time.monotonic()
     done = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=TIMEOUT_S, check=False)
     wall_ms = int((time.monotonic() - started) * 1000)
@@ -794,7 +808,8 @@ def self_test_wrap(refused) -> None:
     assert not any(t in ("Bash", "Write") or t.startswith("Bash(git") for t in allowed)
     command = rcr_command("m", ["Read(~/**)"], "p", binary, findings)
     disallowed = command[command.index("--disallowedTools") + 1 : command.index("--no-session-persistence")]
-    assert "Bash" not in disallowed and "Edit" in disallowed and "Read(~/**)" in disallowed
+    assert not set(RCR_SCOPED_TOOLS) & set(disallowed), disallowed
+    assert "NotebookEdit" in disallowed and "WebFetch" in disallowed and "Read(~/**)" in disallowed
     assert command[command.index("--setting-sources") + 1] == "project"
 
 
