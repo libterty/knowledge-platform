@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -339,9 +340,12 @@ class KbSession:
 
 
 CALLS = "script-calls"
+# The call counts only when the real script ran and exited 0, so a script that cannot start does not.
 SHIM = """#!/bin/sh
-printf '.' >> '{calls}'
-exec '{real}' "$@"
+{real} "$@"
+status=$?
+[ "$status" -eq 0 ] && printf '.' >> {calls}
+exit "$status"
 """
 
 
@@ -369,7 +373,8 @@ def kb_session(parent: Path, prepared: dict, case: str, repo_dir: Path, base_sha
         shutil.copyfile(script_source, real)
         real.chmod(0o755)
         script = bin_dir / "repo-context-review-kb"
-        script.write_text(SHIM.format(calls=root / CALLS, real=real), encoding="utf-8")
+        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real))),
+                          encoding="utf-8")
         script.chmod(0o755)
         map_repo(repo_dir, base_sha, url)
         token = secrets.token_urlsafe(24)
@@ -494,7 +499,12 @@ def self_test_session(root: Path) -> None:
         assert os.access(session.script, os.X_OK) and os.access(real, os.X_OK)
         # The shim notes the call; a run that asks nothing still counts as using the knowledge base.
         assert not session.used()
-        subprocess.run([str(session.script), "--version"], capture_output=True, check=False)
+        # A real script that fails does not count; one that exits 0 does.
+        real.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        assert subprocess.run([str(session.script)], capture_output=True, check=False).returncode == 7
+        assert not session.used()
+        real.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        assert subprocess.run([str(session.script), "--version"], capture_output=True, check=False).returncode == 0
         assert session.used()
         assert not str(session.root).startswith(str(repo))
         status, _ = post(session.stub.endpoint, token, query())
