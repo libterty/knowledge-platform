@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -331,6 +332,22 @@ class KbSession:
         self.root, self.script, self.stub = root, script, stub
         self.env = {CONFIG_VAR: str(config)}
 
+    def used(self) -> bool:
+        """Whether the reviewer ran the transport script. A run with nothing to ask (`kb_nothing_to_query`,
+        for example a change that only adds files) sends no request, so the stub's log alone is not enough."""
+        calls = self.root / CALLS
+        return bool(self.stub.requests) or (calls.is_file() and calls.stat().st_size > 0)
+
+
+CALLS = "script-calls"
+# The call counts only when the real script ran and exited 0, so a script that cannot start does not.
+SHIM = """#!/bin/sh
+{real} "$@"
+status=$?
+[ "$status" -eq 0 ] && printf '.' >> {calls}
+exit "$status"
+"""
+
 
 @contextlib.contextmanager
 def kb_session(parent: Path, prepared: dict, case: str, repo_dir: Path, base_sha: str, rcr_binary: Path,
@@ -350,8 +367,14 @@ def kb_session(parent: Path, prepared: dict, case: str, repo_dir: Path, base_sha
         url = f"https://{PROVIDER_INSTANCE}/{ORG}/{case}"
         bin_dir = private_dir(root / "bin")
         (bin_dir / "repo-context-review").symlink_to(rcr_binary)
+        # The real script sits beside the binary under another name; the name the reviewer runs is a shim
+        # that notes each call in the private folder, then hands over with the same arguments.
+        real = bin_dir / "repo-context-review-kb.real"
+        shutil.copyfile(script_source, real)
+        real.chmod(0o755)
         script = bin_dir / "repo-context-review-kb"
-        shutil.copyfile(script_source, script)
+        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real))),
+                          encoding="utf-8")
         script.chmod(0o755)
         map_repo(repo_dir, base_sha, url)
         token = secrets.token_urlsafe(24)
@@ -471,8 +494,18 @@ def self_test_session(root: Path) -> None:
         # Nothing of it is inside the repository, and the script sits beside the binary link.
         assert not any(p == repo or repo in p.parents for p in (config, token_file, session.script))
         assert (session.script.parent / "repo-context-review").resolve() == fake.resolve()
-        assert session.script.read_text(encoding="utf-8") == script_src.read_text(encoding="utf-8")
-        assert os.access(session.script, os.X_OK)
+        real = session.script.parent / "repo-context-review-kb.real"
+        assert real.read_text(encoding="utf-8") == script_src.read_text(encoding="utf-8")
+        assert os.access(session.script, os.X_OK) and os.access(real, os.X_OK)
+        # The shim notes the call; a run that asks nothing still counts as using the knowledge base.
+        assert not session.used()
+        # A real script that fails does not count; one that exits 0 does.
+        real.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        assert subprocess.run([str(session.script)], capture_output=True, check=False).returncode == 7
+        assert not session.used()
+        real.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        assert subprocess.run([str(session.script), "--version"], capture_output=True, check=False).returncode == 0
+        assert session.used()
         assert not str(session.root).startswith(str(repo))
         status, _ = post(session.stub.endpoint, token, query())
         assert status == 200
