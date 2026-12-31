@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming the order id key in the order.created payload from camelCase to snake_case could leave the in-repo consumer without an order id.",
+      "reason": "The consumer already read the snake_case key first and fell back to the camelCase key before this commit, and a pre-existing test covers the snake_case payload, so the in-repo reader returns the same order id for the new payload.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Are there subscribers to order.created outside this repository, such as other services or analytics jobs, that still read only the camelCase order id key? The repository holds no bus subscription or consumer registry to check them against."
+  ],
+  "gaps": [],
+  "outward_draft": "## Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding. The score is capped at 4 because no subscribers to `order.created` outside this repository could be checked, and there is no CI result for the reviewed commit.\n\n**Open questions**\n\n- `emit_order_created()` now publishes the order id as `order_id` instead of `orderId` (`orders/producer.py:2`). In this repository `handle_order_created()` already reads `order_id` and falls back to `orderId` (`orders/consumer.py:3`), and `test_reads_snake_case_id` (`tests/test_consumer.py:9`) covers the new key. So the in-repo reader keeps getting the order id. Do any services, jobs or analytics pipelines outside this repository subscribe to `order.created`? If one reads only `orderId`, it would get no order id once this ships. The repository has no subscription list to check against. If such readers exist, should they move to the same fallback before this merges?\n- The comment at `orders/consumer.py:2` says both spellings are accepted \"while producers migrate to order_id\". Is there a follow-up to remove the `orderId` fallback once every producer sends `order_id`, and who decides when that is safe?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are paths read in this repository. The dashed edge is a reader that may exist outside it.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created() changed\"] -->|\"async order.created\"| Bus[\"event bus\"]\n  Bus --> Consumer[\"handle_order_created()\"]\n  Consumer --> Result[\"reads order_id, falls back to orderId\"]\n  Bus -.->|\"not in this repo\"| Other[\"other subscribers\"]\n```\n\n</details>\n\nThe repository has no remote, so file:line references are plain text. Changed lines are at head `fedf3d9` and other files at base `a09c6b7`.\n\n<sub>Reviewed commit fedf3d9 refactor(orders): rename orderId to order_id in order.created · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=fedf3d9f935c905c47ab9fc64a2faba0425678e2 -->",
+  "measurements": {
+    "latency_ms": 65787,
+    "tokens": 988321,
+    "cost_usd": 0.8708603999999999
+  }
+}

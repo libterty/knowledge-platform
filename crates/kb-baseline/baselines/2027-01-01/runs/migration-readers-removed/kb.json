@@ -1,0 +1,56 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-readers-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping the legacy_status column could break code in this repository that still reads it from the orders table.",
+      "reason": "The only query on orders, order_status in db/queries.py, selects the status column, and that file is not part of the change; the column name appears elsewhere only in the migration that created it.",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do readers outside this repository, such as other services, reports or scheduled jobs, still use the legacy_status column of orders? No such consumer could be checked from this repository.",
+    "CI results for the reviewed commit could not be read, so the merge check on CI is not passed."
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no finding; capped because CI on the reviewed commit could not be read and readers of the `orders` table outside this repository are not verified.\n\n**Open questions**\n\n- Does anything outside this repository read the `legacy_status` column of `orders`, such as another service, a report or a scheduled job? In this repository the only query, [db/queries.py:2](https://github.com/baseline-org/migration-readers-removed/blob/325f31f21234a481ea19d0284d62ee149cc3a248/db/queries.py#L2), selects `status`, so nothing here breaks when the column is gone.\n\n**Decision questions**\n\n- **The values in `legacy_status` are deleted with no copy and no way back.** [db/migrations/0002_drop_legacy_status.py:2](https://github.com/baseline-org/migration-readers-removed/blob/325f31f21234a481ea19d0284d62ee149cc3a248/db/migrations/0002_drop_legacy_status.py#L2) drops the column, and the migration defines only `upgrade`. Anyone who needs the legacy status of an existing order after it runs has to restore a database backup. Should the values be copied or archived before the drop, or are they no longer needed by anyone?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are verified in this repository; the dashed edge is a reader that was not checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 creates orders\"] --> T[\"orders table\"]\n  M2[\"0002 drops legacy_status, changed\"] --> T\n  Q[\"order_status reads status\"] --> T\n  X[\"readers outside repo\"] -.->|\"not checked\"| T\n```\n\n</details>\n\nChanged lines and other files link to head 325f31f, which is where they were read.\n\n<sub>Reviewed commit [325f31f](https://github.com/baseline-org/migration-readers-removed/commit/325f31f21234a481ea19d0284d62ee149cc3a248) feat(db): drop legacy_status · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->",
+  "measurements": {
+    "latency_ms": 214932,
+    "tokens": 2022079,
+    "cost_usd": 1.5871016000000002
+  }
+}

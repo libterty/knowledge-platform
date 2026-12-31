@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "get_document returns the body of a document the user may not read, because the read permission check was removed",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_documents.py",
+          "line": 17
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No production caller of get_document exists in the repository; the request handler that exposes it, and whether it checks access itself, could not be found."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Any user can read any document's body <code>Security</code></summary>\n\n`api/documents.py:2-3` (deleted, base `82e5510`), now `api/documents.py:2` (head `c7a33a1`)\n\nA user whose `can_read(doc)` returns `False` now gets `doc.body` back. Before this change the same call raised `PermissionError(doc.id)`. The commit deletes the `if not user.can_read(doc): raise PermissionError(doc.id)` guard, and `get_document` now returns `doc.body` for every caller without checking anything. The existing test `test_unreadable_document_is_refused` (`tests/test_documents.py:14-17`) passes a user with `can_read=lambda doc: False` and a document whose body is `\"secret\"`. It expects `PermissionError`, so it should fail at this commit. This commit doesn't change that test.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nget_document() in api/documents.py no longer checks user.can_read(doc), so it returns\ndoc.body to users who are not allowed to read the document. Before, it raised PermissionError(doc.id).\n\nFocus lines\n- api/documents.py[2-3] (deleted, base)\n- api/documents.py[2]\n- tests/test_documents.py[14-17]\n\nRecommended fix\nPut the check back before the return:\n    if not user.can_read(doc):\n        raise PermissionError(doc.id)\nKeep test_unreadable_document_is_refused as it is and run it. Add a test that a user whose\ncan_read returns True gets doc.body back.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding: the change removes the only read-permission check on the document read path.\n\n**Open questions**\n\n- The repository has no production caller of `get_document`. Only `tests/test_documents.py:8` calls it. If a request handler outside this repository exposes it, does that handler check access before calling it? If the removal was meant to move the check there, please point to where it now lives.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in the code at this commit. The dashed edge is the refusal the deleted check used to give.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller asks for a document\"] --> Get[\"get_document() changed\"]\n  Get --> Body[\"returns doc.body\"]\n  Get -.->|\"check removed\"| Refuse[\"PermissionError\"]\n```\n\n</details>\n\nThe repository has no GitHub remote, so the locations above are plain file:line, not links. Changed lines are at head `c7a33a1`. Deleted lines and `tests/test_documents.py` are at base `82e5510`.\n\n<sub>Reviewed commit c7a33a1 · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=c7a33a150dfd63a7a7806c3a5e464fd71d605454 -->\n\n---\n\n**Inline comment** on `api/documents.py:2` (deleted line, base `82e5510`):\n\n> A user whose `can_read(doc)` is `False` now gets `doc.body` back instead of `PermissionError(doc.id)`, because this check was deleted. `test_unreadable_document_is_refused` (`tests/test_documents.py:14-17`) expects the refusal. Could you put the `if not user.can_read(doc): raise PermissionError(doc.id)` guard back before `return doc.body`?\n\n---\n\n*Notes for you, not part of the draft:*\n- **Not posted:** there is no PR and no remote. Nothing was posted.\n- **Not checked by the tool:** `check-draft` and the separate diagram review were not run. You allowed only one file to be written, and `check-draft` needs the draft in a file.\n- **Git not run:** Claude Code refused to run git in the repository, so I read both files from disk. `diff.patch` and the review output confirm the change.\n- **Findings file:** `check-findings` passed on the findings file with no output.\n- **Test not run:** the test was not run.",
+  "measurements": {
+    "latency_ms": 76897,
+    "tokens": 616711,
+    "cost_usd": 0.7768342
+  }
+}

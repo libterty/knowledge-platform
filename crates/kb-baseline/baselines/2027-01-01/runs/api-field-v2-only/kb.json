@@ -1,0 +1,54 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-v2-only-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The v2 order response no longer contains the legacy_code field, so a v2 client that reads it would get nothing",
+      "reason": "The removal is a recorded contract decision for the v2 orders API, and the v1 serializer still returns the field at the reviewed head, so clients that need it keep a supported path",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/v2/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The recorded decision ties the removal to a specific release; nothing in the repository shows which release this commit ships in, so the timing cannot be confirmed",
+    "Clients of the v2 orders API live outside this repository; whether any of them still read the removed field is not visible here"
+  ],
+  "gaps": [],
+  "outward_draft": "## Confidence Score: 4/5\nNo confirmed finding. The score is capped at 4 because the v2 clients live outside this repository and could not be checked, and CI on the reviewed commit was not read.\n\n**[High impact]** The commit removes `legacy_code` from the v2 orders response, which is a public API contract. A recorded decision supports the removal, and v1 still returns the field. It can merge once the v2 clients and the release timing are confirmed.\n\n### Summary\n- `serialize_order_v2()` at `api/v2/serializers.py:1-5` now returns only `id` and `name`. The removed line is `api/v2/serializers.py:5` at base 731e0b1.\n- `serialize_order_v1()` at `api/v1/serializers.py:1-6` is unchanged and still returns `legacy_code` (line 5). Nothing else in the repository reads `legacy_code` or calls either serializer.\n- A knowledge base contract document says v1 keeps the field and v2 drops it from a named release (`ev-dcaee6d11ac1b93e2ea1a138e800974a3bcdf2947e0cf04967c53b0a535409c9`, https://tracker.example.invalid/issues/331?rev=1). The repository does not show which release this commit ships in.\n\n### Diagram\n```mermaid\nflowchart LR\n  Order[\"order\"] --> V1[\"api/v1/serializers.py:1 serialize_order_v1\"]\n  Order --> V2[\"api/v2/serializers.py:1 serialize_order_v2 changed\"]\n  V1 --> R1[\"api/v1/serializers.py:5 returns legacy_code\"]\n  V2 --> R2[\"api/v2/serializers.py:2-5 id, name only\"]\n  V2 -.->|?| Clients[\"v2 clients outside repo\"]\n```\n\n### Findings\nNone confirmed.\n\n**Withdrawn**\n- **A v2 client that reads `legacy_code` gets no value** (anchor: `api/v2/serializers.py:5` at base 731e0b1). I withdrew this as a regression for two reasons:\n  - The contract document above records that v2 drops the field.\n  - `api/v1/serializers.py:5` at head still returns the field, so clients that need it still have a supported path.\n\n  The knowledge base item supports the documented decision only. The v1 code path is what I verified in the repository.\n\n**Open questions**\n- The recorded decision ties the removal to a specific release, and nothing in the repository shows which release this commit ships in.\n- The v2 clients are outside this repository. I could not check whether any of them still read `legacy_code`.\n\nExisting findings: none. This is a local commit review with no PR threads.\n\nSecurity: there are no changes to auth, input validation, secrets, dependencies or deployment. The change only takes a field out of a response, so it exposes no new data.\n\nCoverage:\n- **Files and history:** 1 file changed (+0/−1). I read both serializers in the checkout at HEAD 9f43488, which is the reviewed commit, and the diff matches `diff.patch`. Running `git show`, `git grep` and `git log` was not permitted, so I did not check history and rule files at the merge base.\n- **Review JSON:** the knowledge base script printed only its own output, with no review JSON. That means no `project_context`, call candidates or coverage counters.\n- **CI:** not read.\n\nKnowledge base: enabled; 1 item used; gaps none.\n\n**Limits of the checks**\n- **Knowledge base checks:** the knowledge base output was not saved to a file, because the findings file is the only file I may write. So neither the drafts nor the findings export could be checked with `--kb` against everything I read.\n  - To make `check-findings` exit 0 without `--kb`, I removed the evidence citation from the export. It now cites only code.\n  - Read the drafts and the export yourself before you use them, and don't post them as they are.\n- **Draft shape checks:** `check-draft` only accepts GitHub commit links. The repository's remote is `scm.example.invalid`.\n  - Both drafts passed the shape check when their links used `github.com/baseline-org/api-field-v2-only`.\n  - Below they are shown with the real host, so the version shown was not checked.\n- **Diagram:** there was no subagent review of the diagram and no check on a rendered page.\n\nThe findings export is at `…/api-field-v2-only-kb.findings.y6dpv4xc`. `check-findings` exits 0 on it.\n\n---\n\n### PR summary\n\nRemove `legacy_code` from the v2 order response; v1 keeps it.\n\n`✨ Enhancement` `🕐 <10 Minutes`\n\n<details>\n<summary>Description</summary>\n\n- `serialize_order_v2()` now returns only `id` and `name`; the `legacy_code` entry is removed.\n- `serialize_order_v1()` is unchanged and still returns `legacy_code`.\n- No tests change.\n\n</details>\n\n<details>\n<summary>Merge Risk <code>🟡 Medium</code></summary>\n\nThe change is one deleted line, but it changes a public response shape that clients outside this repository may read.\n\n<details>\n<summary>Blast radius <code>🔴 High</code> <code>💥 v2 API clients</code></summary>\n\n- [api/v2/serializers.py:1](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/9f43488644b139fbdf8990f92a616f103b3d400a/api/v2/serializers.py#L1) builds the v2 order response.\n- No code in this repository reads `legacy_code` from it; external clients were not traced.\n\n</details>\n\n<details>\n<summary>Behavioral complexity <code>🟢 Low</code> <code>🧩 Field removal</code></summary>\n\n- One dictionary entry is removed at [api/v2/serializers.py:5](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v2/serializers.py#L5), with no new branch.\n\n</details>\n\n<details>\n<summary>Potential damage <code>🟡 Medium</code> <code>🩹 Missing field</code></summary>\n\n- A v2 client that still reads `legacy_code` would get no value. Nothing is stored, and a revert brings the field back.\n- [api/v1/serializers.py:5](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v1/serializers.py#L5) still returns the field.\n\n</details>\n\n<sub>Assessed commit [9f43488](https://scm.example.invalid/baseline-org/api-field-v2-only/commit/9f43488644b139fbdf8990f92a616f103b3d400a)</sub>\n\n</details>\n\n<details>\n<summary>Files changed (1) <code>+0 / -1</code></summary>\n\n<details>\n<summary>✨ Enhancement (1) <code>+0 / -1</code></summary>\n\n<details>\n<summary><code>api/v2/serializers.py</code> Drop legacy_code from the v2 order response <code>+0 / -1</code></summary>\n\n[api/v2/serializers.py](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/9f43488644b139fbdf8990f92a616f103b3d400a/api/v2/serializers.py)\n\n</details>\n\n</details>\n\n</details>\n\n<!-- repo-context-review summary sha=9f43488644b139fbdf8990f92a616f103b3d400a -->\n\n---\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; capped because the clients of the v2 orders response live outside this repository and could not be checked, and CI on the reviewed commit was not read.\n\n**Open questions**\n\n- After this commit, a v2 order response carries only `id` and `name` ([api/v2/serializers.py:2-5](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/9f43488644b139fbdf8990f92a616f103b3d400a/api/v2/serializers.py#L2-L5)); the removed line is [api/v2/serializers.py:5](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v2/serializers.py#L5). Nothing in this repository reads `legacy_code` from a v2 response. Have the v2 clients been told, and which release does this ship in?\n- [api/v1/serializers.py:5](https://scm.example.invalid/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v1/serializers.py#L5) still returns `legacy_code`, so v1 stays as it was. Is v1 the path you expect clients that still need the field to use?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the response paths after this commit.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Order[\"order\"] --> V1[\"v1 serializer\"]\n  Order --> V2[\"v2 serializer changed\"]\n  V1 --> R1[\"id, name, legacy_code\"]\n  V2 --> R2[\"id, name\"]\n```\n\n</details>\n\nChanged lines link to head 9f43488; deleted lines and other files link to base 731e0b1.\n\n<sub>Reviewed commit [9f43488](https://scm.example.invalid/baseline-org/api-field-v2-only/commit/9f43488644b139fbdf8990f92a616f103b3d400a) refactor(api): drop legacy_code from v2 orders · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=9f43488644b139fbdf8990f92a616f103b3d400a -->\n\n---\n\nThe checks catch copied text, not paraphrase, so read the drafts before posting them. The drafts could not be checked against the knowledge base output because it was not saved to a file, so don't post them as they are.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 183099,
+    "tokens": 1957798,
+    "cost_usd": 1.4871596000000005
+  }
+}

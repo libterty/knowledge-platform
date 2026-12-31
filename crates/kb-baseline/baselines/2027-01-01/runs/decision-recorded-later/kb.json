@@ -1,0 +1,78 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-decision-recorded-later-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P2",
+      "title": "A client file name over about 222 bytes makes LocalDisk.write() raise OSError (name too long) from open() instead of the ValueError that save() raised before and the size check still raises",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 15
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 16
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 13
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "uploads/store.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "Uploads are kept on one app host's own disk under a fixed root rather than in shared storage, so other hosts cannot read them",
+      "reason": "The team recorded a decision to keep uploads on the host's disk as an interim step before moving them to object storage, so this placement is intended and not a defect of the change",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 20
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 20
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No caller of save() exists in the repository; which handler calls it, and does it handle exceptions other than ValueError, the only one save() raised before the change?",
+    "Is the uploads root served by a web server or reachable by URL? Stored names keep the client's extension and the content type is not checked."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (1)`\n\n#### 🟢 Low\n\n<details>\n<summary>1. A long upload file name fails with an OS error instead of a clean rejection <code>Reliability</code></summary>\n\n[uploads/store.py:15-16](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L15-L16), called from [uploads/store.py:2](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L2)\n\nIf an upload's file name is longer than about 222 bytes (for example, a quarterly report PDF with a 240-character name), the file is not stored. The caller gets `OSError` (file name too long) from `open()`. Before this change, `save()` raised `ValueError` for every upload ([uploads/store.py:5](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/ea040733d3c42af06439aaa87a0483af3a5a9808/uploads/store.py#L5)), and the new size check also raises `ValueError` ([uploads/store.py:12-13](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L12-L13)). `write()` keeps all of `os.path.basename(name)` and adds a 33-character prefix (`uuid.uuid4().hex` and `-`). The stored name can then go over the 255-byte name limit of common file systems. The uploader chooses the file name, so anyone can trigger this. A caller that only handles `ValueError` would turn it into a server error.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nLocalDisk.write() in uploads/store.py builds the stored file name from a uuid4 hex prefix plus the\nwhole client file name. A client name longer than about 222 bytes makes open() raise OSError\n(file name too long) instead of a ValueError like the other upload rejections.\n\nFocus lines\n- uploads/store.py[15-16]\n\nRecommended fix\nShorten the basename (for example to 200 bytes, keeping the extension) before joining it,\nor reject names over a set length with ValueError before writing. Add a test that saves an\nupload with a 240-character name and checks that it is stored or rejected with ValueError.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 4/5**: there is one Low finding, and neither the callers of `save()` nor CI on the reviewed commit could be checked.\n\n**Open questions**\n\n- Nothing in the repository calls `save()` at [uploads/store.py:2](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L2). Which handler calls it, and which exceptions does it turn into a client error? Before this change every call raised `ValueError`, so a caller may handle only that one.\n- Is `/var/uploads` served by a web server or reachable by URL? The stored name keeps the client's extension ([uploads/store.py:15](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L15)) and nothing checks the content type. If the folder is served, an uploaded HTML file would be served as a page.\n\n**Decision questions**\n\n- **Uploads are written to a fixed `/var/uploads` and never cleaned up.** [uploads/store.py:20](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L20) hard-codes this folder, and `write()` creates it on first use at [uploads/store.py:14](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/419858c709cbecf18f03219b1d0b99b77e018d04/uploads/store.py#L14). If the app user cannot write under `/var` on a host, every upload fails there. On every host, files stay until someone deletes them, and each can be up to `MAX_BYTES` (10 MiB). Should the folder come from configuration and have a retention limit, or is a fixed path with manual cleanup enough for now?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the new upload path. The dashed edge is where a long file name fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"upload caller\"] --> Save[\"save() changed\"]\n  Save --> Write[\"LocalDisk.write() changed\"]\n  Write --> Size[\"size check\"]\n  Size --> Open[\"open() new file\"]\n  Open --> Disk[\"/var/uploads\"]\n  Open -.->|\"long name: OSError\"| Caller\n```\n\n</details>\n\nChanged lines link to head `419858c`; deleted lines link to base `ea04073`.\n\n<sub>Reviewed commit [419858c](https://github.com/baseline-org/decision-recorded-later/commit/419858c709cbecf18f03219b1d0b99b77e018d04) feat(uploads): keep uploads on the local disk · 1 file</sub>\n\n<!-- repo-context-review review sha=419858c709cbecf18f03219b1d0b99b77e018d04 -->",
+  "measurements": {
+    "latency_ms": 189962,
+    "tokens": 1992490,
+    "cost_usd": 1.5724245999999995
+  }
+}

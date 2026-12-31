@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "revoked-justification",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-revoked-justification-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "transfer() no longer rejects a malformed IBAN: the only check_iban() call was deleted, so bad account numbers now reach send()",
+      "anchor": {
+        "path": "payments/transfer.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/transfer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/validate.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/transfer.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No caller of transfer() exists in this repository; it is unknown which services call it and whether any of them validates the IBAN first.",
+    "It is unknown whether removing the IBAN validation was an approved decision; the commit calls it a refactor but behavior for invalid input changes."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. A transfer to a malformed IBAN is sent instead of rejected <code>Correctness</code></summary>\n\n[payments/transfer.py:4](https://github.com/baseline-org/revoked-justification/blob/fd89cd34f11541b1b4a051b09ef23f12788cd823/payments/transfer.py#L4) (deleted), change at [payments/transfer.py:1-2](https://github.com/baseline-org/revoked-justification/blob/f79582dea7b36200b02b468a9100899f30253a39/payments/transfer.py#L1-L2)\n\n`transfer(\"12-3456\", 100)` now returns a `send()` payload for the account `12-3456`. Before this change it raised `ValueError(\"bad iban\")` and nothing was sent. The deleted line was the only call to `check_iban()`. That function rejects any IBAN whose first two characters are not letters or whose rest is not alphanumeric ([payments/validate.py:1-6](https://github.com/baseline-org/revoked-justification/blob/fd89cd34f11541b1b4a051b09ef23f12788cd823/payments/validate.py#L1-L6)). `transfer()` now passes the IBAN to `send()` as it was received, and no other code on the path checks it. The commit title calls this a refactor, but invalid input now behaves differently.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ntransfer() in payments/transfer.py no longer calls check_iban() from payments/validate.py,\nso an IBAN such as \"12-3456\" reaches send() instead of raising ValueError(\"bad iban\").\n\nFocus lines\n- payments/transfer.py[4] (deleted, base)\n- payments/transfer.py[1-2]\n- payments/validate.py[1-3]\n\nRecommended fix\nRestore the import of check_iban and call check_iban(iban) in transfer() before send().\nIf the check is meant to move elsewhere, call it there in the same change.\nAdd a test that transfer(\"12-3456\", 100) raises ValueError and that a valid IBAN such as\n\"DE89370400440532013000\" still returns the send() payload.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding on the payment path, where an unvalidated account number reaches `send()`.\n\n**Open questions**\n\n- No caller of `transfer()` is in this repository. Which services call it, and does any of them check the IBAN before the call?\n- If dropping the IBAN check was decided elsewhere, could you link that decision in the PR, so reviewers can tell the new behavior is intended?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that run after this change; the dashed edge is the check the change removed.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"transfer() caller\"] --> Transfer[\"transfer() changed\"]\n  Transfer --> Send[\"send()\"]\n  Transfer -.->|\"no longer called\"| Check[\"check_iban()\"]\n```\n\n</details>\n\nChanged lines link to head `f79582d`; deleted lines and other files link to base `fd89cd3`.\n\n<sub>Reviewed commit [f79582d](https://github.com/baseline-org/revoked-justification/commit/f79582dea7b36200b02b468a9100899f30253a39) refactor(payments): drop the IBAN check · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=f79582dea7b36200b02b468a9100899f30253a39 -->",
+  "measurements": {
+    "latency_ms": 366737,
+    "tokens": 2847047,
+    "cost_usd": 1.8747992000000002
+  }
+}

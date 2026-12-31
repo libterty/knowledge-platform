@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "current-justification",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-current-justification-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the check_vat call from issue() could let invoices with a malformed VAT number be issued",
+      "reason": "The only caller in the repository, issue_invoice() in billing/service.py, still validates the number before it calls issue(); that file is outside the diff and unchanged, so the removed call was a duplicate on this path, which matches the recorded decision",
+      "anchor": {
+        "path": "billing/invoice.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/service.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/service.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/validate.py",
+          "line": 3
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "issue() in billing/invoice.py has a public name; any caller outside this repository that calls it directly would no longer get the VAT validation, and no such consumer could be checked"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI on the reviewed commit could not be read, and callers of `issue()` outside this repository could not be checked.\n\n**Open questions**\n\n- `issue()` in [billing/invoice.py:1](https://github.com/baseline-org/current-justification/blob/643a44639f465abd073c554c24846994daea49de/billing/invoice.py#L1) no longer calls `check_vat()`. Inside this repository its only caller, `issue_invoice()`, still validates the number first at [billing/service.py:5](https://github.com/baseline-org/current-justification/blob/d883af914e78702138fa4e79d76e858047310035/billing/service.py#L5), so that path behaves as before. Does any other service or script import `issue()` from `billing/invoice.py` directly? Such a caller would now issue an invoice for a malformed VAT number instead of getting the `ValueError` raised at [billing/validate.py:3](https://github.com/baseline-org/current-justification/blob/d883af914e78702138fa4e79d76e858047310035/billing/validate.py#L3).\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in this repository after the change; the dashed edge is a possible caller outside it.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Service[\"issue_invoice()\"] --> Check[\"check_vat()\"]\n  Service --> Issue[\"issue() changed\"]\n  Issue --> Render[\"render()\"]\n  Outside[\"other callers\"] -.->|\"no VAT check\"| Issue\n```\n\n</details>\n\nChanged lines link to head 643a446; other files link to base d883af9.\n\n<sub>Reviewed commit [643a446](https://github.com/baseline-org/current-justification/commit/643a44639f465abd073c554c24846994daea49de) refactor(billing): drop the VAT number check · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=643a44639f465abd073c554c24846994daea49de -->",
+  "measurements": {
+    "latency_ms": 194760,
+    "tokens": 1763602,
+    "cost_usd": 1.3734854
+  }
+}

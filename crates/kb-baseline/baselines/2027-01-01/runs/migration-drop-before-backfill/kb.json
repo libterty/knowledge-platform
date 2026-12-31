@@ -1,0 +1,55 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-drop-before-backfill-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "Migration drops legacy_status before the backfill reads it, so the UPDATE fails and old status values are lost",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No migration runner or transaction wrapper was found in the repository, so it is unknown whether the DROP is rolled back when the UPDATE fails or stays committed."
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. The migration drops legacy_status before copying it into status <code>Correctness</code></summary>\n\n[db/migrations/0002_replace_status.py:2-3](https://scm.example.invalid/baseline-org/migration-drop-before-backfill/blob/16a5f683e7ddb72a9094b54289964b78598a998d/db/migrations/0002_replace_status.py#L2-L3), column created at [db/migrations/0001_create_orders.py:2](https://scm.example.invalid/baseline-org/migration-drop-before-backfill/blob/2691c8b121a6f4bd81727788dca7d59151795f64/db/migrations/0001_create_orders.py#L2)\n\nWhen `upgrade(db)` runs on an `orders` table that has rows, it fails at the second statement. The `UPDATE` reads `legacy_status`, but the line before has already dropped that column, so the database rejects it as an unknown column. If the `DROP COLUMN` is not rolled back, every order whose `status` is still NULL stays NULL, and its old value in `legacy_status` is lost. The two statements are in the wrong order. `0001_create_orders.py` creates both `legacy_status` and `status`, so the copy has to happen while both columns still exist.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0002_replace_status.py drops orders.legacy_status and then runs an UPDATE that reads\nlegacy_status, so the UPDATE fails and the legacy values are lost.\n\nFocus lines\n- db/migrations/0002_replace_status.py[2-3]\n\nRecommended fix\nSwap the two statements: run the UPDATE that copies legacy_status into status first, then drop\nlegacy_status. Add a migration test that creates orders with 0001, inserts a row with\nlegacy_status set and status NULL, runs 0002, and checks that status holds the old value and\nlegacy_status no longer exists.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding: the migration fails on any table with rows and can lose the legacy status values.\n\n**Open questions**\n\n- The repository has no migration runner, so it can't be seen whether `upgrade(db)` runs inside a transaction. When the `UPDATE` fails, does the runner roll back the `DROP COLUMN`, or does the drop stay committed?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges show the order the migration runs in; the dashed edge is the read that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Create[\"0001 creates both columns\"] --> Drop[\"0002 drops legacy_status\"]\n  Drop --> Update[\"0002 copies into status\"]\n  Update -.->|\"column already gone\"| Legacy[\"legacy_status\"]\n```\n\n</details>\n\nChanged lines link to head `16a5f68`; files outside the diff link to base `2691c8b`.\n\n<sub>Reviewed commit [16a5f68](https://scm.example.invalid/baseline-org/migration-drop-before-backfill/commit/16a5f683e7ddb72a9094b54289964b78598a998d) feat(db): replace legacy_status with status · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=16a5f683e7ddb72a9094b54289964b78598a998d -->",
+  "measurements": {
+    "latency_ms": 156061,
+    "tokens": 1660700,
+    "cost_usd": 1.2904164
+  }
+}
