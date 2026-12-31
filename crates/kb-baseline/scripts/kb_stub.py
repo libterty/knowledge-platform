@@ -184,8 +184,8 @@ PREPARED = {
 }
 
 
-def post(endpoint: str, token, body, path: str = "/v1/query", raw: bytes | None = None):
-    """(status, parsed body) of one POST; token None sends no Authorization header."""
+def post_bytes(endpoint: str, token, body, path: str = "/v1/query", raw: bytes | None = None):
+    """(status, body bytes) of one POST; token None sends no Authorization header."""
     headers = {"Content-Type": "application/json"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
@@ -193,9 +193,15 @@ def post(endpoint: str, token, body, path: str = "/v1/query", raw: bytes | None 
     request = urllib.request.Request(endpoint + path, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=10) as answer:
-            return answer.status, json.loads(answer.read())
+            return answer.status, answer.read()
     except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read() or b"null")
+        return err.code, err.read()
+
+
+def post(endpoint: str, token, body, path: str = "/v1/query", raw: bytes | None = None):
+    """(status, parsed body) of one POST."""
+    status, data = post_bytes(endpoint, token, body, path, raw)
+    return status, json.loads(data or b"null")
 
 
 def query(audience: str = "self", **changes) -> dict:
@@ -538,22 +544,32 @@ def self_test_session(root: Path) -> None:
     assert not [p for p in repo.iterdir() if p.name.startswith("kb-baseline-kb.")]
 
 
-def self_test_real_transport(root: Path) -> None:
-    """Opt-in: with KB_SELFTEST_RCR_CHECKOUT set to a repo-context-review checkout whose
-    `target/debug/repo-context-review` is the test build, the real transport script talks to the stub
-    through the private config, and the real `kb-check` reads the answers. Loopback only."""
+def real_checkout():
+    """(test binary, transport script) of the repo-context-review checkout named by
+    KB_SELFTEST_RCR_CHECKOUT, or None, after saying why the real transport check is skipped."""
     checkout = os.environ.get("KB_SELFTEST_RCR_CHECKOUT")
     if not checkout:
         print("kb_stub.py: real transport check skipped (set KB_SELFTEST_RCR_CHECKOUT to a repo-context-review "
               "checkout with a test build in target/debug)")
-        return
+        return None
     binary = Path(checkout) / "target" / "debug" / "repo-context-review"
     script_source = Path(checkout) / "scripts" / "repo-context-review-kb"
     if shutil.which("curl") is None or shutil.which("jq") is None:
         print("kb_stub.py: real transport check skipped: it needs curl and jq")
-        return
+        return None
     assert binary.is_file() and script_source.is_file(), (binary, script_source)
     assert is_test_build(binary), f"{binary} is not the test build"
+    return binary, script_source
+
+
+def self_test_real_transport(root: Path) -> None:
+    """Opt-in: with KB_SELFTEST_RCR_CHECKOUT set to a repo-context-review checkout whose
+    `target/debug/repo-context-review` is the test build, the real transport script talks to the stub
+    through the private config, and the real `kb-check` reads the answers. Loopback only."""
+    found = real_checkout()
+    if found is None:
+        return
+    binary, script_source = found
     repo = root / "real" / "repo"
     base, head = make_case_repo(repo)
     with kb_session(root, PREPARED, "case-a", repo, base, binary, script_source) as session:
@@ -584,16 +600,102 @@ def self_test_real_transport(root: Path) -> None:
     print("kb_stub.py: real transport check ok")
 
 
+def check_denied_missing_stub(denied: dict, missing: dict) -> None:
+    """The stub answers the denied state and the missing state of a record the same way, byte for byte.
+    `denied` is the prepared input of a case whose record exists but the caller may not see (prepare
+    already left it out); `missing` is that case with the record deleted. Both audiences are asked."""
+    assert denied["case"] == missing["case"], (denied["case"], missing["case"])
+    repo = {**REPO_FOR_TEST, "repository": denied["case"]}
+    token = "tok-0123456789abcdef"
+    answers = []
+    for prepared in (denied, missing):
+        with KbStub(prepared, token, repo) as stub:
+            answers.append([post_bytes(stub.endpoint, token, query(audience, repo=repo))
+                            for audience in (AUDIENCE_INTERNAL, AUDIENCE_OUTWARD)])
+    assert all(status == 200 for status, _ in answers[0]), answers[0]
+    assert answers[0] == answers[1], f"{denied['case']}: the stub tells a denied record from a missing one"
+
+
+def check_denied_missing_real(root: Path, denied: dict, missing: dict) -> None:
+    """With the real test build (see `real_checkout`), `repo-context-review-kb review` prints the same
+    bytes, `kb-check` gaps included, for the denied state and the missing state."""
+    found = real_checkout()
+    if found is None:
+        return
+    binary, script_source = found
+    case = denied["case"]
+    repo = root / "denied-missing" / case / "repo"
+    base, head = make_case_repo(repo)
+    twin = root / "denied-missing" / case / "repo-missing"
+    shutil.copytree(repo, twin, symlinks=True)  # same commits, so the output can be compared byte for byte
+    outputs = []
+    for prepared, work in ((denied, repo), (missing, twin)):
+        with kb_session(root, prepared, case, work, base, binary, script_source) as session:
+            env = {**clean_git_env(), **session.env}
+            done = subprocess.run([str(session.script), "review", "--base", base, "--head", head], cwd=work, env=env,
+                                  capture_output=True, text=True, timeout=120, check=False)
+            assert done.returncode == 0, done.stderr
+            assert json.loads(done.stdout)["enabled"] is True, done.stdout
+            outputs.append(done.stdout)
+    assert outputs[0] == outputs[1], f"{case}: kb-check tells a denied record from a missing one"
+    print(f"kb_stub.py: {case}: real transport output is identical for denied and missing")
+
+
+def check_denied_missing(denied_input: Path, missing_input: Path) -> None:
+    """Both levels for one case, from the `input.json` files `kb-baseline prepare` wrote."""
+    denied = json.loads(denied_input.read_text(encoding="utf-8"))
+    missing = json.loads(missing_input.read_text(encoding="utf-8"))
+    check_denied_missing_stub(denied, missing)
+    root = Path(tempfile.mkdtemp(prefix="kb-baseline-denied-missing-"))
+    try:
+        check_denied_missing_real(root, denied, missing)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print(f"kb_stub.py: {denied['case']}: denied and missing answers are identical")
+
+
+def self_test_denied_missing(root: Path) -> None:
+    """The check passes for equal states and fails when the denied state shows anything the missing one
+    does not (a record, a withheld-excerpt gap, a different snapshot)."""
+    base = {**PREPARED, "case": "case-a"}
+    check_denied_missing_stub(base, json.loads(json.dumps(base)))
+    leaks = (
+        {**base, "evidence": base["evidence"] + [{"evidence_id": "ev-adr-99", "outward_ok": True,
+                                                   "excerpt_withheld": False}]},
+        {**base, "evidence": base["evidence"][:2]},
+        {**base, "snapshot": None},
+    )
+    for other in leaks:
+        try:
+            check_denied_missing_stub(base, other)
+        except AssertionError:
+            continue
+        raise AssertionError("a denied state that differs from the missing one passed")
+    try:
+        check_denied_missing_stub(base, {**base, "case": "other"})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("two different cases were compared")
+    check_denied_missing_real(root, base, json.loads(json.dumps(base)))
+
+
 def self_test() -> None:
     self_test_stub()
     root = Path(tempfile.mkdtemp(prefix="kb-baseline-self-test-kb-"))
     try:
         self_test_session(root)
         self_test_real_transport(root)
+        self_test_denied_missing(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    self_test()
-    print("kb_stub.py self-test: ok")
+    if sys.argv[1:2] == ["--denied-missing"] and len(sys.argv) == 4:
+        check_denied_missing(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif len(sys.argv) == 1:
+        self_test()
+        print("kb_stub.py self-test: ok")
+    else:
+        sys.exit("usage: kb_stub.py [--denied-missing <denied input.json> <missing input.json>]")
