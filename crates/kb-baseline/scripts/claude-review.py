@@ -610,14 +610,14 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
             prompt = rcr_prompt(rcr_binary, base, head, findings, session.script)
             command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script)
             return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr,
-                                 findings, session.env, session.stub.requests)
+                                 findings, session.env, session.used)
     finally:
         if findings is not None:
             findings.unlink(missing_ok=True)
 
 
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings,
-                  kb_env: dict[str, str] | None = None, kb_requests: list | None = None) -> str:
+                  kb_env: dict[str, str] | None = None, kb_used=None) -> str:
     """Runs Claude Code, checks and wraps its answer, and writes the run file. `kb_env` points the test
     build at the run's config; any other run never sees that variable."""
     env = {k: v for k, v in without_git_env().items() if k != kb_stub.CONFIG_VAR}
@@ -636,8 +636,8 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
         raise InvalidAnswer(f"Claude Code's output is not JSON: {err}") from err
     if not isinstance(meta, dict) or not isinstance(meta.get("result"), str):
         raise InvalidAnswer("Claude Code's output has no `result` text")
-    if kb_requests is not None and not kb_requests:
-        raise InvalidAnswer("the kb run never queried the knowledge base, so it would score a local review")
+    if kb_used is not None and not kb_used():
+        raise InvalidAnswer("the kb run never ran the transport script, so it would score a local review")
     if rcr:
         fields = answer_fields(wrap_export_file(rcr[1], work / "repo", findings, meta["result"], prepared))
     else:
@@ -1213,7 +1213,7 @@ def self_test_kb() -> None:
         code, text = run_main([*test_build, "--case", "kbok", "--case", "kbfail", "--case", "kbskip", "--setup", "kb"])
         assert code == 1 and "kbok/kb:" in text and "kbfail/kb: failed" in text, text
         # A kb run whose reviewer never asked the knowledge base is not written as a kb run.
-        assert "never queried the knowledge base" in text and not (runs / "kbskip" / "kb.json").exists(), text
+        assert "never ran the transport script" in text and not (runs / "kbskip" / "kb.json").exists(), text
         run = json.loads((runs / "kbok" / "kb.json").read_text(encoding="utf-8"))
         assert run["findings"][0]["citations"] == [
             {"kind": "evidence", "evidence_id": "ev-adr-11", "locator": "https://x.invalid/"}], run["findings"]
