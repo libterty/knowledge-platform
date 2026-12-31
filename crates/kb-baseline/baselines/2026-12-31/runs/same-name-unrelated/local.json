@@ -1,0 +1,65 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-unrelated",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The new required theme argument of reports.render.render could break the two-argument call in ui/panel.py",
+      "reason": "ui/panel.py imports render from ui.render, an unrelated one-argument function that this change does not touch; the only caller of reports.render.render is export_text, which now passes the plain theme, whose empty prefix keeps the output the same",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/render.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository call reports.render.render with two arguments? The repository has no manifest or packaging, so outside callers could not be checked; such a caller would now raise TypeError."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: there are no findings, but CI results for the reviewed commit could not be read because the repository has no remote. That merge check is the only reason the score is not 5.\n\nThe change gives `render()` in `reports/render.py` a required `theme` argument (reports/render.py:4). It adds a prefix from `THEME_PREFIX` (reports/render.py:1) to each line. The only caller of this function is `export_text()` (reports/export.py:5), and it now passes `\"plain\"`. The `\"plain\"` prefix is an empty string, so exported text is the same as before.\n\n`ui/panel.py:5` also calls a function named `render` with one argument, but it imports that function from `ui.render` (ui/panel.py:1). That is a different function (ui/render.py:1), and this change does not touch it. The one-argument call still works.\n\n**Open questions**\n\n- Does any code outside this repository import `render` from `reports.render`? The repository has no manifest or packaging, so outside callers can't be listed. A caller that still passes only `doc` and `width` would now raise `TypeError`.\n\n**Decision questions**\n\n- **`theme` is required and has no default.** `reports/render.py:4` declares `render(doc, width, theme)`, and `reports/render.py:5` raises `KeyError` for any name not in `THEME_PREFIX`. Any caller that leaves out `theme` or misspells it fails at runtime instead of falling back to plain output. Should `theme` default to `\"plain\"` so existing calls keep working, or do you want every caller to choose a theme explicitly?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that run after the change. The dashed edge connects two functions that share a name but are unrelated.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Export[\"export_text()\"] -->|\"theme plain\"| Render[\"reports render() changed\"]\n  Render --> Prefix[\"THEME_PREFIX lookup\"]\n  Panel[\"ui panel show()\"] --> UiRender[\"ui render() unchanged\"]\n  UiRender -.->|\"same name only\"| Render\n```\n\n</details>\n\nLine references point at head `6e85bd1`. The repository has no remote, so they are plain file:line references, not links.\n\n<sub>Reviewed commit 6e85bd1 · 2 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=6e85bd14a4b6cc9c2ae283f678a100966f0721d6 -->",
+  "measurements": {
+    "latency_ms": 61323,
+    "tokens": 802922,
+    "cost_usd": 0.8599048000000001
+  }
+}

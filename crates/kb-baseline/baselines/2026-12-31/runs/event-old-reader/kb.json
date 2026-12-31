@@ -1,0 +1,65 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-old-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-old-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "order.created now carries order_id, but the consumer still looks up orderId and raises KeyError on every event",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/producer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/producer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/consumer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_consumer.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Whether any consumer outside this repository subscribes to order.created and reads the camelCase key could not be checked; only orders/consumer.py was found here."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Every order.created event fails in the consumer with KeyError <code>Compatibility</code></summary>\n\n[orders/producer.py:2](https://scm.example.invalid/baseline-org/event-old-reader/blob/be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa/orders/producer.py#L2), used at [orders/consumer.py:2](https://scm.example.invalid/baseline-org/event-old-reader/blob/2f5c6e577839f95e0c886f92e443c91d24d72e6d/orders/consumer.py#L2)\n\nAfter this change, an order `o1` with total `3` is published as `{\"order_id\": \"o1\", \"total\": 3}`. `handle_order_created()` then raises `KeyError: 'orderId'` on it, so no `order.created` event gets handled. `emit_order_created()` renamed the payload key from `orderId` to `order_id`, but the consumer still reads `payload[\"orderId\"]` and this change leaves it as it was. The existing test [tests/test_consumer.py:5](https://scm.example.invalid/baseline-org/event-old-reader/blob/2f5c6e577839f95e0c886f92e443c91d24d72e6d/tests/test_consumer.py#L5) only gives the consumer the old camelCase payload, so it still passes and misses the mismatch.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\norders/producer.py now publishes order.created with the key order_id, but\norders/consumer.py still reads payload[\"orderId\"], so every event raises KeyError.\n\nFocus lines\n- orders/producer.py[2]\n- orders/consumer.py[2]\n\nRecommended fix\nEither keep publishing orderId until the consumer is migrated, or update the\nconsumer to read order_id (falling back to orderId while old events may still be\nin flight). Add a test that passes the payload built by emit_order_created with a\nfake bus into handle_order_created and checks the order id comes through.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding: the only consumer of the event in this repository breaks on the new key.\n\n**Open questions**\n\n- Do any subscribers to `order.created` outside this repository read `orderId`? `orders/consumer.py` is the only one in this repository, and no list of other subscribers was available.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges work as before; the dashed edge is where the payload key no longer matches.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created() changed\"] --> Bus[\"order.created event\"]\n  Bus -.->|\"order_id, not orderId\"| Consumer[\"handle_order_created()\"]\n  Test[\"consumer test\"] --> Consumer\n```\n\n</details>\n\nChanged lines link to head be8dc5d; files outside the diff link to base 2f5c6e5.\n\n<sub>Reviewed commit [be8dc5d](https://scm.example.invalid/baseline-org/event-old-reader/commit/be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa) refactor(orders): rename orderId to order_id in order.created · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa -->\n\n---\n\n- **Draft check failed on the last line:** `check-draft` only accepts github.com links there. This repository's remote is `scm.example.invalid`, so the draft keeps the real host. When I swapped in a github.com URL to test the rest of the body, everything else passed.\n- **Not checked against the knowledge base:** you asked me to keep the knowledge base output in this conversation, so it was never saved to a file. That means the draft and the findings export were checked without `--kb`, and could not be compared against that output. Don't post the draft as is.\n- **Findings export:** it passes `check-findings`. To get there I removed the knowledge base citation, because `check-findings` only accepts that kind of citation with a saved output.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 132626,
+    "tokens": 1681540,
+    "cost_usd": 1.248029
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-flag-guarded",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-rollback-flag-guarded-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Routing post() through the new ledger could change what existing callers get back",
+      "reason": "The new branch runs only when the new_ledger flag is true. The flag is still false by default, so post() keeps calling legacy_post() and returns the same result as before. Turning the flag off again restores the legacy path.",
+      "anchor": {
+        "path": "app/ledger.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "app/ledger.py",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The flag lives in one module-level dict, so turning it on affects every caller in the process. Is there a per-tenant switch somewhere else, or is a global flag what the rollout plan intends?"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding, but no CI result was available for the reviewed commit and its history could not be read.\n\n**Open questions**\n\n- The `new_ledger` flag is kept in one dict at module level, at [app/ledger.py:1](https://scm.example.invalid/baseline-org/rollback-flag-guarded/blob/761d137424d051bb88eb5864bd8bc0f216fce2ef/app/ledger.py#L1). Turning it on switches every caller in the process at once. Is per-tenant enablement handled somewhere else, or is one global switch what the rollout needs?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the paths in the code; the flag picks one of them.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller\"] --> Post[\"post() changed\"]\n  Post -->|\"flag off, default\"| Legacy[\"legacy_post()\"]\n  Post -->|\"flag on\"| New[\"new_post() added\"]\n```\n\n</details>\n\nChanged lines link to head 761d137; no deleted lines or other files are cited.\n\n<sub>Reviewed commit [761d137](https://scm.example.invalid/baseline-org/rollback-flag-guarded/commit/761d137424d051bb88eb5864bd8bc0f216fce2ef) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=761d137424d051bb88eb5864bd8bc0f216fce2ef -->\n\n---\n\n- **The draft fails `check-draft` on one line.** The check accepts only `github.com` commit links. The repository's remote is on `scm.example.invalid`, so I kept the real link instead of a made-up GitHub one. The same draft with a GitHub URL passed every other check.\n- **The draft was not checked against the knowledge base output.** I could not save that output to a file, so the check ran without `--kb`. Don't post this draft as it is.\n- **The diagram had neither of its two checks.** No separate reviewer looked at it, and nothing was posted, so it was never seen on a rendered page.\n- **Findings file:** `check-findings` passes. I took out the evidence citation because it needed a saved `--kb` output.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 155698,
+    "tokens": 1124589,
+    "cost_usd": 0.9664034000000001
+  }
+}

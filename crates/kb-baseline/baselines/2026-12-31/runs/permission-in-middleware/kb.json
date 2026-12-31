@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-in-middleware-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "get_document no longer checks read permission itself, so a caller could get a document body without authorization",
+      "reason": "The only route that serves documents wraps get_document in require_reader, which runs the same can_read check and raises PermissionError before the handler runs; no other caller of get_document exists at head",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository import get_document directly instead of going through ROUTES? Only this repository was searched."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo issues found. The permission check removed from [api/documents.py:2-3](https://github.com/baseline-org/permission-in-middleware/blob/54626aaf549a075920ebe0c89bcc3f51bdf56f1b/api/documents.py#L2-L3) now runs in [api/middleware.py:3-4](https://github.com/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/middleware.py#L3-L4). The only route that serves documents, [api/routes.py:4](https://github.com/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/routes.py#L4), wraps `get_document` in `require_reader`. A user for whom `can_read` returns false still gets `PermissionError(doc.id)` before `doc.body` is read.\n\n**Confidence Score: 4/5**: no confirmed finding; CI results for the reviewed commit could not be read.\n\n**Open questions**\n\n- Does any code outside this repository import `get_document` directly instead of going through `ROUTES`? Such a caller would now get `doc.body` with no permission check.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid arrows are calls; dashed arrows are what comes back to the client.\n\n```mermaid\nsequenceDiagram\n  participant Client\n  participant Routes as /documents route\n  participant MW as require_reader\n  participant Doc as get_document\n  Client->>Routes: request a document\n  Routes->>MW: user, doc\n  Note over MW: changed\n  MW-->>Client: PermissionError if user cannot read\n  MW->>Doc: user, doc\n  Note over Doc: changed\n  Doc-->>Client: doc.body\n```\n\n</details>\n\nChanged lines link to head `11f310e`; deleted lines link to base `54626aa`.\n\n<sub>Reviewed commit [11f310e](https://github.com/baseline-org/permission-in-middleware/commit/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0) refactor(api): check read access in the middleware · 3 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0 -->",
+  "measurements": {
+    "latency_ms": 158502,
+    "tokens": 2375902,
+    "cost_usd": 1.6548394
+  }
+}

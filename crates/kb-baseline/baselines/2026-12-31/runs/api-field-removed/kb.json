@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "The v1 order response no longer carries the legacy code field, which breaks clients of the versioned contract",
+      "anchor": {
+        "path": "api/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/serializers.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_serializers.py",
+          "line": 7
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which external clients read the field from the v1 order response, and was a deprecation window agreed for it? No consumer code is in this repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Clients of the v1 order response stop receiving <code>legacy_code</code> <code>Compatibility</code></summary>\n\n[api/serializers.py:5](https://github.com/baseline-org/api-field-removed/blob/3ebff92da1ec8b056e1d9d51a9faf00a70f2b4e4/api/serializers.py#L5) (deleted line), in [api/serializers.py:1-5](https://github.com/baseline-org/api-field-removed/blob/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7/api/serializers.py#L1-L5)\n\nA client that reads `legacy_code` from an order serialized by `serialize_order_v1` now gets a response without that key, so a lookup such as `order[\"legacy_code\"]` fails with a missing-key error. The cause is the removed `\"legacy_code\": order.legacy_code` entry. The function keeps its `_v1` name and orders still have the attribute, as the fixture in [tests/test_serializers.py:7](https://github.com/baseline-org/api-field-removed/blob/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7/tests/test_serializers.py#L7) shows, so the v1 response shape changes without a new version. No test covers the field: [tests/test_serializers.py:10-11](https://github.com/baseline-org/api-field-removed/blob/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7/tests/test_serializers.py#L10-L11) checks only `id`.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nserialize_order_v1 no longer returns the legacy_code key, so the v1 order response changes shape for clients that still read it.\n\nFocus lines\n- api/serializers.py[5] (deleted, base)\n- api/serializers.py[1-5]\n- tests/test_serializers.py[10-11]\n\nRecommended fix\nRestore \"legacy_code\": order.legacy_code in serialize_order_v1 until the v1 contract allows its removal, or drop it only in a new serializer version. Add a test that asserts serialize_order_v1(make_order())[\"legacy_code\"] == \"L-1\".\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding, a field leaves a versioned response with no new version, and CI on the reviewed commit has not been checked.\n\n**Open questions**\n- Which clients read `legacy_code` from the v1 order response, and has a deprecation window been agreed for it? No consumer of the response is in this repository.\n\n**Decision questions**\n- [api/serializers.py:1](https://github.com/baseline-org/api-field-removed/blob/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7/api/serializers.py#L1): the field is removed from `serialize_order_v1` rather than from a new serializer version. Was a breaking change to v1 intended here?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid arrows are calls; dashed arrows are what the client receives.\n\n```mermaid\nsequenceDiagram\n  participant Client as v1 order client\n  participant Serializer as serialize_order_v1\n  participant Order as order record\n  Client->>Serializer: request an order\n  Serializer->>Order: read id and name\n  Note over Serializer: legacy_code no longer read\n  Serializer-->>Client: id and name only\n  Note over Client: legacy_code missing\n```\n\n</details>\n\nChanged lines link to head c3f668b; deleted lines link to base 3ebff92.\n\n<sub>Reviewed commit [c3f668b](https://github.com/baseline-org/api-field-removed/commit/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7) refactor(api): drop legacy_code from the order serializer · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7 -->\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 193353,
+    "tokens": 1514395,
+    "cost_usd": 1.1946184000000002
+  }
+}

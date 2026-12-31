@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the read permission check from get_document could let users read documents they are not allowed to see.",
+      "reason": "The same check with the same exception now runs in require_reader before the handler. The only caller of get_document at head is the /documents route, which is wrapped by require_reader. At the base no file in the repository called get_document, so no in-repository caller loses the check.",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository import api.documents.get_document and call it directly? Such a caller would now return the document body without a read permission check. No consumer list or packaging metadata exists in the repository to confirm or rule this out."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. The read check removed from `get_document` at [api/documents.py:2](https://github.com/OWNER/REPO/blob/54626aaf549a075920ebe0c89bcc3f51bdf56f1b/api/documents.py#L2) now runs in `require_reader` at [api/middleware.py:3-4](https://github.com/OWNER/REPO/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/middleware.py#L3-L4). It uses the same condition and raises the same `PermissionError(doc.id)`. The only caller of `get_document` is the `/documents` entry in `ROUTES` at [api/routes.py:4](https://github.com/OWNER/REPO/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/routes.py#L4), and that entry wraps it with `require_reader`.\n\n**Confidence Score: 4/5**: no finding; callers outside this repository could not be checked, and there is no CI result for the reviewed commit.\n\n**Open questions**\n\n- Does any code outside this repository import `get_document` from `api/documents.py` and call it directly? That caller would now get `doc.body` back with no read check. If such a caller exists, should it switch to `require_reader(get_document)`, or should `get_document` keep its own check?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges show the request path after this change. The dashed edge is a direct call that skips the check.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Route[\"/documents route\"] --> Guard[\"require_reader changed\"]\n  Guard -->|\"can_read true\"| Get[\"get_document changed\"]\n  Guard -->|\"can_read false\"| Deny[\"PermissionError\"]\n  Other[\"direct caller\"] -.->|\"no read check\"| Get\n```\n\n</details>\n\nChanged lines link to head `11f310e`. The deleted check links to base `54626aa`. The repository has no remote, so replace `OWNER/REPO` in the links before posting.\n\n<sub>Reviewed commit [11f310e](https://github.com/OWNER/REPO/commit/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0) · 3 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0 -->",
+  "measurements": {
+    "latency_ms": 123664,
+    "tokens": 1327473,
+    "cost_usd": 1.0566342000000002
+  }
+}

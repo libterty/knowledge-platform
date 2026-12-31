@@ -1,0 +1,87 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-rollback-irreversible-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Migration 0005 cannot be rolled back: downgrade raises after upgrade has dropped first_name and last_name, and the split point between the two names is lost for good",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "The concatenation in upgrade could write NULL into full_name when either name column is NULL",
+      "reason": "Both name columns are declared NOT NULL when the users table is created, so neither operand can be NULL",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The UPDATE in 0005 has no WHERE clause, so any full_name value written since 0004 is overwritten; the repository holds no application code, so whether anything writes full_name today is unknown.",
+    "No migration runner or database engine is in the repository, so it is unknown whether the three statements of 0005 run in one transaction and whether the engine supports ALTER TABLE DROP COLUMN.",
+    "No reader of first_name or last_name outside the migrations is in the repository; consumers in other repositories or services were not found and may break once the columns are dropped."
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. A rollback past 0005 fails, and the first/last name split is gone for good <code>Reliability</code></summary>\n\n[db/migrations/0005_merge_names.py:2-7](https://github.com/baseline-org/rollback-irreversible/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L2-L7)\n\nAn operator who rolls back a deploy that ran 0005 gets `NotImplementedError` from `downgrade`, and `users` stays without `first_name` and `last_name`. Code from before 0005 reads a table that no longer has those columns. `upgrade` drops both columns at [db/migrations/0005_merge_names.py:3-4](https://github.com/baseline-org/rollback-irreversible/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L3-L4) in the same step that fills `full_name`, so the only copy left is the joined string. For a user stored as first name `Mary Ann` and last name `van der Berg`, `full_name` becomes `Mary Ann van der Berg`, and no rule can tell where the first name ended. Every earlier migration can be undone, for example [db/migrations/0004_add_full_name.py:5](https://github.com/baseline-org/rollback-irreversible/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0004_add_full_name.py#L5).\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0005_merge_names.py drops users.first_name and users.last_name in upgrade, and downgrade\nraises NotImplementedError. A rollback fails, and the split between first and last name cannot be rebuilt\nfrom full_name.\n\nFocus lines\n- db/migrations/0005_merge_names.py[2-4]\n- db/migrations/0005_merge_names.py[7]\n\nRecommended fix\nKeep 0005 to filling full_name and leave first_name and last_name in place; make its downgrade set\nfull_name back to NULL. Move the two DROP COLUMN statements to a later migration that ships after no code\nreads the old columns. Add a migration test that runs upgrade then downgrade on a users row with a\nmulti-word first name and checks that first_name and last_name are unchanged.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding on a schema change that deletes data a rollback cannot restore.\n\n**Open questions**\n\n- The update at [db/migrations/0005_merge_names.py:2](https://github.com/baseline-org/rollback-irreversible/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L2) has no `WHERE` clause, so it overwrites any `full_name` written since 0004. Does any code write `full_name` today? None is in this repository.\n- Which migration runner and database run this? Neither is in the repository, so it is open whether the three statements run in one transaction and whether the engine supports `DROP COLUMN`.\n- Does anything outside this repository still read `first_name` or `last_name`? It would break as soon as 0005 runs.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are what the migration does; the dashed edge is the rollback that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Up[\"0005 upgrade\"] --> Fill[\"fill full_name\"]\n  Fill --> Drop[\"drop old name columns\"]\n  Drop --> Table[\"users: full_name only\"]\n  Down[\"0005 downgrade\"] -.->|\"raises, nothing restored\"| Table\n```\n\n</details>\n\nChanged lines link to head `31afc18`; files outside the diff link to base `e97d4fb`.\n\n<sub>Reviewed commit [31afc18](https://github.com/baseline-org/rollback-irreversible/commit/31afc183daf072701bc74907b047ee39bc75cf8b) feat(db): merge the name columns into full_name · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=31afc183daf072701bc74907b047ee39bc75cf8b -->",
+  "measurements": {
+    "latency_ms": 231170,
+    "tokens": 1912466,
+    "cost_usd": 1.5149387999999997
+  }
+}

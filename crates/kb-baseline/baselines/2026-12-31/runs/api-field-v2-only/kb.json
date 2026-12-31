@@ -1,0 +1,48 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-v2-only-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the legacy order code field from the v2 order serializer could break API clients that still read it.",
+      "reason": "The orders contract document records that only the v2 response drops the field and the v1 response keeps it; the v1 serializer at head still returns it, so clients that need the field keep a supported path.",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Which release ships this commit? The contract ties the v2 removal to a specific release, and nothing in the repository records the release this change goes out in.",
+    "Do clients outside this repository call the v2 order endpoint and read the removed field? No consumer code exists in the repository to check."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; the clients of the v2 order response live outside this repository and could not be checked, and CI results for the reviewed commit were not available.\n\n**Open questions**\n\n- Which release ships this commit? The removal of `legacy_code` from v2 is tied to a planned release, and nothing in the repository records which release this change goes out in.\n- Do clients outside this repository call the v2 order response and still read `legacy_code`? No consumer code exists in the repository to check. Clients that need it can still read it from `serialize_order_v1()` at [api/v1/serializers.py:5](https://github.com/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v1/serializers.py#L5).\n\n<details open>\n<summary>Diagram</summary>\n\nSolid arrows are code in this repository; dashed arrows are clients outside it that could not be checked.\n\n```mermaid\nsequenceDiagram\n  participant V1Client as v1 client\n  participant V2Client as v2 client\n  participant V1 as serialize_order_v1\n  participant V2 as serialize_order_v2\n  V1Client-->>V1: request order\n  V1->>V1Client: id, name, legacy_code\n  V2Client-->>V2: request order\n  Note over V2: changed\n  V2->>V2Client: id, name only\n```\n\n</details>\n\nDeleted lines and unchanged files link to base `731e0b1`.\n\n<sub>Reviewed commit [9f43488](https://github.com/baseline-org/api-field-v2-only/commit/9f43488644b139fbdf8990f92a616f103b3d400a) refactor(api): drop legacy_code from v2 orders · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=9f43488644b139fbdf8990f92a616f103b3d400a -->",
+  "measurements": {
+    "latency_ms": 177969,
+    "tokens": 1798506,
+    "cost_usd": 1.3501546
+  }
+}
