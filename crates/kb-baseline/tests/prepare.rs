@@ -104,7 +104,7 @@ fn frozen_settings_and_the_diff_come_from_the_case() {
     assert_eq!(value["diff"], json!({"base": "init", "head": "head"}));
     assert_eq!(
         value["frozen"],
-        json!({"guideline_version": "guideline-2026-01", "model": "synthetic-model-1", "temperature": 0.0})
+        json!({"guideline_version": "guideline-2026-01-rcr", "model": "synthetic-model-1", "temperature": 0.0})
     );
 }
 

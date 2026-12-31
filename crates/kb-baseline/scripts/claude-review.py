@@ -50,8 +50,7 @@ import kb_stub  # noqa: E402
 # the `guideline_version` frozen in every case.json, before any run.
 GUIDELINE_VERSION = "guideline-2026-01"
 # The reviewer prompt of `--reviewer rcr` is the skill plus RCR_PROMPT; it freezes its own version.
-# No case.json freezes it yet: the version goes into every case.json in its own change, before any
-# real run (#60), so `--reviewer rcr` refuses every case until then.
+# Every case.json freezes it since 2026-12-31; the prompt reviewer above is kept for the record.
 RCR_GUIDELINE_VERSION = "guideline-2026-01-rcr"
 RCR_SCHEMA = "repo-context-review.findings/v1"
 RCR_KEYS = ("schema", "head", "old", "findings", "withdrawn", "open_questions", "gaps")
@@ -570,7 +569,8 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
         raise ValueError("input.json and run.template.json disagree on the frozen fields")
     version = RCR_GUIDELINE_VERSION if rcr else GUIDELINE_VERSION
     if frozen["guideline_version"] != version:
-        raise ValueError(f"the case freezes {frozen['guideline_version']}, this reviewer is {version}")
+        hint = "; the corpus freezes the rcr guideline, use --reviewer rcr" if not rcr else ""
+        raise ValueError(f"the case freezes {frozen['guideline_version']}, this reviewer is {version}{hint}")
 
     findings = None
     kb = bool(rcr) and prepared["setup"] == "kb"
