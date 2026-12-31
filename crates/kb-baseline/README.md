@@ -115,14 +115,14 @@ make baseline RUNS=/path/to/runs
 | `kb` | false_positives_per_run | at most 1 |
 | `kb` | withdrawal_rate | at least 0.5 |
 | `kb` | citation_resolved_rate | at least 0.95 |
-| `kb` | latency_p95_ms | at most 120000 |
-| `kb` | cost_usd_per_run | at most 0.15 |
-| `kb` | tokens_total | at most 1800000 |
+| `kb` | latency_p95_ms | at most 300000 |
+| `kb` | cost_usd_per_run | at most 2 |
+| `kb` | tokens_total | at most 40000000 |
 | paired | regressed (`max_regressed`) | at most 1 |
 
 The confidence level of the intervals is 0.95. The paired `regressed` count is a separate check against `local`.
 
-The quality thresholds above were fixed on 2026-12-28, before any real run, and are unchanged. The two budget rules came later: the owner chose them on 2026-12-29 after a pilot with Claude Code, from its cost and token measurements only, not from its quality results. The pilot measured a mean of $0.066 (`kb`) to $0.069 (`local`) per run, at most $0.155 for one run, and about 0.9 million tokens per setup of 18 cases, mostly cache reads. Each budget is about twice the pilot, to leave room for real repositories. `cost_usd_per_run` is the mean over the setup's runs, so one expensive run does not fail it. `tokens_total` is the sum over all runs of the setup, so the bound holds for this 18-case corpus and has to change with it. Like the other rules, the budgets apply to `kb` only: the question is whether adding the KB stays within budget, and `local` is the comparison and the fallback. The report still prints both numbers for `local`.
+The quality thresholds above were fixed on 2026-12-28, before any real run, and are unchanged. The two budget rules came later: the owner chose them on 2026-12-29 after a pilot with Claude Code, from its cost and token measurements only, not from its quality results. The pilot measured a mean of $0.066 (`kb`) to $0.069 (`local`) per run, at most $0.155 for one run, and about 0.9 million tokens per setup of 18 cases, mostly cache reads. Each budget is about twice the pilot, to leave room for real repositories. `cost_usd_per_run` is the mean over the setup's runs, so one expensive run does not fail it. `tokens_total` is the sum over all runs of the setup, so the bound holds for this 18-case corpus and has to change with it. Like the other rules, the budgets apply to `kb` only: the question is whether adding the KB stays within budget, and `local` is the comparison and the fallback. The report still prints both numbers for `local`. On 2026-12-31 the owner set the budgets for the repo-context-review reviewer (`guideline-2026-01-rcr`, which the corpus now freezes) from the 2026-12-31 pilot's measurements only: $1.07 (`local`) to $1.37 (`kb`) per run at API prices, p95 latency 168 to 263 s, 21.5 to 31.9 million tokens per setup. The new bounds are $2 per run, 300 s p95 and 40 million tokens: about 1.5, 1.1 and 1.25 times the pilot's kb values, less room than the "about twice" of 2026-12-29. They are the owner's choice of what this reviewer may cost, set after the pilot, so the pilot itself does not test them: its published verdict (FAIL against the earlier budgets, at `76b64e1`) stands, and the kb rerun after this change is the first run judged against them. The 2026-12-29 baseline was judged against the earlier budgets at `af6147d`.
 
 ### Error taxonomy
 
@@ -270,14 +270,14 @@ make baseline RUNS=/path/to/runs
 | `kb` | false_positives_per_run | 至多 1 |
 | `kb` | withdrawal_rate | 至少 0.5 |
 | `kb` | citation_resolved_rate | 至少 0.95 |
-| `kb` | latency_p95_ms | 至多 120000 |
-| `kb` | cost_usd_per_run | 至多 0.15 |
-| `kb` | tokens_total | 至多 1800000 |
+| `kb` | latency_p95_ms | 至多 300000 |
+| `kb` | cost_usd_per_run | 至多 2 |
+| `kb` | tokens_total | 至多 40000000 |
 | 配對 | regressed（`max_regressed`） | 至多 1 |
 
 區間的信賴水準是 0.95。配對的 `regressed` 數量是另一道和 `local` 比較的檢查。
 
-上面的品質門檻是 2026-12-28 在任何真實執行之前定的，之後沒有改過。兩條預算規則比較晚：owner 在 2026-12-29 看過 Claude Code 先導測試之後才定，只依據它量到的成本和 token，沒有參考品質結果。先導測試量到每次執行平均 0.066 美元（`kb`）到 0.069 美元（`local`），單次最高 0.155 美元；18 個案例跑完一個 setup 約 90 萬個 token，大多是快取讀取。兩個預算都抓先導測試的兩倍左右，保留跑真實 repo 的空間。`cost_usd_per_run` 是該 setup 所有執行的平均，單次偏貴不會讓它不通過。`tokens_total` 是該 setup 所有執行的總和，所以這個上限只適用於目前 18 個案例的案例集，案例數變了就要跟著改。預算和其他規則一樣只套用在 `kb`：要回答的是加上 KB 之後還在不在預算內，`local` 是比較對象，也是回退的做法。報告仍會印出 `local` 的這兩個數字。
+上面的品質門檻是 2026-12-28 在任何真實執行之前定的，之後沒有改過。兩條預算規則比較晚：owner 在 2026-12-29 看過 Claude Code 先導測試之後才定，只依據它量到的成本和 token，沒有參考品質結果。先導測試量到每次執行平均 0.066 美元（`kb`）到 0.069 美元（`local`），單次最高 0.155 美元；18 個案例跑完一個 setup 約 90 萬個 token，大多是快取讀取。兩個預算都抓先導測試的兩倍左右，保留跑真實 repo 的空間。`cost_usd_per_run` 是該 setup 所有執行的平均，單次偏貴不會讓它不通過。`tokens_total` 是該 setup 所有執行的總和，所以這個上限只適用於目前 18 個案例的案例集，案例數變了就要跟著改。預算和其他規則一樣只套用在 `kb`：要回答的是加上 KB 之後還在不在預算內，`local` 是比較對象，也是回退的做法。報告仍會印出 `local` 的這兩個數字。 2026-12-31 owner 依 2026-12-31 試行量到的數字（只看成本、延遲和 token），為 repo-context-review 審查者（`guideline-2026-01-rcr`，案例集現在凍結的版本）另訂預算：照 API 價格每次執行 1.07 美元（`local`）到 1.37 美元（`kb`）、p95 延遲 168 到 263 秒、每個 setup 2,150 萬到 3,190 萬個 token。新上限是每次 2 美元、p95 300 秒、4,000 萬個 token，約是試行 kb 數值的 1.5 倍、1.1 倍和 1.25 倍，比 2026-12-29 那次「約兩倍」留的空間少。這是 owner 在試行之後決定這個審查者可以花多少，所以試行本身不算驗證過這組門檻：它已發布的結論（在 `76b64e1` 對先前的預算判為 FAIL）不變，這次修改之後的 kb 重跑才是第一次用新門檻判定。2026-12-29 的基準線是在 `af6147d` 用先前的預算判定的。
 
 ### 錯誤分類
 

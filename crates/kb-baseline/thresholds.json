@@ -9,9 +9,9 @@
     {"setup": "kb", "metric": "false_positives_per_run", "at_most": 1},
     {"setup": "kb", "metric": "withdrawal_rate", "at_least": 0.5},
     {"setup": "kb", "metric": "citation_resolved_rate", "at_least": 0.95},
-    {"setup": "kb", "metric": "latency_p95_ms", "at_most": 120000},
-    {"setup": "kb", "metric": "cost_usd_per_run", "at_most": 0.15},
-    {"setup": "kb", "metric": "tokens_total", "at_most": 1800000}
+    {"setup": "kb", "metric": "latency_p95_ms", "at_most": 300000},
+    {"setup": "kb", "metric": "cost_usd_per_run", "at_most": 2},
+    {"setup": "kb", "metric": "tokens_total", "at_most": 40000000}
   ],
   "max_regressed": 1
 }
