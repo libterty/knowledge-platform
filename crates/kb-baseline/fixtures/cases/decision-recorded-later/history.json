@@ -27,7 +27,7 @@
       },
       "delete": [],
       "parent": "init",
-      "expected_sha": "419858c709cbecf18f03219b1d0b99b77e018d04"
+      "expected_sha": "9c9db456893f5456e3b51f1cc998f86d3ab03605"
     },
     {
       "name": "later-fix",
