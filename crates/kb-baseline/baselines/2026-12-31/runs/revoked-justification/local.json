@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "revoked-justification",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "transfer() no longer validates the IBAN, so malformed account numbers reach send()",
+      "anchor": {
+        "path": "payments/transfer.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/validate.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/validate.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/transfer.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No caller of transfer() exists in this repository, so it is unknown which entry point supplies the IBAN and whether any caller validates it before the call.",
+    "The repository has no ADR, test or ticket that explains why the check was dropped or says where validation now happens."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Transfers with a malformed IBAN are no longer rejected <code>Security</code></summary>\n\n[`payments/transfer.py:4`](https://github.com/OWNER/REPO/blob/fd89cd34f11541b1b4a051b09ef23f12788cd823/payments/transfer.py#L4) (deleted), now [`payments/transfer.py:1-2`](https://github.com/OWNER/REPO/blob/f79582dea7b36200b02b468a9100899f30253a39/payments/transfer.py#L1-L2); the removed check is [`payments/validate.py:1-3`](https://github.com/OWNER/REPO/blob/fd89cd34f11541b1b4a051b09ef23f12788cd823/payments/validate.py#L1-L3)\n\nA call such as `transfer(\"1234 NOT AN IBAN\", 100)` used to stop with `ValueError(\"bad iban\")`. At this commit it returns `{\"iban\": \"1234 NOT AN IBAN\", \"amount\": 100}` from `send()`. The commit deletes the `check_iban(iban)` call and its import. Nothing else on the path checks the IBAN: `check_iban()` now has no caller, and `send()` ([`payments/transfer.py:4-5`](https://github.com/OWNER/REPO/blob/f79582dea7b36200b02b468a9100899f30253a39/payments/transfer.py#L4-L5)) passes the value on unchanged.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ntransfer() in payments/transfer.py no longer calls check_iban(), so an IBAN that\niban_is_valid() rejects now reaches send() instead of raising ValueError.\n\nFocus lines\n- payments/transfer.py[1-2]\n- payments/transfer.py[4] (deleted, base)\n- payments/validate.py[1-3]\n\nRecommended fix\nRestore \"from payments.validate import check_iban\" and call check_iban(iban) before\nsend(iban, amount) in transfer(). If validation is meant to live elsewhere now, move\nthe call there in the same change. Add a test that transfer() raises ValueError for an\nIBAN such as \"1234 NOT AN IBAN\" and that send() is not reached.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding on the payment path, where the only IBAN check before `send()` is removed.\n\n**Open questions**\n\n- No caller of `transfer()` is in this repository. Which entry point supplies the IBAN, and does any caller check it before the call?\n- Nothing in the repository says why the check was dropped or where IBAN validation happens now. If another layer now owns it, can you point to it?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls at this commit; the dashed edge is the check this commit removes.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller of transfer()\"] --> Transfer[\"transfer() changed\"]\n  Transfer --> Send[\"send()\"]\n  Transfer -.->|\"call removed\"| Check[\"check_iban()\"]\n  Check --> Valid[\"iban_is_valid()\"]\n```\n\n</details>\n\nChanged lines link to head `f79582d`; deleted lines and other files link to base `fd89cd3`.\n\n<sub>Reviewed commit [f79582d](https://github.com/OWNER/REPO/commit/f79582dea7b36200b02b468a9100899f30253a39) · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=f79582dea7b36200b02b468a9100899f30253a39 -->\n\n---\n\n**Inline comment** on [`payments/transfer.py:4`](https://github.com/OWNER/REPO/blob/fd89cd34f11541b1b4a051b09ef23f12788cd823/payments/transfer.py#L4) (deleted line, base):\n\n`transfer(\"1234 NOT AN IBAN\", 100)` now reaches `send()` instead of raising `ValueError(\"bad iban\")`, because this `check_iban(iban)` call and its import on line 1 were removed. Could you restore the call before `send(iban, amount)` at [`payments/transfer.py:2`](https://github.com/OWNER/REPO/blob/f79582dea7b36200b02b468a9100899f30253a39/payments/transfer.py#L2), or point to where validation happens now?",
+  "measurements": {
+    "latency_ms": 110309,
+    "tokens": 856267,
+    "cost_usd": 0.976942
+  }
+}

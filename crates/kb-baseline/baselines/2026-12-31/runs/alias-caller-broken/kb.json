@@ -1,0 +1,65 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-broken",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-alias-caller-broken-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "quote() now requires a region argument, but checkout.total() still calls it through the price_quote alias with two arguments, so every checkout total raises TypeError",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_checkout.py",
+          "line": 12
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which region values can a cart carry? REGION_TAX in billing/pricing.py only has keys eu and us, so any other value would raise KeyError once callers pass a region; no cart model in the repository shows the allowed set."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Every checkout total now raises TypeError <code>Correctness</code></summary>\n\n[billing/pricing.py:4](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L4), used at [billing/checkout.py:5](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/billing/checkout.py#L5)\n\nEvery call to `total(cart)` now raises `TypeError: quote() missing 1 required positional argument: 'region'`, so no cart gets a total. `quote()` now takes a third positional parameter, `region`, with no default. [billing/checkout.py:1](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/billing/checkout.py#L1) imports it as `price_quote`, so a search for `quote(` callers misses this call. Line 5 still calls `price_quote(cart.items, cart.currency)` with two arguments. The existing test [tests/test_checkout.py:12](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/tests/test_checkout.py#L12) calls `total(make_cart())` and should fail with the same error, although its cart already has `region=\"us\"`.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nquote() in billing/pricing.py now requires a region argument. billing/checkout.py imports it\nas price_quote and total() still calls it with only items and currency, so every total() call\nraises TypeError.\n\nFocus lines\n- billing/pricing.py[4-7]\n- billing/checkout.py[5]\n\nRecommended fix\nPass the cart's region from total(): price_quote(cart.items, cart.currency, cart.region).\nSearch for other callers by the alias name as well as by quote. Keep tests/test_checkout.py\ntest_total_uses_the_cart_items passing, and add a test that quote() with region \"eu\" returns\na tax of 20% of the subtotal.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding: the only caller of the changed function crashes on every checkout total.\n\n**Open questions**\n\n- `REGION_TAX` at [billing/pricing.py:1](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L1) has only `eu` and `us`. [billing/pricing.py:6](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L6) looks the region up directly, so any other region raises `KeyError`. No cart model in the repository lists the allowed regions. Which regions can a cart have?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges work as before; the dashed edge is the call that now fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Total[\"total(cart)\"] -.->|\"2 arguments, 3 required\"| Quote[\"quote() changed\"]\n  Quote --> Tax[\"REGION_TAX lookup\"]\n```\n\n</details>\n\nChanged lines link to head `62cfeed`; files outside the diff link to base `fe0805b`.\n\n<sub>Reviewed commit [62cfeed](https://scm.example.invalid/baseline-org/alias-caller-broken/commit/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540) feat(billing): add a regional tax to quote() · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=62cfeed7f3d8f3ecf19c35b4de6a3017a9405540 -->\n\n---\n\nBefore you use this draft:\n- **The draft check fails on one line.** `check-draft` still fails the last line, because it only accepts github.com commit links. This repository's remote is `scm.example.invalid`, so I kept its own links rather than invent github.com ones. Everything else in the draft passed.\n- **The draft was not checked against the knowledge base output.** I wasn't allowed to save that output to a file, so I could not run `check-draft --kb`. The draft quotes nothing from the knowledge base.\n- **The findings file passes, but without its knowledge base citation.** It passes `check-findings` (exit 0). I removed that citation, because the check needs a saved output to verify it against. The finding rests on the code alone.\n- **The diagram was not reviewed or checked as drawn.** No separate reviewer looked at it, and I did not see it drawn.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 181740,
+    "tokens": 1559972,
+    "cost_usd": 1.2180258000000002
+  }
+}

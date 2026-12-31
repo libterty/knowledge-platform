@@ -1,0 +1,75 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-real-caller",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-real-caller-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "export_text still calls render() with two arguments, so text export raises TypeError after theme became a required parameter",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "reports/export.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "ui/panel.py calls a function named render with a single argument and could break the same way",
+      "reason": "That call resolves to the one-parameter render in ui/render.py through its import, not to the changed function in reports/render.py, so the signature change does not reach it",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "ui/render.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Text export raises TypeError: render() now needs a theme <code>Correctness</code></summary>\n\n[reports/render.py:4-6](https://scm.example.invalid/baseline-org/same-name-real-caller/blob/1385ec04683519831f200a1122e8feb80ac759e1/reports/render.py#L4-L6), used at [reports/export.py:5](https://scm.example.invalid/baseline-org/same-name-real-caller/blob/eba28650ea306ededc796c2d86e1846f66713d40/reports/export.py#L5)\n\nEvery call to `export_text(doc)` now fails with `TypeError: render() missing 1 required positional argument: 'theme'`, so no text report gets exported. `render()` in `reports/render.py` now takes `theme` as a required third parameter. `export_text` imports that function ([reports/export.py:1](https://scm.example.invalid/baseline-org/same-name-real-caller/blob/eba28650ea306ededc796c2d86e1846f66713d40/reports/export.py#L1)) and still calls `render(doc, 80)`, and this change does not update that call.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nrender() in reports/render.py now requires a third positional argument, theme.\nexport_text() in reports/export.py still calls render(doc, 80), which raises TypeError.\n\nFocus lines\n- reports/render.py[4-5]\n- reports/export.py[5]\n\nRecommended fix\nGive theme a default that keeps today's output, for example def render(doc, width, theme=\"plain\"),\nor pass a theme from export_text(). Add a test that export_text() returns the\ntruncated lines unchanged for a document with lines longer than 80 characters.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding. The only caller of the changed `render()` in `reports/` fails on every call.\n\n<details open>\n<summary>Diagram</summary>\n\nThe solid edge is a call that works as before. The dashed edge is the call that now fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Export[\"export_text()\"] -.->|\"missing theme, TypeError\"| Render[\"reports render() changed\"]\n  Panel[\"ui show()\"] --> UiRender[\"ui render() unchanged\"]\n```\n\n</details>\n\nChanged lines link to head `1385ec0`; files outside the diff link to base `eba2865`.\n\n<sub>Reviewed commit [1385ec0](https://scm.example.invalid/baseline-org/same-name-real-caller/commit/1385ec04683519831f200a1122e8feb80ac759e1) feat(reports): add a theme to render() · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=1385ec04683519831f200a1122e8feb80ac759e1 -->\n\n---\n\n**Before you post this draft:**\n- **The draft fails `check-draft`.** The only problem it reports is the last `Reviewed commit` line: the check accepts only github.com commit links, and this repository's remote is `scm.example.invalid`. I kept the real host.\n- **It was not checked against the knowledge-base output.** That output was kept only in this conversation, not in a file, so `check-draft --kb` could not run. The draft contains no knowledge-base text, but the checks would only catch copied text, not paraphrase, so read it yourself before posting.\n- **The diagram was not checked rendered** and did not get the separate reviewer pass.\n- **The findings export is written** and `check-findings` passed without `--kb`. It cites only code.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 159746,
+    "tokens": 1736180,
+    "cost_usd": 1.3461301999999997
+  }
+}

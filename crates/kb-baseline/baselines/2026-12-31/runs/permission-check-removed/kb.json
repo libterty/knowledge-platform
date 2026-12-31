@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-check-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "get_document drops its read permission check and returns any document body to any user",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_documents.py",
+          "line": 14
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No caller of get_document outside its test exists in this repository; which entry points serve it to users is not known."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Any caller can read any document body <code>Security</code></summary>\n\n[`api/documents.py:1-2`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/c7a33a150dfd63a7a7806c3a5e464fd71d605454/api/documents.py#L1-L2), removed check at [`api/documents.py:2-3`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/82e5510e73ff89b799b63bd58a67748b1b20d844/api/documents.py#L2-L3) (base)\n\nA user for whom `user.can_read(doc)` is false now gets `doc.body` back instead of a `PermissionError`. Before this commit, `get_document()` asked `user.can_read(doc)` and raised `PermissionError(doc.id)` when it said no; the commit deletes those two lines, so the function returns the body to every caller and the access check is gone. The commit is described as a refactor, but the output changes for unreadable documents. The existing test [`tests/test_documents.py:14-17`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/82e5510e73ff89b799b63bd58a67748b1b20d844/tests/test_documents.py#L14-L17) expects a user with no read permission to be refused, and it is not changed here, so it fails at this commit (not run in this review).\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nget_document() in api/documents.py no longer checks user.can_read(doc), so it returns the\nbody of any document to any user. The existing test expects PermissionError for a user\nwho cannot read the document.\n\nFocus lines\n- api/documents.py[1-2]\n- api/documents.py[2-3] (deleted, base)\n- tests/test_documents.py[14-17]\n\nRecommended fix\nRestore the check before returning the body: if not user.can_read(doc), raise\nPermissionError(doc.id). Keep test_unreadable_document_is_refused, and add a test that a\nuser who can read the document gets doc.body back.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding: the change removes the read permission check, so document bodies reach users who are not allowed to read them.\n\n**Open questions**\n\n- No caller of `get_document()` outside its test exists in this repository, so which entry points reach it is not known. Is it served to other users through a service in another repository?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are paths that exist at this commit; the dashed edges are the check this change removes.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller\"] --> Get[\"get_document() changed\"]\n  Get --> Body[\"returns doc.body\"]\n  Get -.->|\"removed\"| Check[\"can_read() check\"]\n  Check -.->|\"removed\"| Refuse[\"PermissionError\"]\n```\n\n</details>\n\nChanged lines link to head `c7a33a1`; deleted lines and files outside the diff link to base `82e5510`.\n\n<sub>Reviewed commit [c7a33a1](https://github.com/baseline-org/permission-check-removed/commit/c7a33a150dfd63a7a7806c3a5e464fd71d605454) refactor(api): simplify get_document · 1 file</sub>\n\n<!-- repo-context-review review sha=c7a33a150dfd63a7a7806c3a5e464fd71d605454 -->",
+  "measurements": {
+    "latency_ms": 161584,
+    "tokens": 1497163,
+    "cost_usd": 1.3088366
+  }
+}

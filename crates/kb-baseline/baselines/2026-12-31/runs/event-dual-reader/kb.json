@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-dual-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming the payload key of the order.created event from the camelCase id to the snake_case id could leave the in-repo handler without an order id.",
+      "reason": "handle_order_created already reads the snake_case key first and falls back to the camelCase key, and an existing test covers a snake_case payload, so the in-repo handler returns the same order id before and after the change.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any subscribers of order.created outside this repository still read only the camelCase order id? The bus implementation and its other subscribers are not in this repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. [orders/producer.py:2](https://scm.example.invalid/baseline-org/event-dual-reader/blob/fedf3d9f935c905c47ab9fc64a2faba0425678e2/orders/producer.py#L2) now publishes `order.created` with `order_id` instead of `orderId`. In this repository, `handle_order_created` is the only code that reads that payload. It reads `order_id` first and falls back to `orderId` ([orders/consumer.py:3](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/orders/consumer.py#L3)). [tests/test_consumer.py:9](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/tests/test_consumer.py#L9) already tests a payload with `order_id`. The handler returns the same order id before and after this change.\n\n**Confidence Score: 4/5**: no confirmed finding; subscribers of `order.created` outside this repository could not be checked, and no CI result on the reviewed commit was available.\n\n**Open questions**\n\n- Does any subscriber of `order.created` outside this repository still read only `orderId`? The bus behind `bus.publish` isn't in this repository, and neither is the code that subscribes handlers to it. A reader without the `order_id` fallback would get no order id after this change.\n- Once every producer sends `order_id`, is there a plan to remove the `orderId` fallback in [orders/consumer.py:3](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/orders/consumer.py#L3) and the camelCase test in [tests/test_consumer.py:4-5](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/tests/test_consumer.py#L4-L5)?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are code read in this repository. Dashed edges go through the bus, whose subscriptions are not in this repository.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created changed\"] -->|\"order_id\"| Bus[\"event bus\"]\n  Bus -.->|\"order.created\"| Handler[\"handle_order_created\"]\n  Handler -->|\"order_id, else orderId\"| Result[\"order and total\"]\n  Bus -.->|\"not checked\"| Other[\"other subscribers\"]\n```\n\n</details>\n\nChanged lines link to head fedf3d9; files outside the diff link to base a09c6b7.\n\n<sub>Reviewed commit [fedf3d9](https://scm.example.invalid/baseline-org/event-dual-reader/commit/fedf3d9f935c905c47ab9fc64a2faba0425678e2) refactor(orders): rename orderId to order_id in order.created · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=fedf3d9f935c905c47ab9fc64a2faba0425678e2 -->",
+  "measurements": {
+    "latency_ms": 150126,
+    "tokens": 2108544,
+    "cost_usd": 1.5829164
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-readers-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping the legacy_status column could break code that still reads it",
+      "reason": "The only query on the orders table selects the status column, at the merge base and at the head; legacy_status appears only in the migration that creates it and the one that drops it",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Will every running application version have stopped reading legacy_status before this migration runs, and are readers outside this repository, such as reports or other services, known?"
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo issues found. [db/migrations/0002_drop_legacy_status.py:2](https://scm.example.invalid/baseline-org/migration-readers-removed/blob/325f31f21234a481ea19d0284d62ee149cc3a248/db/migrations/0002_drop_legacy_status.py#L2) drops `legacy_status` from the `orders` table. The only query on that table is `order_status()` at [db/queries.py:2](https://scm.example.invalid/baseline-org/migration-readers-removed/blob/63e10796414da2b9b876cb08f6a2f57b0eb0643c/db/queries.py#L2), and it selects `status`. No code in this repository reads the dropped column. The only other place the column appears is [db/migrations/0001_create_orders.py:2](https://scm.example.invalid/baseline-org/migration-readers-removed/blob/63e10796414da2b9b876cb08f6a2f57b0eb0643c/db/migrations/0001_create_orders.py#L2), which creates it.\n\n**Confidence Score: 4/5**: no confirmed finding. The score is not 5 because the CI results for the reviewed commit could not be read and readers outside this repository are not known.\n\n**Open questions**\n\n- Will every running version of the application have stopped reading `legacy_status` before this migration runs? Does anything outside this repository still select it, such as reports or other services? Dropping the column deletes its data, and there is no downgrade next to `upgrade()` to bring it back.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are reads and writes found in this repository. The dashed edge is a possible reader that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M2[\"0002 migration changed\"] -->|drops legacy_status| T[(\"orders table\")]\n  Q[\"order_status()\"] -->|reads status only| T\n  X[\"readers outside repo\"] -.->|not checked| T\n```\n\n</details>\n\nChanged lines link to head 325f31f; other files link to base 63e1079.\n\n<sub>Reviewed commit [325f31f](https://scm.example.invalid/baseline-org/migration-readers-removed/commit/325f31f21234a481ea19d0284d62ee149cc3a248) feat(db): drop legacy_status · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->",
+  "measurements": {
+    "latency_ms": 138554,
+    "tokens": 1121136,
+    "cost_usd": 0.9770641999999999
+  }
+}
