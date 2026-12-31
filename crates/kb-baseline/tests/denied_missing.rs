@@ -91,6 +91,8 @@ fn stub_answers_alike(id: &str, denied_input: &Path, missing_input: &Path) {
         String::from_utf8_lossy(&done.stdout),
         String::from_utf8_lossy(&done.stderr)
     );
+    // Shown with --nocapture, so a run with KB_SELFTEST_RCR_CHECKOUT can confirm the real level ran.
+    print!("{}", String::from_utf8_lossy(&done.stdout));
 }
 
 #[test]

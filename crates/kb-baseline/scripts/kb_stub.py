@@ -635,7 +635,12 @@ def check_denied_missing_real(root: Path, denied: dict, missing: dict) -> None:
             done = subprocess.run([str(session.script), "review", "--base", base, "--head", head], cwd=work, env=env,
                                   capture_output=True, text=True, timeout=120, check=False)
             assert done.returncode == 0, done.stderr
-            assert json.loads(done.stdout)["enabled"] is True, done.stdout
+            answer = json.loads(done.stdout)
+            assert answer["enabled"] is True, done.stdout
+            # The comparison means something only when the stub was asked and answered: equal error gaps
+            # from two failed queries would pass without testing the knowledge base answers.
+            assert session.stub.requests, f"{case}: the transport sent no query"
+            assert answer["results"] and all(r["result"]["status"] in ("ok", "partial") for r in answer["results"]), done.stdout
             outputs.append(done.stdout)
     assert outputs[0] == outputs[1], f"{case}: kb-check tells a denied record from a missing one"
     print(f"kb_stub.py: {case}: real transport output is identical for denied and missing")
