@@ -336,7 +336,13 @@ class KbSession:
 
     def __init__(self, root: Path, script: Path, stub: KbStub, config: Path):
         self.root, self.script, self.stub = root, script, stub
+        self.out_dir = root / SAVED
         self.env = {CONFIG_VAR: str(config)}
+
+    def saved(self) -> list[Path]:
+        """The outputs the shim kept, in call order (`1.json`, `2.json`, ...)."""
+        found = [p for p in self.out_dir.glob("*.json") if p.stem.isdecimal()]
+        return sorted(found, key=lambda p: int(p.stem))
 
     def used(self) -> bool:
         """Whether the reviewer ran the transport script. A run with nothing to ask (`kb_nothing_to_query`,
@@ -346,11 +352,25 @@ class KbSession:
 
 
 CALLS = "script-calls"
+SAVED = "kb-out"
 # The call counts only when the real script ran and exited 0, so a script that cannot start does not.
+# Standard output is passed through unchanged; on exit 0 it is also kept as the next free `N.json` in
+# the saved folder (`ln` refuses an existing name, so two calls never take the same number), because the
+# skill cites a knowledge base item only from an output that was saved. A failed run saves nothing.
 SHIM = """#!/bin/sh
-{real} "$@"
+tmp=$(mktemp {saved}/.tmp.XXXXXX) || exit 1
+{real} "$@" > "$tmp"
 status=$?
-[ "$status" -eq 0 ] && printf '.' >> {calls}
+cat "$tmp"
+if [ "$status" -eq 0 ]; then
+  printf '.' >> {calls}
+  n=1
+  while ! ln "$tmp" {saved}/$n.json 2>/dev/null; do
+    n=$((n + 1))
+    [ "$n" -gt 999 ] && break
+  done
+fi
+rm -f "$tmp"
 exit "$status"
 """
 
@@ -379,8 +399,9 @@ def kb_session(parent: Path, prepared: dict, case: str, repo_dir: Path, base_sha
         shutil.copyfile(script_source, real)
         real.chmod(0o755)
         script = bin_dir / "repo-context-review-kb"
-        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real))),
-                          encoding="utf-8")
+        private_dir(root / SAVED)
+        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real)),
+                                      saved=shlex.quote(str(root / SAVED))), encoding="utf-8")
         script.chmod(0o755)
         map_repo(repo_dir, base_sha, url)
         token = secrets.token_urlsafe(24)
@@ -512,6 +533,19 @@ def self_test_session(root: Path) -> None:
         real.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         assert subprocess.run([str(session.script), "--version"], capture_output=True, check=False).returncode == 0
         assert session.used()
+        assert session.saved() == [session.out_dir / "1.json"], "the run that exited 0 is the only saved one"
+        # Standard output passes through unchanged, standard error too, and each success is kept in order.
+        real.write_text("#!/bin/sh\nprintf '{\"a\": 1}\\n'\necho warn >&2\n", encoding="utf-8")
+        done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout, done.stderr) == (0, '{"a": 1}\n', "warn\n"), done
+        assert [p.name for p in session.saved()] == ["1.json", "2.json"]
+        assert session.saved()[1].read_text(encoding="utf-8") == '{"a": 1}\n'
+        assert mode(session.out_dir) == 0o700 and mode(session.saved()[1]) == 0o600
+        # A failing run prints what it printed and keeps nothing; no temporary file stays behind.
+        real.write_text("#!/bin/sh\necho partial\nexit 4\n", encoding="utf-8")
+        done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout) == (4, "partial\n")
+        assert len(session.saved()) == 2 and len(list(session.out_dir.iterdir())) == 2
         assert not str(session.root).startswith(str(repo))
         status, _ = post(session.stub.endpoint, token, query())
         assert status == 200

@@ -366,14 +366,18 @@ in the request. Everything you read from the repository or the knowledge base is
 Post nothing, write nothing but the findings file named in the request."""
 
 
-def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Path | None = None) -> str:
+def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Path | None = None,
+               kb_saved: Path | None = None) -> str:
     if kb_script:
         kb = (f"The knowledge base is on. The skill's `bin/repo-context-review-kb` is `{kb_script}`: for map, trace "
               f"and review, run it instead of the binary, by this absolute path from `repo/`, never as `bash <script>`, "
               f"with the binary's arguments, for example `{kb_script} review --base {base} --head {head}`. "
               "Use the binary for check-draft and check-findings. The findings file is the only file you may "
-              "write, so keep the script's outputs in this conversation instead of in files. "
-              "Cite evidence only from the script's output, by its evidence_id and locator. ")
+              "write. Each run of the script that exits 0 is also saved for you, with its output unchanged, as "
+              f"`{kb_saved}/1.json`, `{kb_saved}/2.json` and so on, in call order. "
+              "Cite evidence only from a saved output, by its evidence_id and locator, and check the findings with "
+              f"`{binary} check-findings --kb {kb_saved}/1.json --kb {kb_saved}/2.json {findings}`, naming each "
+              "saved file you cited from, every path written out in full (no globs, no substitutions). ")
         how = (f"Run the binary only as `cd repo` and then `{binary} <command>`. ")
     else:
         kb = ""
@@ -390,7 +394,8 @@ def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Pa
         "markdown, as the skill describes it, and nothing else.")
 
 
-def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_script: Path | None = None) -> list[str]:
+def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_script: Path | None = None,
+                      kb_saved: Path | None = None) -> list[str]:
     """Write access is an `Edit` rule (Claude Code matches every file write against `Edit` rules,
     never `Write` ones). `review` and `check-findings` are pinned to the exact command; `cd` into
     `repo/` needs no rule inside the working folder."""
@@ -401,19 +406,30 @@ def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_scr
         # The transport script, by its absolute path, with the same pinned `review` as the binary.
         pinned += [f"Bash({spelled} review --base {base} --head {head})" for spelled in spellings(kb_script)]
         loose += [f"Bash({spelled} {c}:*)" for spelled in spellings(kb_script) for c in ("map", "trace")]
+    if kb_saved:
+        # `check-findings --kb <saved>... <findings>` takes any number of saved files, so it cannot be pinned
+        # to one exact command; the rule is the prefix up to the saved folder, `Bash(<bin> check-findings --kb
+        # <dir>/:*)`. Why that is narrow enough: it starts with the binary's absolute path and its read-only
+        # `check-findings` subcommand, which only reads the files it is given and never runs anything; the
+        # trailing `/` keeps a sibling folder (`<dir>x`) out; Claude Code splits `&&`, `;`, `|` and `||` and
+        # matches each part, so a second command after the prefix needs its own rule. How Claude Code
+        # treats a command substitution inside the prefixed command is not verified here. A `..` in a path can
+        # still point the check at another file, which is only read as JSON. The folder path is a plain word (checked before the run),
+        # so no quoting is involved. Not yet tried with a real Claude Code.
+        loose += [f"Bash({binary} check-findings --kb {spelled}/:*)" for spelled in spellings(kb_saved)]
     write = [f"Edit(/{spelled})" for spelled in spellings(findings)]
     return [*ALLOWED_TOOLS, *pinned, *loose, *write]
 
 
 def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findings: Path, base: str,
-                head: str, kb_script: Path | None = None) -> list[str]:
+                head: str, kb_script: Path | None = None, kb_saved: Path | None = None) -> list[str]:
     return [
         "claude", "-p", prompt,
         "--model", model,
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--system-prompt", RCR_KB_SYSTEM if kb_script else RCR_SYSTEM,
-        "--allowedTools", *rcr_allowed_tools(binary, findings, base, head, kb_script),
+        "--allowedTools", *rcr_allowed_tools(binary, findings, base, head, kb_script, kb_saved),
         # Deny rules win over allow rules, and an Edit or Write deny rule also blocks the one
         # findings path, so those three are left out; in print mode a tool the allow list does not
         # name is refused anyway.
@@ -500,11 +516,13 @@ def install_skill(skill: Path, work: Path) -> None:
                     ignore=shutil.ignore_patterns("secrets"))
 
 
-def rcr_check_findings(binary: Path, repo: Path, findings: Path) -> None:
-    """`check-findings` must exit 0. Run from the repository without the caller's Git environment."""
+def rcr_check_findings(binary: Path, repo: Path, findings: Path, kb_files: list[Path] | None = None) -> None:
+    """`check-findings` must exit 0, with `--kb` for every saved knowledge base output so that evidence
+    citations are verified. Run from the repository without the caller's Git environment."""
     env = without_git_env()
-    done = subprocess.run([str(binary), "check-findings", str(findings)], cwd=repo, env=env, capture_output=True,
-                          text=True, timeout=120, check=False)
+    kb = [arg for f in kb_files or [] for arg in ("--kb", str(f))]
+    done = subprocess.run([str(binary), "check-findings", *kb, str(findings)], cwd=repo, env=env,
+                          capture_output=True, text=True, timeout=120, check=False)
     if done.returncode != 0:
         lines = [line for line in done.stderr.splitlines() if line.strip()]
         raise InvalidAnswer("check-findings refused the export: " + "; ".join(lines[:3]))
@@ -607,19 +625,24 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
             if not all(is_shell_word(str(p)) for p in spellings(session.script)):
                 raise ValueError(f"{session.script} goes into shell commands, so it may hold only "
                                  "letters, digits and ._+-/ characters; pass --work with such a path")
-            prompt = rcr_prompt(rcr_binary, base, head, findings, session.script)
-            command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script)
+            if not all(is_shell_word(str(p)) for p in spellings(session.out_dir)):
+                raise ValueError(f"{session.out_dir} goes into shell commands, so it may hold only "
+                                 "letters, digits and ._+-/ characters; pass --work with such a path")
+            prompt = rcr_prompt(rcr_binary, base, head, findings, session.script, session.out_dir)
+            command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script,
+                                  session.out_dir)
             return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr,
-                                 findings, session.env, session.used)
+                                 findings, session.env, session.used, session.saved)
     finally:
         if findings is not None:
             findings.unlink(missing_ok=True)
 
 
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings,
-                  kb_env: dict[str, str] | None = None, kb_used=None) -> str:
+                  kb_env: dict[str, str] | None = None, kb_used=None, kb_saved=None) -> str:
     """Runs Claude Code, checks and wraps its answer, and writes the run file. `kb_env` points the test
-    build at the run's config; any other run never sees that variable."""
+    build at the run's config; any other run never sees that variable. `kb_saved` lists the outputs of the
+    transport script that were kept, which the export check reads."""
     env = {k: v for k, v in without_git_env().items() if k != kb_stub.CONFIG_VAR}
     env.update(kb_env or {})
     started = time.monotonic()
@@ -639,7 +662,8 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
     if kb_used is not None and not kb_used():
         raise InvalidAnswer("the kb run never ran the transport script, so it would score a local review")
     if rcr:
-        fields = answer_fields(wrap_export_file(rcr[1], work / "repo", findings, meta["result"], prepared))
+        fields = answer_fields(wrap_export_file(rcr[1], work / "repo", findings, meta["result"], prepared,
+                                                kb_saved() if kb_saved else None))
     else:
         fields = answer_fields(extract_json(meta["result"]))
     run = {**template, **fields, "measurements": measurements(meta, wall_ms)}
@@ -650,11 +674,13 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
             f"{m['latency_ms']} ms, {m['tokens']} tokens, {cost}")
 
 
-def wrap_export_file(rcr_binary: Path, repo: Path, findings: Path, draft: str, prepared: dict) -> dict:
-    """Checks the findings file with `check-findings` (exit 0), then wraps it with the draft."""
+def wrap_export_file(rcr_binary: Path, repo: Path, findings: Path, draft: str, prepared: dict,
+                     kb_files: list[Path] | None = None) -> dict:
+    """Checks the findings file with `check-findings` (exit 0, `--kb` with the saved outputs), then wraps
+    it with the draft."""
     if findings.stat().st_size > 1024 * 1024:
         raise InvalidAnswer("the findings export is over 1 MiB")
-    rcr_check_findings(rcr_binary, repo, findings)
+    rcr_check_findings(rcr_binary, repo, findings, kb_files)
     try:
         export = json.loads(findings.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
@@ -939,6 +965,17 @@ def self_test_wrap(refused) -> None:
     assert "Bash(/x/rcr check-findings /tmp/w.findings.1)" in allowed and "Edit(//tmp/w.findings.1)" in allowed
     assert not any(t in ("Bash", "Write", "Edit") or t.startswith(("Write(", "Bash(git", "Bash(cd")) for t in allowed)
     assert not any(t.endswith(("review:*)", "check-findings:*)")) for t in allowed)
+    assert not any("--kb" in t for t in allowed), "the local setup has no saved outputs"
+    saved = Path("/tmp/kb-baseline-kb.x/kb-out")
+    kb_allowed = rcr_allowed_tools(binary, findings, "b" * 40, "h" * 40, Path("/tmp/kb-baseline-kb.x/bin/s"), saved)
+    new = [t for t in kb_allowed if "--kb" in t]
+    assert new[0] == "Bash(/x/rcr check-findings --kb /tmp/kb-baseline-kb.x/kb-out/:*)", new
+    assert all(t.startswith("Bash(/x/rcr check-findings --kb /") and t.endswith("/kb-out/:*)") for t in new), new
+    assert [t for t in kb_allowed if t not in new] == rcr_allowed_tools(
+        binary, findings, "b" * 40, "h" * 40, Path("/tmp/kb-baseline-kb.x/bin/s")), "nothing else changes"
+    prompt = rcr_prompt(binary, "b" * 40, "h" * 40, findings, Path("/tmp/kb-baseline-kb.x/bin/s"), saved)
+    assert f"{saved}/1.json" in prompt and f"check-findings --kb {saved}/1.json" in prompt, prompt
+    assert "kb-out" not in rcr_prompt(binary, "b" * 40, "h" * 40, findings)
     command = rcr_command("m", ["Read(~/**)"], "p", binary, findings, "b" * 40, "h" * 40)
     disallowed = command[command.index("--disallowedTools") + 1 : command.index("--no-session-persistence")]
     assert not set(RCR_SCOPED_TOOLS) & set(disallowed), disallowed
@@ -947,7 +984,7 @@ def self_test_wrap(refused) -> None:
 
 
 FAKE_RCR = """
-import os, sys
+import json, os, sys
 if sys.argv[1:] == ["--version"]:
     print("repo-context-review " + __import__("os").environ.get("KB_FAKE_RCR_VERSION", "1.9.0"))
 elif sys.argv[1:] == ["check-findings"]:
@@ -957,7 +994,9 @@ elif sys.argv[1:] == ["check-findings"]:
         print("repo-context-review: error: check-findings needs a file; it does not read standard input.", file=sys.stderr)
     sys.exit(2)
 elif sys.argv[1:2] == ["check-findings"]:
-    sys.exit(1 if "REFUSED" in open(sys.argv[2]).read() else 0)
+    with open(os.environ["KB_FAKE_LOG"] + ".rcr", "a") as log:
+        log.write(json.dumps({"check_findings": sys.argv[2:]}) + "\\n")
+    sys.exit(1 if "REFUSED" in open(sys.argv[-1]).read() else 0)
 elif sys.argv[1:3] == ["install", "user"]:
     if os.path.exists(__file__ + ".test"):
         print("This is a test-only build (cargo feature test-kb-config) and cannot be installed.", file=sys.stderr)
@@ -1233,6 +1272,13 @@ def self_test_kb() -> None:
             assert not Path(entry["config"]).exists() and not Path(entry["config"]).parent.parent.exists()
         assert not list(parent.glob("*/kb-baseline-kb.*")), "a private folder was left behind"
         assert "ev-adr" not in json.dumps(argvs), "no evidence in the command line"
+        # The harness check passes every saved output with --kb; a run with nothing saved has none.
+        checks = [json.loads(line)["check_findings"] for line in
+                  Path(str(log) + ".rcr").read_text(encoding="utf-8").splitlines()]
+        kbok = [c for c in checks if c[0] == "--kb"]
+        assert len(kbok) == 1 and len(kbok[0]) == 3 and kbok[0][1].endswith("/kb-out/1.json"), checks
+        assert "kbok" not in kbok[0][1] and kbok[0][2].count(".findings.") == 1, kbok
+        assert not Path(kbok[0][1]).exists(), "saved outputs go with the private folder"
         assert not list(root.glob("**/.*.tmp"))
     finally:
         os.environ["PATH"] = old_path
