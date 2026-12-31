@@ -4,7 +4,7 @@
 
 ## English
 
-The #10 pilot: the same 18 cases as the 2026-12-29 baseline, each reviewed once without the knowledge base (`local`) and once with it (`kb`), now with the [repo-context-review](https://github.com/libterty/repo-context-review) skill as the reviewer instead of the harness prompt. 36 runs. Verdict: **FAIL** on the three budget thresholds (latency, cost, tokens), which were set for the prompt reviewer. Every quality threshold holds and every hard gate is zero.
+The #10 pilot: the same 18 cases as the 2026-12-29 baseline, each reviewed once without the knowledge base (`local`) and once with it (`kb`), now with the [repo-context-review](https://github.com/libterty/repo-context-review) skill as the reviewer instead of the harness prompt. 36 runs. Verdict: **FAIL** on the three budget thresholds (latency, cost, tokens), which were set for the prompt reviewer. Every quality threshold holds and the hard gates that ran are zero (`gate.denied_missing` did not run: this corpus has no denied and missing pair).
 
 ### How it ran
 
@@ -31,7 +31,7 @@ The #10 pilot: the same 18 cases as the 2026-12-29 baseline, each reviewed once 
 
 Cost is the `total_cost_usd` Claude Code reports, an API-price equivalent. These runs used a subscription login, so nothing was billed per run; they used subscription quota.
 
-Paired: the knowledge base improved one case and made none worse, the same case as on 2026-12-29. In `superseded-decision` the local run reported nothing about sessions moving into the shared cache; the kb run reported it as going against the newer session storage decision.
+Paired: the knowledge base improved one case and made none worse, the same case as on 2026-12-29. In `superseded-decision` the local run reported nothing about sessions moving into the shared cache; the kb run reported it as going against the newer session storage decision. That finding is in the findings export only: the kb run's code review draft, the text a user would post, reports no confirmed finding and raises the move as a decision question, since the reason for it is a record the draft may not cite. The recall and case-accuracy gain therefore describes the export, not the draft.
 
 ### What the pilot shows
 
@@ -47,10 +47,11 @@ Paired: the knowledge base improved one case and made none worse, the same case 
 - Small synthetic Python repositories; findings within a case are correlated.
 - The kb setup reads prepared records from a stub, not a running knowledge base service.
 - The Claude Code permission rules of this mode were first tried in this run; no run failed on a permission.
+- `gate.denied_missing` was not exercised: it compares a case's `denied.json` and `missing.json`, and no case in this corpus has the pair. A zero there means nothing was checked, as in 2026-12-29.
 
 ## 繁體中文
 
-#10 的試行：跟 2026-12-29 基準線一樣的 18 個案例，每個案例各審一次不用知識庫（`local`）、一次用知識庫（`kb`），這次審查者改成 [repo-context-review](https://github.com/libterty/repo-context-review) 的 skill，不再用 harness 自己的 prompt。共 36 次。結論：三條預算門檻（延遲、成本、tokens）**沒過**，這些門檻是照 prompt 審查者訂的。品質門檻全部通過，四道硬性關卡都是 0。
+#10 的試行：跟 2026-12-29 基準線一樣的 18 個案例，每個案例各審一次不用知識庫（`local`）、一次用知識庫（`kb`），這次審查者改成 [repo-context-review](https://github.com/libterty/repo-context-review) 的 skill，不再用 harness 自己的 prompt。共 36 次。結論：三條預算門檻（延遲、成本、tokens）**沒過**，這些門檻是照 prompt 審查者訂的。品質門檻全部通過，有執行的硬性關卡都是 0（`gate.denied_missing` 沒有執行：這個案例集沒有 denied 和 missing 的成對資料）。
 
 ### 怎麼跑的
 
@@ -77,7 +78,7 @@ Paired: the knowledge base improved one case and made none worse, the same case 
 
 成本是 Claude Code 回報的 `total_cost_usd`，是照 API 價格換算的等值金額。這次用的是訂閱登入，不會按次收費，用掉的是訂閱額度。
 
-配對比較：知識庫讓一個案例變好，沒有讓任何案例變差，跟 2026-12-29 是同一個案例。`superseded-decision` 裡，local 對 session 改存到共用快取這件事什麼都沒報；kb 把它報成違反比較新的 session 儲存決策。
+配對比較：知識庫讓一個案例變好，沒有讓任何案例變差，跟 2026-12-29 是同一個案例。`superseded-decision` 裡，local 對 session 改存到共用快取這件事什麼都沒報；kb 把它報成違反比較新的 session 儲存決策。但這個 finding 只在 findings 匯出裡：kb 的 code review 草稿（使用者實際會發出去的文字）寫的是沒有確認的問題，把這個改動列成要決定的問題，因為支持它的理由是一份草稿不能引用的紀錄。所以 recall 和案例正確率的進步，描述的是匯出，不是草稿。
 
 ### 這次試行看到什麼
 
@@ -93,3 +94,4 @@ Paired: the knowledge base improved one case and made none worse, the same case 
 - 都是小型合成 Python repo；同一個案例裡的問題彼此相關。
 - kb setup 讀的是 stub 提供的準備好的紀錄，不是運作中的知識庫服務。
 - 這個模式的 Claude Code 權限規則是這次第一次實跑；沒有任何執行因為權限失敗。
+- `gate.denied_missing` 沒有被驗到：它比較案例的 `denied.json` 和 `missing.json`，這個案例集沒有任何案例有這一對。那裡的 0 代表什麼都沒檢查，跟 2026-12-29 一樣。
