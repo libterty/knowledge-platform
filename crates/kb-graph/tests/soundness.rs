@@ -733,3 +733,173 @@ fn run() {
     let built = run(&[("src/main.rs", source)]);
     no_resolved(&built, "src/main.rs", "calls", "Foo::q");
 }
+
+#[test]
+fn a_statement_macro_in_a_function_may_declare_or_import_anything() {
+    // Probe A: `make_f!()` may define a local `f`, `glob_in!()` may import a `g`.
+    let source = "macro_rules! make_f { () => { fn f() -> u8 { 2 } }; }
+macro_rules! glob_in { () => { use crate::other::*; }; }
+pub mod other { pub fn g() -> u8 { 3 } }
+pub fn f() -> u8 { 1 }
+pub fn g() -> u8 { 1 }
+pub fn a() -> u8 { make_f!(); f() }
+pub fn b() -> u8 { glob_in!(); g() }
+pub fn c() -> u8 { let _ = vec![1]; f() }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    let calls = edges(&built, "src/lib.rs", "calls");
+    assert_eq!(
+        calls,
+        [
+            "src/lib.rs::a -> name:f Unknown",
+            "src/lib.rs::b -> name:g Unknown",
+            // An expression macro only hides the names it mentions.
+            "src/lib.rs::c -> symbol:src/lib.rs::f Resolved",
+        ]
+    );
+}
+
+#[test]
+fn a_raw_identifier_is_the_same_name_as_the_plain_one() {
+    // Probe B: `r#f` is `f`, so the local binding hides the module function.
+    let source = "pub fn f() -> u8 { 1 }
+pub fn a() -> u8 { let r#f = || 2; f() }
+pub fn b() -> u8 { fn r#f() -> u8 { 3 } f() }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        edges(&built, "src/lib.rs", "calls"),
+        [
+            "src/lib.rs::a -> name:f Unknown",
+            "src/lib.rs::b -> name:f Unknown"
+        ]
+    );
+}
+
+#[test]
+fn a_raw_identifier_in_an_import_binds_the_plain_name() {
+    // Probe I: `use crate::other::r#g` binds `g` and shadows the module's own `g`.
+    let source = "pub mod other { pub fn g() -> u8 { 2 } }
+pub fn g() -> u8 { 1 }
+pub fn a() -> u8 { use crate::other::r#g; g() }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        edges(&built, "src/lib.rs", "calls"),
+        ["src/lib.rs::a -> symbol:src/lib.rs::other::g Resolved"]
+    );
+}
+
+#[test]
+fn modules_declared_inside_a_path_module_are_not_followed() {
+    // Probe C: `#[path = "foo"] mod x { mod y; }` looks in `foo/`, not `x/`.
+    let built = run(&[
+        (
+            "src/lib.rs",
+            "#[path = \"foo\"]\npub mod x { pub mod y; }\npub fn a() -> u8 { x::y::f() }\n",
+        ),
+        ("src/foo/y.rs", "pub fn f() -> u8 { 1 }\n"),
+        ("src/x/y.rs", "pub fn f() -> u8 { 2 }\n"),
+    ]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn an_impl_for_a_specialised_generic_type_defines_no_method() {
+    // Probe D: `impl Foo<u8>` and `impl Foo<u16>` both define `Foo::m`.
+    let built = run(&[
+        (
+            "src/lib.rs",
+            "pub mod a;\npub mod b;\npub fn c() -> u16 { let x: a::Foo<u16> = a::Foo::m(); x.0 }\n",
+        ),
+        (
+            "src/a.rs",
+            "pub struct Foo<T>(pub T);\nimpl Foo<u8> { pub fn m() -> Self { Foo(1) } }\n",
+        ),
+        (
+            "src/b.rs",
+            "use crate::a::Foo;\nimpl Foo<u16> { pub fn m() -> Self { Foo(2) } }\n",
+        ),
+    ]);
+    none_resolved(&built, "src/lib.rs");
+    assert!(
+        edges(&built, "src/a.rs", "defines")
+            .iter()
+            .all(|d| !d.contains("Foo::m"))
+    );
+}
+
+#[test]
+fn a_cfg_import_makes_its_name_ambiguous() {
+    // Probes E and J: which `f` a call means depends on the build.
+    let module_level = "pub mod b { pub fn f() -> u8 { 1 } }
+pub mod c { pub fn f() -> u8 { 2 } }
+#[cfg(feature = \"x\")]
+use crate::b::f;
+#[cfg(not(feature = \"x\"))]
+use crate::c::*;
+pub fn a() -> u8 { f() }
+";
+    let built = run(&[("src/lib.rs", module_level)]);
+    none_resolved(&built, "src/lib.rs");
+    assert_eq!(edges(&built, "src/lib.rs", "imports").len(), 2);
+    let local = "pub mod b { pub fn f() -> u8 { 2 } }
+pub fn f() -> u8 { 1 }
+pub fn a() -> u8 {
+    #[cfg(feature = \"x\")]
+    use crate::b::f;
+    f()
+}
+";
+    let built = run(&[("src/lib.rs", local)]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn a_file_of_both_lib_and_main_has_no_single_crate_root() {
+    // Probe F: `crate::g` is `lib.rs`'s `g` in one crate and `main.rs`'s in the other.
+    let built = run(&[
+        ("src/lib.rs", "mod a;\npub fn g() -> u8 { 1 }\n"),
+        (
+            "src/main.rs",
+            "mod a;\nfn g() -> u8 { 2 }\nfn main() { a::h(); }\n",
+        ),
+        ("src/a.rs", "pub fn h() -> u8 { crate::g() }\n"),
+    ]);
+    none_resolved(&built, "src/a.rs");
+}
+
+#[test]
+fn a_path_through_a_type_alias_or_union_is_a_name_not_external() {
+    // Probe G: `Foo` is an alias of `Bar`, so `Foo::m` is not a path outside the crate.
+    let source = "pub struct Bar;
+impl Bar { pub fn m() -> u8 { 1 } }
+pub type Foo = Bar;
+pub union U { a: u8 }
+pub fn a() -> u8 { Foo::m() + U::n() }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        edges(&built, "src/lib.rs", "calls"),
+        [
+            "src/lib.rs::a -> name:Foo::m Unknown",
+            "src/lib.rs::a -> name:U::n Unknown"
+        ]
+    );
+}
+
+#[test]
+fn an_extern_block_inside_a_function_binds_its_names() {
+    // Probe H: the `f` declared in the block is not the module's `f`.
+    let source = "pub fn f() -> u8 { 1 }
+pub fn a() -> u8 {
+    extern \"C\" { #[link_name = \"f_impl\"] fn f() -> u8; }
+    unsafe { f() }
+}
+";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        edges(&built, "src/lib.rs", "calls"),
+        ["src/lib.rs::a -> name:f Unknown"]
+    );
+}

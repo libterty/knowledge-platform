@@ -77,6 +77,7 @@ impl<'a> Index<'a> {
             let info = file_info(path, facts, &roots);
             index.files.insert(info.path, info);
         }
+        index.mark_shared(&roots);
         let traits = files
             .values()
             .flat_map(|f| f.defs.iter())
@@ -107,6 +108,33 @@ impl<'a> Index<'a> {
             }
         }
         index
+    }
+
+    /// A file that the `lib.rs` and the `main.rs` of one directory both declare belongs to two
+    /// crates: a path that starts at the crate root is not the same item in both.
+    fn mark_shared(&mut self, roots: &BTreeMap<&str, &str>) {
+        let mut shared: Vec<(String, String)> = Vec::new();
+        for dir in roots.keys() {
+            let main = format!("{dir}/main.rs");
+            let lib = format!("{dir}/lib.rs");
+            let (Some(m), Some(_)) = (self.files.get(main.as_str()), self.files.get(lib.as_str()))
+            else {
+                continue;
+            };
+            shared.extend(
+                m.decls
+                    .iter()
+                    .filter(|name| !name.contains("::"))
+                    .map(|name| ((*dir).to_owned(), (*name).to_owned())),
+            );
+        }
+        for info in self.files.values_mut() {
+            info.shared = info.module.first().is_some_and(|first| {
+                shared
+                    .iter()
+                    .any(|(dir, name)| *dir == info.crate_id && name == first)
+            });
+        }
     }
 
     /// A crate root is reachable; any other file only if the file of its parent module declares
@@ -173,6 +201,9 @@ impl<'a> Index<'a> {
     /// (`crate`, `self`, `super`). Without one it is relative to the current module.
     fn anchor(site: &Site, segs: &[String]) -> Option<(Vec<String>, bool)> {
         let head = segs.first().map(String::as_str);
+        if site.info.shared && matches!(head, Some("crate" | "super")) {
+            return None;
+        }
         let mut at = if head == Some("crate") {
             Vec::new()
         } else {

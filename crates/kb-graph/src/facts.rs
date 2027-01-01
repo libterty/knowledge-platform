@@ -2,6 +2,12 @@
 
 use std::num::NonZeroU32;
 
+/// `r#match` is the name `match`.
+#[must_use]
+pub fn unraw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 /// 1-based, inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lines {
@@ -61,6 +67,8 @@ pub struct Use {
     /// Not followed: inside a function-local module, or the path may name something the
     /// function binds itself. The import is unknown and binds no alias.
     pub opaque: bool,
+    /// Under `#[cfg(..)]` or `#[cfg_attr(..)]`: the name may be bound to something else, or not.
+    pub cfg: bool,
     pub lines: Lines,
 }
 

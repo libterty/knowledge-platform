@@ -1,12 +1,13 @@
 //! The names a `use` declaration binds: `use a::{b, c as d, e::*}` is three entries.
 
+use crate::facts::unraw;
 use tree_sitter::Node;
 
 /// A path as segments. A leading `::` is an empty first segment.
 pub fn segments(text: &str) -> Vec<String> {
     let mut found: Vec<String> = text
         .split("::")
-        .map(|s| s.trim().to_owned())
+        .map(|s| unraw(s.trim()).to_owned())
         .filter(|s| !s.is_empty())
         .collect();
     if text.trim_start().starts_with("::") {
@@ -44,7 +45,7 @@ pub fn expand_use<'t>(
             }
             "use_as_clause" => (
                 with(segments(&field(n, "path").unwrap_or_default())),
-                field(n, "alias"),
+                field(n, "alias").map(|a| unraw(&a).to_owned()),
             ),
             "use_wildcard" => (with(segments(text(n).trim_end_matches('*'))), None),
             "self" => (prefix.clone(), None),

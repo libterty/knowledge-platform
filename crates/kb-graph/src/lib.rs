@@ -17,7 +17,8 @@
 //! Nothing defined inside a function body is a target or an anchor, and every call and `use` in
 //! a module written inside a function is unknown. A definition under `#[cfg]` or `#[cfg_attr]`
 //! is never a call target. A macro invocation outside functions makes same-module calls in its
-//! scope unknown, because the macro may define items.
+//! scope unknown, because the macro may define items; a macro used as a statement inside a
+//! function makes every call path in it unknown. A `use` under `#[cfg]` makes its name ambiguous.
 //!
 //! Only parsing is cached ([`ParseCache`], keyed by content, language, grammar version, builder
 //! version and depth limit). Linking reruns over the whole tree on every build, so a build with a
@@ -52,7 +53,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {

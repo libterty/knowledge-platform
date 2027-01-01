@@ -15,7 +15,7 @@
 //! we follow. The initializer of a `const` or `static` is treated as a function body.
 
 use crate::bindings::{Bindings, identifiers};
-use crate::facts::{Call, Callee, DefKind, FileFacts, Lines, Origin, Use};
+use crate::facts::{Call, Callee, DefKind, FileFacts, Lines, Origin, Use, unraw};
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
 use std::num::NonZeroU32;
@@ -72,6 +72,8 @@ struct Ctx {
     local_mod: bool,
     /// Inside an item that carries `#[cfg(..)]` or `#[cfg_attr(..)]`.
     cfg: bool,
+    /// Inside an inline module that has `#[path]`: its `mod x;` are not where we would look.
+    path_mod: bool,
 }
 
 struct Walker<'s> {
@@ -143,7 +145,7 @@ impl Walker<'_> {
     }
 
     fn text(&self, node: Node) -> &str {
-        node.utf8_text(self.src).unwrap_or_default()
+        unraw(node.utf8_text(self.src).unwrap_or_default())
     }
 
     fn field_text(&self, node: Node, field: &str) -> Option<String> {
@@ -161,6 +163,13 @@ impl Walker<'_> {
         for name in identifiers(node, self.src) {
             self.bindings.both(key, name);
         }
+        // A macro used as a statement may declare items or import names into the function.
+        let as_statement = node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), "expression_statement" | "block"));
+        if let (Some(id), true) = (key, as_statement) {
+            self.bindings.glob(id);
+        }
     }
 
     /// The context the children are walked in, or `None` to skip them.
@@ -171,6 +180,8 @@ impl Walker<'_> {
                 if matches!(self.ctx(ctx).impl_kind, ImplKind::Trait(_)) {
                     self.define(node, ctx, DefKind::Function);
                 }
+                // In a function body this is an `extern` block item: it binds the name.
+                self.bind_item(node, ctx);
                 Some(ctx)
             }
             "impl_item" => Some(self.impl_block(node, ctx)),
@@ -186,6 +197,7 @@ impl Walker<'_> {
                 Some(ctx)
             }
             "union_item" | "type_item" => {
+                self.define(node, ctx, DefKind::Type);
                 self.bind_item(node, ctx);
                 Some(ctx)
             }
@@ -281,6 +293,7 @@ impl Walker<'_> {
 
     fn uses(&mut self, node: Node, ctx: usize) {
         let here = self.ctx(ctx);
+        let cfg = here.cfg || has_cfg_attribute(node, self.src);
         let at_top = here.fn_id.is_some() && node.parent().map(|p| p.id()) == here.body;
         for (path, alias, at) in expand_use(node, self.src) {
             if let (Some(id), "use_wildcard") = (here.fn_id, at.kind()) {
@@ -291,12 +304,17 @@ impl Walker<'_> {
             if let (false, Some(name)) = (follow, &alias) {
                 self.bindings.both(here.fn_id, name.clone());
             }
+            if let (true, Some(name)) = (cfg && follow, &alias) {
+                // May or may not bind: hide the name from calls like a local binding.
+                self.bindings.both(here.fn_id, name.clone());
+            }
             self.facts.uses.push(Use {
                 scope: here.scope.clone(),
                 fn_id: here.fn_id,
                 path,
                 alias: alias.filter(|_| follow && !here.local_mod),
                 opaque: here.local_mod,
+                cfg,
                 lines: lines_of(at),
             });
         }
@@ -304,5 +322,6 @@ impl Walker<'_> {
 }
 
 mod items;
+use items::has_cfg_attribute;
 #[cfg(test)]
 mod tests;

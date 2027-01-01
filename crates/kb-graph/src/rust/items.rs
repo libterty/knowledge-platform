@@ -115,11 +115,23 @@ impl Walker<'_> {
     /// A name only when the implemented type is one plain identifier that is not a generic
     /// parameter of the impl.
     pub(super) fn impl_kind(&self, node: Node) -> ImplKind {
+        let params = self.type_parameters(node);
+        // `impl Foo<u8>` and `impl Foo<u16>` are different impls: only `impl<T> Foo<T>` is plain.
+        let general = |t: Node| {
+            t.child_by_field_name("type_arguments").is_none_or(|args| {
+                let mut cursor = args.walk();
+                args.named_children(&mut cursor).all(|a| {
+                    a.kind() == "lifetime"
+                        || (a.kind() == "type_identifier"
+                            && params.iter().any(|p| p == self.text(a)))
+                })
+            })
+        };
         let plain = node
             .child_by_field_name("type")
             .and_then(|t| match t.kind() {
                 "type_identifier" => Some(t),
-                "generic_type" => t
+                "generic_type" if general(t) => t
                     .child_by_field_name("type")
                     .filter(|inner| inner.kind() == "type_identifier"),
                 _ => None,
@@ -157,7 +169,9 @@ impl Walker<'_> {
 
     pub(super) fn module(&mut self, node: Node, ctx: usize) -> usize {
         let has_body = node.child_by_field_name("body").is_some();
-        let kind = match (has_body, has_path_attribute(node, self.src)) {
+        let here_path_mod = self.ctx(ctx).path_mod;
+        let path_attr = has_path_attribute(node, self.src);
+        let kind = match (has_body, path_attr || here_path_mod) {
             (true, _) => DefKind::Module,
             (false, true) => DefKind::PathModule,
             (false, false) => DefKind::ModuleDecl,
@@ -171,6 +185,7 @@ impl Walker<'_> {
         inner.scope.push(name);
         inner.local_mod |= inner.fn_id.is_some();
         inner.cfg |= has_cfg_attribute(node, self.src);
+        inner.path_mod |= path_attr;
         self.push(inner)
     }
 }

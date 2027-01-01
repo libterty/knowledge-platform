@@ -19,6 +19,8 @@ pub(super) struct FileInfo<'a> {
     /// (inline scope, function of a function-local `use`, alias) -> the distinct paths it binds.
     /// The inline scopes that have a macro invocation outside a function.
     pub(super) macro_scopes: BTreeSet<&'a [String]>,
+    /// Reached from both `lib.rs` and `main.rs`: `crate::` means two different roots.
+    pub(super) shared: bool,
     pub(super) aliases: BTreeMap<AliasKey<'a>, Vec<&'a [String]>>,
 }
 
@@ -62,6 +64,10 @@ pub(super) fn file_info<'a>(
             if !bound.contains(&used.path.as_slice()) {
                 bound.push(&used.path);
             }
+            if used.cfg {
+                // It may not exist in a given build: the name is ambiguous.
+                bound.push(&[]);
+            }
         }
     }
     FileInfo {
@@ -72,6 +78,7 @@ pub(super) fn file_info<'a>(
         defs,
         decls,
         conflicted,
+        shared: false,
         macro_scopes: facts.macro_scopes.iter().map(Vec::as_slice).collect(),
         aliases,
     }

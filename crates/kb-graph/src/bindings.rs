@@ -5,6 +5,7 @@
 //! generics and block-scoped imports also hide the first segment of a longer path (`T::f()`);
 //! a glob import inside a function hides every path in it.
 
+use crate::facts::unraw;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
@@ -24,7 +25,7 @@ pub fn identifiers(node: Node, src: &[u8]) -> Vec<String> {
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
         if matches!(n.kind(), "identifier" | "shorthand_field_identifier") {
-            found.push(n.utf8_text(src).unwrap_or_default().to_owned());
+            found.push(unraw(n.utf8_text(src).unwrap_or_default()).to_owned());
         } else {
             let mut cursor = n.walk();
             stack.extend(n.children(&mut cursor));
