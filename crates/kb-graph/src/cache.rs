@@ -306,7 +306,7 @@ mod tests {
         let one = "{\"qname\":\"f\",\"kind\":\"Function\",\"origin\":\"Free\",\"cfg\":false,\"lines\":{\"start\":1,\"end\":1},\"lead\":1}";
         let many = vec![one; SOURCE.len() + 2].join(",");
         let facts = format!(
-            "{{\"macro_scopes\":[],\"defs\":[{many}],\"test_spans\":[],\"impls\":[],\"uses\":[],\"calls\":[]}}"
+            "{{\"macro_scopes\":[],\"defs\":[{many}],\"test_spans\":[],\"impls\":[],\"uses\":[],\"calls\":[],\"events\":[]}}"
         );
         assert!(
             serde_json::from_str::<FileFacts>(&facts).is_ok(),
@@ -356,5 +356,5 @@ mod tests {
     }
 
     const PINNED_FACTS_HASH: &str =
-        "1e66047d126cf821e3fec855b763adca6b532dcadd139f496827d333dfcd844b";
+        "a5e718e8bb592c84e941ff317260bce69a2d752f113a2a4c11665abe687f0f16";
 }

@@ -28,11 +28,11 @@ const ENV: [(&str, &str); 6] = [
 
 const LIB_1: &str = "mod a;\nmod b;\nmod old;\npub fn run() { a::f(); b::g(); old::h(); }\n";
 const A_1: &str = "pub fn f() {}\n";
-const B_1: &str = "pub fn g() {}\n";
+const B_1: &str = "pub fn g() { bus.publish(\"reused\"); }\n";
 const OLD_1: &str = "pub fn h() {}\n";
 const LIB_2: &str = "mod a;\nmod c;\nmod d;\npub fn run() { a::f(); c::g(); d::k(); }\n";
-const A_2: &str = "pub fn f() { crate::d::k(); }\n";
-const D_2: &str = "pub fn k() {}\n";
+const A_2: &str = "pub fn f() { crate::d::k(); bus.publish(\"x\"); }\n";
+const D_2: &str = "pub fn k() { bus.subscribe(\"x\", h); }\n";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -213,6 +213,18 @@ fn a_warm_incremental_build_writes_the_bytes_of_a_cold_build() {
     assert_eq!(reason(&warm), "previous_is_ancestor");
     assert_eq!(bytes_of(&warm), bytes_of(&cold));
     assert_eq!(warm.claims, cold.claims);
+    // The event edges are in the bytes that were compared.
+    let text = String::from_utf8(bytes_of(&warm).concat()).expect("utf8");
+    // src/c.rs is a cache hit (b.rs with the same bytes): its event edge came from a stored parse.
+    for wanted in [
+        "\"publishes\"",
+        "\"subscribes\"",
+        "\"event:x\"",
+        "\"event:reused\"",
+        "src/c.rs::g",
+    ] {
+        assert!(text.contains(wanted), "{wanted} is not in the output");
+    }
     // c.rs has the bytes b.rs had: the only file whose parse is reused.
     let stats = warm.cache.clone().expect("cache stats");
     assert_eq!((stats.hits, stats.misses, stats.ignored), (1, 3, 0));

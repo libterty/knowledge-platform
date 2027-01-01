@@ -1,5 +1,6 @@
 //! What one Rust file holds that the linker needs. Nothing here depends on the path.
 
+use crate::event::is_valid_name;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -114,6 +115,26 @@ pub struct Call {
     pub lines: Lines,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum EventRole {
+    Publish,
+    Subscribe,
+}
+
+/// A call whose callee name is in one of the event lists (`event.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventSite {
+    pub role: EventRole,
+    /// The call itself, so the linker can tell a call of a function of this crate from one of
+    /// an event bus.
+    pub call: Call,
+    /// The first argument when it is a plain string literal that is a valid name; `None` when
+    /// it is anything else.
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileFacts {
@@ -128,11 +149,12 @@ pub struct FileFacts {
     pub impls: Vec<ImplSpan>,
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,
+    pub events: Vec<EventSite>,
 }
 
 /// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
 /// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
-pub const FACTS_SCHEMA: u32 = 1;
+pub const FACTS_SCHEMA: u32 = 3;
 
 impl FileFacts {
     /// Whether facts read back from a cache could have come from parsing `source`: every line
@@ -148,6 +170,16 @@ impl FileFacts {
         let max_text = source.len().saturating_mul(2).saturating_add(64);
         let short = |text: &String| text.len() <= max_text;
         let path = |parts: &Vec<String>| parts.len() <= max_items && parts.iter().all(short);
+        let call_ok = |c: &Call| {
+            ok(&c.lines)
+                && path(&c.scope)
+                && c.impl_type.as_ref().is_none_or(short)
+                && c.caller.as_ref().is_none_or(short)
+                && match &c.callee {
+                    Callee::Path(parts) => path(parts),
+                    Callee::Member { name } => short(name),
+                }
+        };
         self.macro_scopes.len() <= max_items
             && self.macro_scopes.iter().all(path)
             && self.defs.len() <= max_items
@@ -167,15 +199,11 @@ impl FileFacts {
                     && u.alias.as_ref().is_none_or(short)
             })
             && self.calls.len() <= max_items
-            && self.calls.iter().all(|c| {
-                ok(&c.lines)
-                    && path(&c.scope)
-                    && c.impl_type.as_ref().is_none_or(short)
-                    && c.caller.as_ref().is_none_or(short)
-                    && match &c.callee {
-                        Callee::Path(parts) => path(parts),
-                        Callee::Member { name } => short(name),
-                    }
-            })
+            && self.calls.iter().all(call_ok)
+            && self.events.len() <= max_items
+            && self
+                .events
+                .iter()
+                .all(|e| call_ok(&e.call) && e.name.as_ref().is_none_or(|n| is_valid_name(n)))
     }
 }
