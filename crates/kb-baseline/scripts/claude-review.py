@@ -372,7 +372,7 @@ def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Pa
         kb = (f"The knowledge base is on. The skill's `bin/repo-context-review-kb` is `{kb_script}`: for map, trace "
               f"and review, run it instead of the binary, by this absolute path from `repo/`, never as `bash <script>`, "
               f"with the binary's arguments, for example `{kb_script} review --base {base} --head {head}`. "
-              "Use the binary for map, trace and check-draft only. The findings file is the only file you may "
+              "Use the binary for check-draft only. The findings file is the only file you may "
               "write. Every run of the script that exits 0 is also saved for you, with its output unchanged, "
               "so cite evidence only from the script's output, by its evidence_id and locator. "
               f"To check the findings run `{kb_checker}` with no arguments: it runs check-findings with every "
@@ -400,7 +400,9 @@ def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_scr
     never `Write` ones). `review` and `check-findings` are pinned to the exact command; `cd` into
     `repo/` needs no rule inside the working folder."""
     pinned = [f"Bash({binary} review --base {base} --head {head})"]
-    pinned += [f"Bash({binary} check-findings {spelled})" for spelled in spellings(findings)]
+    if not kb_checker:
+        # A kb run checks through the wrapper below: plain check-findings refuses evidence citations.
+        pinned += [f"Bash({binary} check-findings {spelled})" for spelled in spellings(findings)]
     loose = [f"Bash({binary} {c}:*)" for c in ("map", "trace", "check-draft")]
     if kb_script:
         # The transport script, by its absolute path, with the same pinned `review` as the binary.
@@ -970,12 +972,16 @@ def self_test_wrap(refused) -> None:
     assert new[0] == "Bash(/tmp/kb-baseline-kb.x/bin/check-kb-findings)", new
     assert all(t.startswith("Bash(/") and t.endswith("/bin/check-kb-findings)") and ":*" not in t for t in new), new
     assert not any("--kb" in t for t in kb_allowed), "no rule takes --kb arguments"
-    assert [t for t in kb_allowed if t not in new] == rcr_allowed_tools(
-        binary, findings, "b" * 40, "h" * 40, script), "nothing else changes"
+    plain_rule = f"Bash({binary} check-findings {findings})"
+    assert plain_rule not in kb_allowed, "a kb run checks only through the wrapper"
+    assert [t for t in kb_allowed if t not in new] == [t for t in rcr_allowed_tools(
+        binary, findings, "b" * 40, "h" * 40, script) if not t.startswith(f"Bash({binary} check-findings ")], \
+        "nothing else changes"
     prompt = rcr_prompt(binary, "b" * 40, "h" * 40, findings, script, checker)
     assert f"run `{checker}` with no arguments" in prompt and f"Run `{checker}` from `repo/`" in prompt, prompt
     assert f"check-findings {findings}" not in prompt, "a kb run must not be told to run plain check-findings"
     assert "2.json" not in prompt and "call order" not in prompt, prompt
+    assert "binary for map" not in prompt and "binary for check-draft only" in prompt, prompt
     plain = rcr_prompt(binary, "b" * 40, "h" * 40, findings)
     assert f"Run `{binary} check-findings {findings}` from `repo/`" in plain and "check-kb-findings" not in plain
     command = rcr_command("m", ["Read(~/**)"], "p", binary, findings, "b" * 40, "h" * 40)
