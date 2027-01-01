@@ -1,0 +1,27 @@
+[package]
+name = "kb-graph-cli"
+version = "0.1.0"
+description = "Reads a Git commit without running repository code, builds relation claims with kb-graph and writes ingest-request/v1 batches."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kb-graph"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+kb-contract = { path = "../kb-contract" }
+kb-graph = { path = "../kb-graph" }
+serde_json = "1.0.157"
+sha2 = "0.11"
+
+[dev-dependencies]
+# default-features = false: the default feature set pulls in reqwest (an HTTP client).
+jsonschema = { version = "0.67.0", default-features = false }
+tempfile = "3.27.0"

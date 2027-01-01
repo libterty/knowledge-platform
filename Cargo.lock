@@ -991,6 +991,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-graph-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "jsonschema",
+ "kb-contract",
+ "kb-graph",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "kb-service"
 version = "0.1.0"
 dependencies = [
