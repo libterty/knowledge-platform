@@ -15,7 +15,7 @@
 use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
 use crate::facts::{Callee, EventRole, FileFacts, Lines, Origin};
 use crate::layout::crate_roots;
-use kb_contract::{CodeRevision, NodeRef, RelationClaim};
+use kb_contract::{CodeRevision, NodeRef, RelationClaim, Resolution};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -341,6 +341,48 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// `publishes` and `subscribes` claims of the event calls of one file. They never resolve:
+    /// a literal name is inferred, and any other first argument is unknown. A call that the
+    /// linker resolves to a function of this crate is not an event call.
+    fn event_claims(&self, info: &FileInfo, revision: &CodeRevision) -> Vec<RelationClaim> {
+        let mut out = Vec::new();
+        for event in &info.facts.events {
+            let call = &event.call;
+            let site = Site {
+                info,
+                scope: &call.scope,
+                fn_id: call.fn_id,
+                impl_type: call.impl_type.as_deref(),
+            };
+            let called = self.call_target(&site, &call.callee);
+            if called.resolution == Resolution::Resolved {
+                continue;
+            }
+            let from = match &call.caller {
+                Some(qname) => node_ref("symbol", &format!("{}::{qname}", info.path)),
+                None => node_ref("file", info.path),
+            };
+            let target = match &event.name {
+                Some(name) => Target::event(name),
+                None => {
+                    let text = match &call.callee {
+                        Callee::Path(segs) => segs.join("::"),
+                        Callee::Member { name } => name.clone(),
+                    };
+                    Target::unknown("name", text, rule::EVENT_DYNAMIC)
+                }
+            };
+            let kind = match event.role {
+                EventRole::Publish => "publishes",
+                EventRole::Subscribe => "subscribes",
+            };
+            out.extend(make_claim(
+                info.path, revision, kind, from, &target, call.lines,
+            ));
+        }
+        out
+    }
+
     fn claims(&self, info: &FileInfo, revision: &CodeRevision) -> Vec<RelationClaim> {
         let emit = |kind: &str, from: Option<NodeRef>, to: &Target, lines: Lines| {
             make_claim(info.path, revision, kind, from, to, lines)
@@ -383,38 +425,9 @@ impl<'a> Index<'a> {
             let target = self.call_target(&site, &call.callee);
             out.extend(emit("calls", from, &target, call.lines));
         }
-        out.extend(event_claims(info, revision));
+        out.extend(self.event_claims(info, revision));
         out.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         out.dedup_by(|a, b| sort_key(a) == sort_key(b));
         out
     }
-}
-
-/// `publishes` and `subscribes` claims of the event calls of one file. They never resolve: a
-/// literal name is inferred, and any other first argument is unknown.
-fn event_claims(info: &FileInfo, revision: &CodeRevision) -> Vec<RelationClaim> {
-    let mut out = Vec::new();
-    for event in &info.facts.events {
-        let from = match &event.caller {
-            Some(qname) => node_ref("symbol", &format!("{}::{qname}", info.path)),
-            None => node_ref("file", info.path),
-        };
-        let target = match &event.name {
-            Some(name) => Target::event(name),
-            None => Target::unknown("name", event.callee.clone(), rule::EVENT_DYNAMIC),
-        };
-        let kind = match event.role {
-            EventRole::Publish => "publishes",
-            EventRole::Subscribe => "subscribes",
-        };
-        out.extend(make_claim(
-            info.path,
-            revision,
-            kind,
-            from,
-            &target,
-            event.lines,
-        ));
-    }
-    out
 }

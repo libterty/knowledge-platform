@@ -641,3 +641,47 @@ fn event_hops_count_against_the_hop_budget() {
     assert_eq!(create.consumers.len(), 2);
     assert!(create.truncated);
 }
+
+#[test]
+fn event_hops_do_not_take_the_budget_of_a_later_symbols_resolved_callers() {
+    let subs: String = (0..5)
+        .map(|i| format!("pub fn s{i}(bus: Bus) {{\n    bus.subscribe(\"t\", h);\n}}\n"))
+        .collect();
+    let lib = "mod a;\nmod b;\nmod c;\nmod s;\n";
+    let a = "pub fn a(bus: Bus) {\n    bus.publish(\"t\");\n}\n";
+    let a_changed = "pub fn a(bus: Bus) {\n    let x = 1;\n    bus.publish(\"t\");\n}\n";
+    let b = "pub fn b() {\n    let x = 1;\n}\n";
+    let b_changed = "pub fn b() {\n    let x = 2;\n}\n";
+    let c = "pub fn c() {\n    crate::b::b();\n}\n";
+    let files = |a: &'static str, b: &'static str| {
+        vec![
+            ("src/lib.rs", lib),
+            ("src/a.rs", a),
+            ("src/b.rs", b),
+            ("src/c.rs", c),
+            ("src/s.rs", subs.as_str()),
+        ]
+    };
+    let config = TraceConfig {
+        max_depth: 3,
+        max_hops: 5,
+    };
+    let got = run_with(&files(a, b), &files(a_changed, b_changed), &config);
+    let b = symbol(&got, "src/b.rs::b");
+    assert_eq!(hops(&b.consumers), ["1 src/c.rs::c src/c.rs:2"]);
+    assert!(!b.truncated);
+    let a = symbol(&got, "src/a.rs::a");
+    assert_eq!(a.consumers.len(), 4);
+    assert!(a.truncated);
+}
+
+#[test]
+fn no_event_hops_at_depth_zero() {
+    let config = TraceConfig {
+        max_depth: 0,
+        max_hops: 1000,
+    };
+    let got = run_with(&bus(PUB, SUB), &bus(PUB_CHANGED, SUB), &config);
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert!(create.consumers.is_empty());
+}

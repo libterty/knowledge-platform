@@ -15,7 +15,7 @@
 //! we follow. The initializer of a `const` or `static` is treated as a function body.
 
 use crate::bindings::{Bindings, identifiers};
-use crate::event::{literal_name, role_of};
+use crate::event::{dynamic_is_unknown, literal_name, role_of};
 use crate::facts::{Call, Callee, DefKind, EventSite, FileFacts, Lines, Origin, Use, unraw};
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
@@ -115,6 +115,11 @@ impl Walker<'_> {
                 };
             }
         }
+        let bindings = &self.bindings;
+        self.facts.events.retain(|event| match &event.call.callee {
+            Callee::Path(segs) => !bindings.shadows(event.call.fn_id, segs),
+            Callee::Member { .. } => true,
+        });
         for used in &mut self.facts.uses {
             if used.fn_id.is_some() && self.bindings.shadows(used.fn_id, &used.path) {
                 used.opaque = true;
@@ -250,8 +255,7 @@ impl Walker<'_> {
             },
             other => other,
         };
-        self.event_site(node, &callee, here.caller.as_ref());
-        self.facts.calls.push(Call {
+        let call = Call {
             scope: here.scope,
             fn_id: here.fn_id,
             impl_type: match here.impl_kind {
@@ -261,16 +265,18 @@ impl Walker<'_> {
             caller: here.caller,
             callee,
             lines: lines_of(node),
-        });
+        };
+        self.event_site(node, &call);
+        self.facts.calls.push(call);
     }
 
     /// A call of a name in the event lists. A macro never gets here: its arguments are not walked.
-    fn event_site(&mut self, node: Node, callee: &Callee, caller: Option<&String>) {
-        let (last, text) = match callee {
-            Callee::Path(segs) => (segs.last(), segs.join("::")),
-            Callee::Member { name } => (Some(name), name.clone()),
+    fn event_site(&mut self, node: Node, call: &Call) {
+        let last = match &call.callee {
+            Callee::Path(segs) => segs.last(),
+            Callee::Member { name } => Some(name),
         };
-        let Some(role) = last.and_then(|name| role_of(name)) else {
+        let Some((last, role)) = last.and_then(|name| Some((name, role_of(name)?))) else {
             return;
         };
         let mut cursor = node.walk();
@@ -286,12 +292,13 @@ impl Walker<'_> {
             .then(|| literal_name(first.utf8_text(self.src).unwrap_or_default()))
             .flatten()
             .map(str::to_owned);
+        if name.is_none() && !dynamic_is_unknown(last) {
+            return;
+        }
         self.facts.events.push(EventSite {
             role,
-            caller: caller.cloned(),
-            callee: text,
+            call: call.clone(),
             name,
-            lines: lines_of(node),
         });
     }
 

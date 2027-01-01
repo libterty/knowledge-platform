@@ -5,7 +5,7 @@ use super::view::{Def, View, last_segment};
 use super::walk::{Edges, walk};
 use super::{
     Budget, Change, ChangedFile, ChangedSymbol, Gap, MAX_DEPTH, Side, TRACE_FORMAT, Trace,
-    TraceConfig, TraceInput, Unattributed, Walked,
+    TraceConfig, TraceInput, Unattributed,
 };
 use crate::Build;
 use crate::diff::LineRange;
@@ -98,10 +98,7 @@ fn symbol_entry(
     budget: &mut Budget,
 ) -> ChangedSymbol {
     let view = pick(views, seed.side);
-    let mut walked = walk(view, seed.id, Edges::Calls, config, budget);
-    add_event_hops(view, seed.id, &mut walked, budget);
-    walked.consumers.sort();
-    walked.tests.sort();
+    let walked = walk(view, seed.id, Edges::Calls, config, budget);
     ChangedSymbol {
         symbol: seed.id.to_owned(),
         name: last_segment(seed.id).to_owned(),
@@ -120,14 +117,15 @@ fn symbol_entry(
 }
 
 /// The other side of the events the symbol publishes or subscribes. Inferred, one hop, and not
-/// followed further: a handler is registered, not called.
-fn add_event_hops(view: &View, symbol: &str, walked: &mut Walked, budget: &mut Budget) {
-    for claim in view.event_peers(symbol) {
+/// followed further: a handler is registered, not called. Nothing at depth 0, like any hop.
+fn add_event_hops(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
+    let view = pick(views, entry.traced_in);
+    for claim in view.event_peers(&entry.symbol) {
         let Some(hop) = view.event_hop(claim) else {
             continue;
         };
         if !budget.take() {
-            walked.truncated = true;
+            entry.truncated = true;
             break;
         }
         let range = LineRange {
@@ -135,11 +133,13 @@ fn add_event_hops(view: &View, symbol: &str, walked: &mut Walked, budget: &mut B
             end: hop.line_end,
         };
         if view.is_test(&hop.path, range) {
-            walked.tests.push(hop);
+            entry.tests.push(hop);
         } else {
-            walked.consumers.push(hop);
+            entry.consumers.push(hop);
         }
     }
+    entry.consumers.sort();
+    entry.tests.sort();
 }
 
 /// Lists the unresolved calls that may reach the symbol, as far as the budget goes.
@@ -309,6 +309,13 @@ pub fn trace(input: &TraceInput, config: &TraceConfig) -> Trace {
         .iter()
         .map(|(path, target)| file_entry(path, target, views, &config, &mut budget))
         .collect();
+    // Event hops are inferred: they get what the resolved walks left, and come before the
+    // unknown ones.
+    if config.max_depth > 0 {
+        for entry in &mut changed_symbols {
+            add_event_hops(entry, views, &mut budget);
+        }
+    }
     for entry in &mut changed_symbols {
         fill_possible(entry, views, &mut budget);
     }

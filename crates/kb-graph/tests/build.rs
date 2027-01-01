@@ -718,3 +718,58 @@ fn a_cache_from_before_event_detection_is_not_reused() {
     let report = build(&tree, &Config::default(), &mut cache).report;
     assert_eq!((report.parsed, report.reused), (1, 0));
 }
+
+#[test]
+fn a_name_with_an_invisible_format_character_is_not_an_id() {
+    // U+202E reverses the text that follows it; U+200B and U+FEFF are invisible.
+    let source = "fn a() {\n    bus.publish(\"ok\u{202e}gnp\");\n    bus.publish(\"a\u{200b}b\");\n    bus.publish(\"\u{feff}c\");\n    bus.publish(\"fine\");\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    let got = events(&built, "src/lib.rs");
+    assert_eq!(got.len(), 4, "{got:?}");
+    assert!(got[0].contains("-> event:event:fine"), "{got:?}");
+    assert!(
+        got[1..]
+            .iter()
+            .all(|l| l.contains("-> name:publish Unknown"))
+    );
+}
+
+#[test]
+fn a_raw_string_with_a_backslash_is_not_a_plain_literal() {
+    let source = "fn a() {\n    bus.publish(r\"a\\nb\");\n    bus.publish(r\"a.b\");\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "publishes symbol:src/lib.rs::a -> event:event:a.b Inferred 3-3",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 2-2",
+        ]
+    );
+}
+
+#[test]
+fn a_callee_that_is_a_local_binding_or_a_crate_function_is_no_event_call() {
+    let source = "fn emit(name: &str) {}\nfn local(publish: F) {\n    let on = |s| s;\n    publish(\"a\");\n    on(\"b\");\n}\nfn shadow() {\n    let emit = 1;\n    emit(\"c\");\n}\nfn real() {\n    emit(\"d\");\n    crate::emit(\"e\");\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(events(&built, "src/lib.rs"), Vec::<String>::new());
+    // A name this crate does not define is still an event call.
+    let other = run(&[("src/lib.rs", "fn real() {\n    emit(\"d\");\n}\n")]);
+    assert_eq!(
+        events(&other, "src/lib.rs"),
+        ["publishes symbol:src/lib.rs::real -> event:event:d Inferred 2-2"]
+    );
+}
+
+#[test]
+fn on_with_a_name_that_is_not_a_literal_gives_no_claim_at_all() {
+    let source =
+        "fn a(n: &str) {\n    bus.on(n, h);\n    bus.on(\"x\", h);\n    bus.subscribe(n, h);\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "subscribes symbol:src/lib.rs::a -> event:event:x Inferred 3-3",
+            "subscribes symbol:src/lib.rs::a -> name:subscribe Unknown 4-4",
+        ]
+    );
+}

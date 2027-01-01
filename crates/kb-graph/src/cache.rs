@@ -356,5 +356,5 @@ mod tests {
     }
 
     const PINNED_FACTS_HASH: &str =
-        "6231ce184c209376b292dcfeba3653db2cf679f40fbdba7cd19fb3884bc9f197";
+        "a5e718e8bb592c84e941ff317260bce69a2d752f113a2a4c11665abe687f0f16";
 }
