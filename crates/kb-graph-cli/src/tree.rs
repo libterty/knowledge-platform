@@ -1,16 +1,39 @@
-//! Reads the tree of one commit into memory: `git ls-tree -r -z -l`, then `git cat-file --batch`.
+//! Reads the tree of one commit into memory: `git ls-tree -r -z`, `git cat-file --batch-check` for
+//! the sizes of Rust files, then `git cat-file --batch` for their bytes.
 //!
 //! Only regular blobs of Rust files that fit an item are read. Symlinks and submodules are never
 //! followed, only listed. Repository code is data here: nothing is built, run or checked out.
+//!
+//! A tree can list a huge number of entries from few objects (subtrees shared at each level), so
+//! the listing is read as a stream with an entry cap and a byte cap, and git is killed at either.
 
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, Timestamp};
 use kb_graph::SourceFile;
 
 use crate::error::Error;
-use crate::git::Git;
+use crate::git::{Cap, Git, Output};
 
 /// Blobs per `cat-file` call, so the output held in memory stays bounded.
 const BLOBS_PER_CALL: usize = 256;
+/// Objects per `cat-file --batch-check` call.
+const CHECKS_PER_CALL: usize = 4096;
+/// A `--batch-check` line is `<oid> blob <size>` with an oid of at most 64 characters.
+const CHECK_LINE_BYTES: usize = 128;
+/// Most bytes of an `ls-tree` listing, whatever the entry cap.
+const MAX_LISTING_BYTES: usize = 256 * 1024 * 1024;
+/// Most bytes of a commit object. A larger one is not a commit this tool reads.
+const MAX_COMMIT_BYTES: usize = 1024 * 1024;
+/// Committer times outside this range (year 1 to year 9999) are not valid timestamps.
+const TIME_RANGE: std::ops::RangeInclusive<i64> = -62_167_219_200..=253_402_300_799;
+
+/// What bounds a read.
+#[derive(Debug, Clone, Copy)]
+pub struct Caps {
+    /// Most bytes of Rust source held in memory.
+    pub max_total_bytes: usize,
+    /// Most entries the recursive listing may have.
+    pub max_entries: usize,
+}
 
 /// What was in the tree but is not in [`Commit::files`]. Paths only, never content.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -38,15 +61,15 @@ pub struct Commit {
 }
 
 struct Entry {
-    size: usize,
     oid: String,
     path: String,
 }
 
 /// # Errors
-/// The commit is missing or not a commit, a path in the tree is unsafe or listed twice, the Rust
-/// files add up to more than `max_total_bytes`, or git gives output this reader does not understand.
-pub fn read(git: &Git, revision: CodeRevision, max_total_bytes: usize) -> Result<Commit, Error> {
+/// The commit is missing or not a commit, a path in the tree is unsafe or listed twice, the tree
+/// lists more than `caps.max_entries` entries, the Rust files add up to more than
+/// `caps.max_total_bytes`, or git gives output this reader does not understand.
+pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Error> {
     let sha = revision.as_str();
     let at = format!("commit {sha}");
     // `sha` is 40 or 64 lowercase hex, so it cannot be read as an option.
@@ -58,16 +81,25 @@ pub fn read(git: &Git, revision: CodeRevision, max_total_bytes: usize) -> Result
         return Err(Error::new(&at, "not found in the repository"));
     }
     let time = commit_time(git, sha, &at)?;
-    let listing = git.run(&["ls-tree", "-r", "-z", "-l", "--full-tree", sha])?;
+    let cap = Cap {
+        bytes: MAX_LISTING_BYTES,
+        nuls: caps.max_entries,
+    };
+    let listing = match git.run_capped(&["ls-tree", "-r", "-z", "--full-tree", sha], &[], cap)? {
+        Output::Complete(bytes) => bytes,
+        Output::Exceeded => {
+            return Err(Error::new(
+                &at,
+                format!(
+                    "the tree lists more than {} entries (or {MAX_LISTING_BYTES} bytes)",
+                    caps.max_entries
+                ),
+            ));
+        }
+    };
     let mut skipped = Skipped::default();
-    let wanted = classify(&listing, &at, &mut skipped)?;
-    let total: usize = wanted.iter().map(|entry| entry.size).sum();
-    if total > max_total_bytes {
-        return Err(Error::new(
-            &at,
-            format!("the Rust files total {total} bytes, over the limit of {max_total_bytes}"),
-        ));
-    }
+    let candidates = classify(&listing, &at, &mut skipped)?;
+    let wanted = check_sizes(git, candidates, caps.max_total_bytes, &at, &mut skipped)?;
     let (files, not_utf8) = load(git, &wanted, &at)?;
     skipped.not_utf8 = not_utf8;
     Ok(Commit {
@@ -79,10 +111,22 @@ pub fn read(git: &Git, revision: CodeRevision, max_total_bytes: usize) -> Result
 }
 
 /// The committer time, read from the raw commit object. Only plumbing touches the commit:
-/// `show` or `log` would honour the repository's `log.showSignature` and `gpg.program`.
+/// `show` or `log` would honour the repository's `log.showSignature` and `gpg.program`. The
+/// object is read only if its size is within [`MAX_COMMIT_BYTES`].
 fn commit_time(git: &Git, sha: &str, at: &str) -> Result<Timestamp, Error> {
-    let out = git.run(&["cat-file", "commit", sha])?;
     let odd = || Error::new(at, "cannot read the commit time");
+    let size = git.run(&["cat-file", "-s", sha])?;
+    let size: usize = String::from_utf8_lossy(&size)
+        .trim()
+        .parse()
+        .map_err(|_| odd())?;
+    if size > MAX_COMMIT_BYTES {
+        return Err(Error::new(at, "the commit object is over 1 MiB"));
+    }
+    let cap = Cap::bytes(MAX_COMMIT_BYTES.saturating_add(1024));
+    let Output::Complete(out) = git.run_capped(&["cat-file", "commit", sha], &[], cap)? else {
+        return Err(Error::new(at, "the commit object is over 1 MiB"));
+    };
     // Header lines end at the first empty line; the committer line comes before any signature.
     let line = out
         .split(|byte| *byte == b'\n')
@@ -95,6 +139,9 @@ fn commit_time(git: &Git, sha: &str, at: &str) -> Result<Timestamp, Error> {
         .and_then(|(_, rest)| rest.split_whitespace().next())
         .and_then(|text| text.parse::<i64>().ok())
         .ok_or_else(odd)?;
+    if !TIME_RANGE.contains(&seconds) {
+        return Err(Error::new(at, "the committer time is out of range"));
+    }
     Ok(Timestamp::from_unix(seconds))
 }
 
@@ -105,10 +152,10 @@ fn is_unsafe_path(path: &str) -> bool {
         .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
 }
 
-/// Sorts every `ls-tree` entry into skipped or wanted. The line is
-/// `<mode> SP <type> SP <oid> SP <size, padded> TAB <path>`; the size is `-` for a submodule.
+/// Sorts every `ls-tree` entry into skipped or candidate (a regular Rust file). The line is
+/// `<mode> SP <type> SP <oid> TAB <path>`.
 fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry>, Error> {
-    let mut wanted = Vec::new();
+    let mut candidates = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for raw in listing
         .split(|byte| *byte == 0)
@@ -119,8 +166,7 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
         let (meta, path) = raw.split_at(tab);
         let meta = std::str::from_utf8(meta).map_err(|_| odd())?;
         let mut fields = meta.split_whitespace();
-        let (mode, kind, oid, size) = (
-            fields.next().ok_or_else(odd)?,
+        let (mode, kind, oid) = (
             fields.next().ok_or_else(odd)?,
             fields.next().ok_or_else(odd)?,
             fields.next().ok_or_else(odd)?,
@@ -138,9 +184,13 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
         match (kind, mode) {
             ("commit", _) => skipped.submodules.push(path.to_owned()),
             ("blob", "120000") => skipped.symlinks.push(path.to_owned()),
-            ("blob", _) if mode.starts_with("100") => {
-                keep_rust(path, oid, size, skipped, &mut wanted).map_err(|()| odd())?;
+            ("blob", _) if mode.starts_with("100") && path.ends_with(".rs") => {
+                candidates.push(Entry {
+                    oid: oid.to_owned(),
+                    path: path.to_owned(),
+                });
             }
+            ("blob", _) if mode.starts_with("100") => skipped.other_language += 1,
             _ => {
                 return Err(Error::new(
                     at,
@@ -149,28 +199,59 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
             }
         }
     }
-    Ok(wanted)
+    Ok(candidates)
 }
 
-fn keep_rust(
-    path: &str,
-    oid: &str,
-    size: &str,
+/// Asks for the size of each candidate (`cat-file --batch-check`), moves the ones over the
+/// content limit to `skipped`, and fails when the rest add up to more than `max_total_bytes`.
+/// No blob is read here.
+fn check_sizes(
+    git: &Git,
+    candidates: Vec<Entry>,
+    max_total_bytes: usize,
+    at: &str,
     skipped: &mut Skipped,
-    wanted: &mut Vec<Entry>,
-) -> Result<(), ()> {
-    if !path.ends_with(".rs") {
-        skipped.other_language += 1;
-    } else if size.parse::<usize>().map_err(|_| ())? > MAX_CONTENT_BYTES {
-        skipped.too_large.push(path.to_owned());
-    } else {
-        wanted.push(Entry {
-            size: size.parse::<usize>().map_err(|_| ())?,
-            oid: oid.to_owned(),
-            path: path.to_owned(),
-        });
+) -> Result<Vec<Entry>, Error> {
+    let (mut wanted, mut total) = (Vec::new(), 0_usize);
+    for chunk in candidates.chunks(CHECKS_PER_CALL) {
+        let oids: String = chunk.iter().map(|e| format!("{}\n", e.oid)).collect();
+        let cap = Cap::bytes(chunk.len().saturating_mul(CHECK_LINE_BYTES));
+        let Output::Complete(out) =
+            git.run_capped(&["cat-file", "--batch-check"], oids.as_bytes(), cap)?
+        else {
+            return Err(Error::new(at, "cannot read the object sizes"));
+        };
+        let text = String::from_utf8_lossy(&out);
+        let mut lines = text.lines();
+        for entry in chunk {
+            let size = lines
+                .next()
+                .and_then(|line| {
+                    let mut f = line.split(' ');
+                    (f.next()? == entry.oid && f.next()? == "blob").then(|| f.next())?
+                })
+                .and_then(|size| size.parse::<usize>().ok())
+                .ok_or_else(|| {
+                    Error::new(at, format!("{}: cannot read the stored file", entry.path))
+                })?;
+            if size > MAX_CONTENT_BYTES {
+                skipped.too_large.push(entry.path.clone());
+                continue;
+            }
+            total = total.saturating_add(size);
+            wanted.push(Entry {
+                oid: entry.oid.clone(),
+                path: entry.path.clone(),
+            });
+        }
+        if total > max_total_bytes {
+            return Err(Error::new(
+                at,
+                format!("the Rust files total over {max_total_bytes} bytes, the limit"),
+            ));
+        }
     }
-    Ok(())
+    Ok(wanted)
 }
 
 /// Reads the blobs. The second value lists the paths whose bytes are not UTF-8.
@@ -181,7 +262,16 @@ fn load(git: &Git, wanted: &[Entry], at: &str) -> Result<(Vec<SourceFile>, Vec<S
             .iter()
             .map(|entry| format!("{}\n", entry.oid))
             .collect();
-        let out = git.run_with_input(&["cat-file", "--batch"], oids.as_bytes())?;
+        let cap = Cap::bytes(
+            chunk
+                .len()
+                .saturating_mul(MAX_CONTENT_BYTES + CHECK_LINE_BYTES),
+        );
+        let Output::Complete(out) =
+            git.run_capped(&["cat-file", "--batch"], oids.as_bytes(), cap)?
+        else {
+            return Err(Error::new(at, "a file is larger than its recorded size"));
+        };
         let mut rest = out.as_slice();
         for entry in chunk {
             let (content, after) = next_blob(rest, &entry.oid).ok_or_else(|| {

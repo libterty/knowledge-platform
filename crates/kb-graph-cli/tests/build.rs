@@ -107,6 +107,8 @@ impl Fixture {
             meta: meta(),
             limits: BatchLimits::default(),
             max_total_bytes: kb_graph_cli::DEFAULT_MAX_TOTAL_BYTES,
+            max_tree_entries: kb_graph_cli::DEFAULT_MAX_TREE_ENTRIES,
+            git_timeout: kb_graph_cli::DEFAULT_GIT_TIMEOUT,
         }
     }
 }
@@ -730,4 +732,186 @@ fn a_locator_base_with_a_query_or_fragment_or_credentials_is_refused() {
         let err = run(&options).expect_err(base);
         assert!(err.to_string().contains("locator"), "{base}: {err}");
     }
+}
+
+// ---- round 2: object store symlinks, tree bombs, time and size limits, git path, includes ----
+
+impl Fixture {
+    /// A tree object with these entries `(mode, name, oid)`, in the order given.
+    fn tree_of(&self, entries: &[(&str, &str, &str)]) -> String {
+        let mut tree = Vec::new();
+        for (mode, name, oid) in entries {
+            tree.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            for pair in oid.as_bytes().chunks(2) {
+                let hex = std::str::from_utf8(pair).expect("hex");
+                tree.push(u8::from_str_radix(hex, 16).expect("hex"));
+            }
+        }
+        let args = ["hash-object", "-t", "tree", "--literally", "-w", "--stdin"];
+        self.git_stdin(&args, &tree)
+    }
+
+    /// A commit of `tree` with this committer time and message.
+    fn commit_at(&self, tree: &str, time: &str, message: &str) -> String {
+        let body = format!(
+            "tree {tree}\nauthor t <t@example.invalid> {time} +0000\n\
+             committer t <t@example.invalid> {time} +0000\n\n{message}\n"
+        );
+        let args = [
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ];
+        self.git_stdin(&args, body.as_bytes())
+    }
+}
+
+fn is_refused_as_symlink(err: &kb_graph_cli::Error) -> bool {
+    err.to_string().contains("symlink")
+}
+
+#[test]
+fn an_objects_directory_that_is_a_symlink_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    let elsewhere = fixture.root.join("elsewhere");
+    std::fs::rename(fixture.repo.join(".git/objects"), &elsewhere).expect("move");
+    std::os::unix::fs::symlink(&elsewhere, fixture.repo.join(".git/objects")).expect("link");
+    let err = run(&fixture.options(&sha, "out")).expect_err("symlinked objects");
+    assert!(is_refused_as_symlink(&err), "{err}");
+}
+
+#[test]
+fn a_pack_file_that_is_a_symlink_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    fixture.git(&["repack", "-a", "-d", "-q"]);
+    let pack_dir = fixture.repo.join(".git/objects/pack");
+    let pack = std::fs::read_dir(&pack_dir)
+        .expect("ls")
+        .map(|e| e.expect("entry").path())
+        .find(|p| p.extension().is_some_and(|x| x == "pack"))
+        .expect("a pack");
+    let copy = fixture.root.join("copy.pack");
+    std::fs::rename(&pack, &copy).expect("move");
+    std::os::unix::fs::symlink(&copy, &pack).expect("link");
+    let err = run(&fixture.options(&sha, "out")).expect_err("symlinked pack");
+    assert!(is_refused_as_symlink(&err), "{err}");
+}
+
+#[test]
+fn a_config_file_that_is_a_symlink_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    let copy = fixture.root.join("config-copy");
+    std::fs::rename(fixture.repo.join(".git/config"), &copy).expect("move");
+    std::os::unix::fs::symlink(&copy, fixture.repo.join(".git/config")).expect("link");
+    let err = run(&fixture.options(&sha, "out")).expect_err("symlinked config");
+    assert!(is_refused_as_symlink(&err), "{err}");
+}
+
+#[test]
+fn a_tree_that_shares_subtrees_is_cut_at_the_entry_cap_quickly() {
+    let (fixture, _) = Fixture::standard();
+    let blob = fixture.git(&["rev-parse", "HEAD:src/lib.rs"]);
+    // Ten entries per level, all the same subtree, five levels: 100000 paths from six objects.
+    let mut tree = fixture.tree_of(&[("100644", "a.rs", &blob)]);
+    for _ in 0..5 {
+        let names = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9"];
+        let entries: Vec<(&str, &str, &str)> =
+            names.iter().map(|n| ("40000", *n, tree.as_str())).collect();
+        tree = fixture.tree_of(&entries);
+    }
+    let sha = fixture.commit_at(&tree, "1767344400", "bomb");
+    let mut options = fixture.options(&sha, "out");
+    options.max_tree_entries = 1000;
+    let started = std::time::Instant::now();
+    let err = run(&options).expect_err("bomb");
+    assert!(err.to_string().contains("more than 1000 entries"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(!fixture.out("out").exists());
+}
+
+#[test]
+fn a_commit_object_over_one_mebibyte_is_refused() {
+    let (fixture, _) = Fixture::standard();
+    let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
+    let sha = fixture.commit_at(&tree, "1767344400", &"x".repeat(1024 * 1024 + 10));
+    let err = run(&fixture.options(&sha, "out")).expect_err("big commit");
+    assert!(err.to_string().contains("over 1 MiB"), "{err}");
+}
+
+#[test]
+fn a_committer_time_outside_the_timestamp_range_is_refused() {
+    let (fixture, _) = Fixture::standard();
+    let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
+    for time in ["253402300800", "-62167219201", "99999999999999"] {
+        let sha = fixture.commit_at(&tree, time, "m");
+        let err = run(&fixture.options(&sha, &format!("out{time}"))).expect_err(time);
+        assert!(err.to_string().contains("out of range"), "{time}: {err}");
+    }
+    let sha = fixture.commit_at(&tree, "253402300799", "m");
+    run(&fixture.options(&sha, "edge")).expect("the last valid second");
+}
+
+#[test]
+fn git_is_taken_from_absolute_path_entries_only() {
+    let (fixture, sha) = Fixture::standard();
+    // A `git` in the directory being read, and `.` and an empty entry at the front of PATH.
+    let (script, marker) = fixture.tripwire();
+    std::fs::copy(&script, fixture.repo.join("git")).expect("plant");
+    let path = std::env::var("PATH").expect("PATH");
+    let out = fixture.out("out");
+    let result = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
+        .current_dir(&fixture.repo)
+        .arg(".")
+        .args(["--commit", &sha, "--binding", "b", "--provider", "git"])
+        .args(["--instance", "i", "--acl-version", "a"])
+        .args(["--locator-base", "https://git.example.invalid/r/blob"])
+        .arg("--out")
+        .arg(&out)
+        .env("PATH", format!(".::relative/bin:{path}"))
+        .output()
+        .expect("kb-graph");
+    assert!(result.status.success(), "{result:?}");
+    assert!(!marker.exists(), "the planted git ran");
+    let none = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
+        .arg(&fixture.repo)
+        .args(["--commit", &sha, "--binding", "b", "--provider", "git"])
+        .args(["--instance", "i", "--acl-version", "a"])
+        .args(["--locator-base", "https://git.example.invalid/r/blob"])
+        .arg("--out")
+        .arg(fixture.out("none"))
+        .env("PATH", ".::relative/bin")
+        .output()
+        .expect("kb-graph");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("absolute"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_promisor_remote_set_through_an_include_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    let extra = fixture.root.join("extra.config");
+    std::fs::write(&extra, "[remote \"origin\"]\n\tpromisor = true\n").expect("include");
+    fixture.git(&["config", "include.path", &extra.display().to_string()]);
+    let err = run(&fixture.options(&sha, "out")).expect_err("promisor");
+    assert!(err.to_string().contains("partial clone"), "{err}");
+}
+
+#[test]
+fn a_git_call_that_hangs_is_killed_at_the_time_limit() {
+    let (fixture, sha) = Fixture::standard();
+    let fifo = fixture.root.join("stuck.fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(made.success());
+    // Set last: every later git call of this repository reads the include and blocks on it.
+    fixture.git(&["config", "include.path", &fifo.display().to_string()]);
+    let mut options = fixture.options(&sha, "out");
+    options.git_timeout = std::time::Duration::from_secs(1);
+    let started = std::time::Instant::now();
+    let err = run(&options).expect_err("hang");
+    assert!(err.to_string().contains("timed out"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }

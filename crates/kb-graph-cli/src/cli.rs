@@ -48,6 +48,12 @@ struct Cli {
     /// Most bytes of Rust source to read into memory; the run fails above it.
     #[arg(long, default_value_t = crate::DEFAULT_MAX_TOTAL_BYTES)]
     max_total_bytes: usize,
+    /// Most entries the commit's recursive tree listing may have; git is killed above it.
+    #[arg(long, default_value_t = crate::DEFAULT_MAX_TREE_ENTRIES)]
+    max_tree_entries: usize,
+    /// Time limit of each git call, in seconds; git is killed at it.
+    #[arg(long, default_value_t = crate::DEFAULT_GIT_TIMEOUT.as_secs())]
+    git_timeout_secs: u64,
     /// `retrieved_at` and `acl_checked_at` (YYYY-MM-DDTHH:MM:SSZ). Default: the current time.
     #[arg(long, value_parser = Timestamp::parse)]
     now: Option<Timestamp>,
@@ -101,6 +107,8 @@ fn options(cli: Cli) -> Result<Options, Error> {
         },
         limits: BatchLimits::default(),
         max_total_bytes: cli.max_total_bytes,
+        max_tree_entries: cli.max_tree_entries,
+        git_timeout: std::time::Duration::from_secs(cli.git_timeout_secs),
     })
 }
 

@@ -33,7 +33,17 @@ pub struct Options {
     /// Most bytes of Rust source one run reads into memory. Above it the run fails before
     /// reading any blob. See [`DEFAULT_MAX_TOTAL_BYTES`].
     pub max_total_bytes: usize,
+    /// Most entries the commit's recursive tree listing may have. See
+    /// [`DEFAULT_MAX_TREE_ENTRIES`].
+    pub max_tree_entries: usize,
+    /// Time limit of each git call. See [`DEFAULT_GIT_TIMEOUT`].
+    pub git_timeout: std::time::Duration,
 }
+
+/// Default for [`Options::max_tree_entries`]. A tree can share subtrees, so a few objects can
+/// list billions of entries; the cap bounds the listing, and `max_total_bytes` bounds the source.
+pub const DEFAULT_MAX_TREE_ENTRIES: usize = 1_000_000;
+pub use git::DEFAULT_TIMEOUT as DEFAULT_GIT_TIMEOUT;
 
 /// Default for [`Options::max_total_bytes`]: 512 MiB. The files are held in memory, and an item
 /// is a copy of each.
@@ -69,8 +79,15 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     options.limits.check()?;
     batch::check_locator_base(&options.meta.locator_base)?;
     output::check_empty(&options.out_dir)?;
-    let git = git::Git::open(&options.repo)?;
-    let commit = tree::read(&git, revision.clone(), options.max_total_bytes)?;
+    let git = git::Git::open(&options.repo, options.git_timeout)?;
+    let commit = tree::read(
+        &git,
+        revision.clone(),
+        tree::Caps {
+            max_total_bytes: options.max_total_bytes,
+            max_entries: options.max_tree_entries,
+        },
+    )?;
     let source = kb_graph::Tree {
         revision: revision.clone(),
         files: commit.files,
