@@ -57,10 +57,14 @@ pub struct Options {
 /// Where the parse cache lives and how big it may get.
 #[derive(Debug, Clone)]
 pub struct CacheOptions {
-    /// Created (0700) if missing. An existing directory must be private to the user and not a
-    /// symlink.
+    /// Created (0700) if missing. An existing directory must be private to the user, owned by
+    /// them and not a symlink, and must not be inside the repository or the output directory.
+    /// Entries are kept per binding under `<dir>/<sha256 of the binding>/`; to revoke a
+    /// binding's derived data, delete that subdirectory.
     pub dir: PathBuf,
-    /// After a run the least recently used entries are deleted until the entries fit.
+    /// Per binding. While writing the cache stops storing at the cap and never stores one entry
+    /// over an eighth of it; after a run the least recently used entries are deleted until the
+    /// entries fit.
     pub max_bytes: u64,
 }
 
@@ -101,15 +105,7 @@ pub struct Summary {
 /// See [`Error`]: the commit is missing, the repository is refused, a value breaks the contract,
 /// or the output directory cannot be written.
 pub fn run(options: &Options) -> Result<Summary, Error> {
-    let revision = CodeRevision::parse(&options.commit).map_err(|_| {
-        Error::new(
-            "commit",
-            "give the full commit SHA (40 or 64 lowercase hex)",
-        )
-    })?;
-    options.limits.check()?;
-    batch::check_locator_base(&options.meta.locator_base)?;
-    output::check_empty(&options.out_dir)?;
+    let revision = check_options(options)?;
     let git = git::Git::open(&options.repo, options.git_timeout)?;
     let caps = tree::Caps {
         max_total_bytes: options.max_total_bytes,
@@ -120,14 +116,18 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         &git,
         options.previous.as_deref(),
         &revision,
-        &commit.blobs,
+        update::Current {
+            blobs: &commit.blobs,
+            entries: &commit.entries,
+        },
         caps,
+        options.cache.is_some(),
     )?;
     let source = kb_graph::Tree {
         revision: revision.clone(),
         files: commit.files,
     };
-    let (build, cache) = build_reusing(&source, &update, options.cache.as_ref())?;
+    let (build, cache) = build_reusing(&source, &update, options)?;
     let items = batch::items(&source.files, &build, &revision, commit.time, &options.meta)?;
     let claims = build.claims.values().map(Vec::len).sum();
     let count = items.len();
@@ -152,20 +152,47 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     })
 }
 
+/// Everything that can be refused before the repository is touched. Returns the commit.
+fn check_options(options: &Options) -> Result<CodeRevision, Error> {
+    let revision = CodeRevision::parse(&options.commit).map_err(|_| {
+        Error::new(
+            "commit",
+            "give the full commit SHA (40 or 64 lowercase hex)",
+        )
+    })?;
+    options.limits.check()?;
+    batch::check_locator_base(&options.meta.locator_base)?;
+    output::check_empty(&options.out_dir)?;
+    if let Some(cache) = &options.cache {
+        disk_cache::check_location(
+            &cache.dir,
+            &[
+                (&options.repo, "the repository"),
+                (&options.out_dir, "--out"),
+            ],
+        )?;
+    }
+    Ok(revision)
+}
+
 /// Builds `source`. With a cache directory, a build that `update` allows to be incremental loads
 /// earlier parses from it first, and every parse made now is stored after. The claims are the
 /// same either way: the cache only holds parses, and linking always runs over the whole tree.
 fn build_reusing(
     source: &kb_graph::Tree,
     update: &Update,
-    cache: Option<&CacheOptions>,
+    options: &Options,
 ) -> Result<(Build, Option<CacheStats>), Error> {
     let config = Config::default();
     let mut parses = ParseCache::default();
-    let Some(cache) = cache else {
+    let Some(cache) = &options.cache else {
         return Ok((kb_graph::build(source, &config, &mut parses), None));
     };
-    let mut session = Session::new(DiskCache::open(&cache.dir, cache.max_bytes)?);
+    let mut session = Session::new(DiskCache::open(
+        &cache.dir,
+        options.meta.binding.as_str(),
+        cache.max_bytes,
+    )?);
     let read = update.mode == Mode::Incremental;
     session.preload(&source.files, &config, &mut parses, read);
     let build = kb_graph::build(source, &config, &mut parses);

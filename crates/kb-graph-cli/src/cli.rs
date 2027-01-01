@@ -62,10 +62,12 @@ struct Cli {
     /// the history is complete and no manifest or toolchain file changed), parses are read from
     /// --cache-dir; otherwise every file is parsed and the summary says why. The batches are the
     /// same either way.
-    #[arg(long)]
+    #[arg(long, requires = "cache_dir")]
     previous: Option<String>,
-    /// Directory for the parse cache (created with mode 0700; an existing one must be private
-    /// and not a symlink). Without it nothing is kept between runs.
+    /// Directory for the parse cache (created with mode 0700; an existing one must be private,
+    /// owned by you and not a symlink, and must not be inside the repository or --out). Entries
+    /// are kept per --binding under `<dir>/<sha256 of the binding>/`. Without it nothing is kept
+    /// between runs.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
     /// Size cap of the cache directory; the least recently used entries are deleted after a run.

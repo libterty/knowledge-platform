@@ -12,7 +12,7 @@
 //! forgery: whoever can write the cache can write a matching checksum, so a cache directory must
 //! be private to the process owner.
 
-use crate::facts::FileFacts;
+use crate::facts::{FACTS_SCHEMA, FileFacts};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -58,6 +58,7 @@ impl CacheKey {
             hash.update(part.as_bytes());
         }
         hash.update(self.config_version.to_be_bytes());
+        hash.update(FACTS_SCHEMA.to_be_bytes());
         hash.update(
             u64::try_from(self.max_depth)
                 .unwrap_or(u64::MAX)
@@ -72,6 +73,7 @@ impl CacheKey {
             language: self.language.to_owned(),
             grammar_version: self.grammar_version.clone(),
             config_version: self.config_version,
+            facts_schema: FACTS_SCHEMA,
             max_depth: self.max_depth,
         }
     }
@@ -79,16 +81,19 @@ impl CacheKey {
 
 /// The key as stored in an entry, so a renamed or swapped file is noticed.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeyEcho {
     digest: String,
     language: String,
     grammar_version: String,
     config_version: u32,
+    facts_schema: u32,
     max_depth: usize,
 }
 
 /// `facts` is the JSON text of the facts, so the checksum covers exactly the bytes stored.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     format: u32,
     key: KeyEcho,
@@ -129,10 +134,12 @@ impl ParseCache {
         serde_json::to_vec(&entry).ok()
     }
 
-    /// Stores the entry in `bytes` under `key`. False, and nothing stored, when the bytes are not
-    /// an entry of this format for exactly this key, or the checksum or a line range is wrong.
-    pub fn load(&mut self, key: CacheKey, bytes: &[u8]) -> bool {
-        let Some(facts) = decode(&key, bytes) else {
+    /// Stores the entry in `bytes` under `key`, where `source` is the file the key was made
+    /// from. False, and nothing stored, when the bytes are not an entry of this format and facts
+    /// schema for exactly this key, the checksum is wrong, or the facts could not come from
+    /// `source` (a line past its end, more items than it has bytes).
+    pub fn load(&mut self, key: CacheKey, bytes: &[u8], source: &[u8]) -> bool {
+        let Some(facts) = decode(&key, bytes, source) else {
             return false;
         };
         self.entries.insert(key, Arc::new(facts));
@@ -150,7 +157,7 @@ impl ParseCache {
     }
 }
 
-fn decode(key: &CacheKey, bytes: &[u8]) -> Option<FileFacts> {
+fn decode(key: &CacheKey, bytes: &[u8], source: &[u8]) -> Option<FileFacts> {
     let entry: Entry = serde_json::from_slice(bytes).ok()?;
     if entry.format != ENTRY_FORMAT
         || entry.key != key.echo()
@@ -159,7 +166,7 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<FileFacts> {
         return None;
     }
     let facts: FileFacts = serde_json::from_str(&entry.facts).ok()?;
-    facts.is_well_formed().then_some(facts)
+    facts.is_plausible_for(source).then_some(facts)
 }
 
 #[cfg(test)]
@@ -214,7 +221,7 @@ mod tests {
         let (key, cache) = stored();
         let bytes = cache.encode(&key).expect("encoded");
         let mut other = ParseCache::default();
-        assert!(other.load(key.clone(), &bytes));
+        assert!(other.load(key.clone(), &bytes, SOURCE.as_bytes()));
         assert_eq!(other.get(&key), cache.get(&key));
         assert!(cache.encode(&CacheKey::new(b"x", "g", 1, 8)).is_none());
     }
@@ -230,7 +237,7 @@ mod tests {
             CacheKey::new(SOURCE.as_bytes(), "g", 2, 8),
             CacheKey::new(SOURCE.as_bytes(), "g", 1, 9),
         ] {
-            assert!(!other.load(wrong, &bytes));
+            assert!(!other.load(wrong, &bytes, SOURCE.as_bytes()));
         }
         assert!(other.is_empty());
     }
@@ -240,15 +247,15 @@ mod tests {
         let (key, cache) = stored();
         let bytes = cache.encode(&key).expect("encoded");
         let mut other = ParseCache::default();
-        assert!(!other.load(key.clone(), b""));
-        assert!(!other.load(key.clone(), b"not json"));
+        assert!(!other.load(key.clone(), b"", SOURCE.as_bytes()));
+        assert!(!other.load(key.clone(), b"not json", SOURCE.as_bytes()));
         let half = bytes.get(..bytes.len() / 2).expect("half");
-        assert!(!other.load(key.clone(), half));
+        assert!(!other.load(key.clone(), half, SOURCE.as_bytes()));
         // A changed byte inside the facts breaks the checksum.
         let text = String::from_utf8(bytes).expect("utf8");
         let tampered = text.replacen("m::c", "m::z", 1);
         assert_ne!(text, tampered);
-        assert!(!other.load(key, tampered.as_bytes()));
+        assert!(!other.load(key, tampered.as_bytes(), SOURCE.as_bytes()));
         assert!(other.is_empty());
     }
 
@@ -265,6 +272,89 @@ mod tests {
             facts: broken,
         };
         let bytes = serde_json::to_vec(&entry).expect("json");
-        assert!(!ParseCache::default().load(key, &bytes));
+        assert!(!ParseCache::default().load(key, &bytes, SOURCE.as_bytes()));
     }
+
+    /// An entry with a valid checksum for `facts`, as an attacker who can write the cache would
+    /// make it.
+    fn forged(key: &CacheKey, facts: String) -> Vec<u8> {
+        let entry = Entry {
+            format: ENTRY_FORMAT,
+            key: key.echo(),
+            sha256: hex(&Sha256::digest(facts.as_bytes())),
+            facts,
+        };
+        serde_json::to_vec(&entry).expect("json")
+    }
+
+    fn facts_json(key: &CacheKey) -> String {
+        let (_, cache) = stored();
+        serde_json::to_string(cache.get(key).expect("facts").as_ref()).expect("json")
+    }
+
+    #[test]
+    fn a_line_past_the_end_of_the_file_is_refused() {
+        let (key, _) = stored();
+        // SOURCE has two lines (three counting the empty one after the last newline).
+        let broken = facts_json(&key).replacen("\"start\":2,\"end\":2", "\"start\":2,\"end\":4", 1);
+        assert!(!ParseCache::default().load(key.clone(), &forged(&key, broken), SOURCE.as_bytes()));
+    }
+
+    #[test]
+    fn more_items_than_the_file_has_bytes_are_refused() {
+        let (key, _) = stored();
+        let one = "{\"qname\":\"f\",\"kind\":\"Function\",\"origin\":\"Free\",\"cfg\":false,\"lines\":{\"start\":1,\"end\":1},\"lead\":1}";
+        let many = vec![one; SOURCE.len() + 2].join(",");
+        let facts = format!(
+            "{{\"macro_scopes\":[],\"defs\":[{many}],\"test_spans\":[],\"impls\":[],\"uses\":[],\"calls\":[]}}"
+        );
+        assert!(
+            serde_json::from_str::<FileFacts>(&facts).is_ok(),
+            "the forged facts parse"
+        );
+        assert!(!ParseCache::default().load(key.clone(), &forged(&key, facts), SOURCE.as_bytes()));
+    }
+
+    #[test]
+    fn a_field_the_facts_do_not_have_is_refused() {
+        let (key, _) = stored();
+        let extra =
+            facts_json(&key).replacen("{\"macro_scopes\"", "{\"extra\":1,\"macro_scopes\"", 1);
+        assert!(!ParseCache::default().load(key.clone(), &forged(&key, extra), SOURCE.as_bytes()));
+    }
+
+    #[test]
+    fn an_entry_of_another_facts_schema_is_refused() {
+        let (key, cache) = stored();
+        let bytes = cache.encode(&key).expect("encoded");
+        let text = String::from_utf8(bytes).expect("utf8");
+        let old = text.replacen(
+            &format!("\"facts_schema\":{FACTS_SCHEMA}"),
+            "\"facts_schema\":0",
+            1,
+        );
+        assert_ne!(text, old);
+        assert!(!ParseCache::default().load(key, old.as_bytes(), SOURCE.as_bytes()));
+    }
+
+    /// The facts types are in `facts.rs`. When this fails the shape of the facts (or how they are
+    /// read) changed: bump `FACTS_SCHEMA` so no entry from an older binary is accepted, then put
+    /// the new hash here. Comments and blank lines do not count.
+    #[test]
+    fn the_facts_schema_version_follows_the_facts_types() {
+        let code: String = include_str!("facts.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            hex(&Sha256::digest(code.as_bytes())),
+            PINNED_FACTS_HASH,
+            "facts.rs changed: bump FACTS_SCHEMA and update PINNED_FACTS_HASH"
+        );
+    }
+
+    const PINNED_FACTS_HASH: &str =
+        "1e66047d126cf821e3fec855b763adca6b532dcadd139f496827d333dfcd844b";
 }

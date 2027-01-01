@@ -62,6 +62,9 @@ pub struct Commit {
     /// Object id of every regular file by path, whatever its language or size. Lets a caller
     /// tell which files differ between two commits without reading them.
     pub blobs: BTreeMap<String, String>,
+    /// Every entry with a UTF-8 path (regular file, symlink or submodule) by path: `<mode> <oid>`.
+    /// Unlike `blobs` it shows a change of mode or of type.
+    pub entries: BTreeMap<String, String>,
     /// Symlinks, submodules and entries whose path is not UTF-8 (shown lossily), by path:
     /// `<mode> <oid>`. None is read.
     pub others: BTreeMap<String, String>,
@@ -71,6 +74,7 @@ pub struct Commit {
 /// What the listing says about entries that are not read as source.
 #[derive(Default)]
 struct Index {
+    entries: BTreeMap<String, String>,
     blobs: BTreeMap<String, String>,
     others: BTreeMap<String, String>,
 }
@@ -88,6 +92,8 @@ pub struct Listing {
     pub time: Timestamp,
     /// Object id of every regular file by path, whatever its language or size.
     pub blobs: BTreeMap<String, String>,
+    /// Every entry with a UTF-8 path by path: `<mode> <oid>`.
+    pub entries: BTreeMap<String, String>,
     /// Symlinks, submodules and entries whose path is not UTF-8, by path: `<mode> <oid>`.
     pub others: BTreeMap<String, String>,
     pub skipped: Skipped,
@@ -126,6 +132,7 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         time: listed.time,
         files,
         blobs: listed.blobs,
+        entries: listed.entries,
         others: listed.others,
         skipped,
     })
@@ -170,6 +177,7 @@ pub fn list(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Listing, Er
         revision,
         time,
         blobs: index.blobs,
+        entries: index.entries,
         others: index.others,
         skipped,
         candidates,
@@ -255,6 +263,9 @@ fn classify(
         if !seen.insert(path) {
             return Err(Error::new(at, format!("{path}: the path is listed twice")));
         }
+        index
+            .entries
+            .insert(path.to_owned(), format!("{mode} {oid}"));
         if kind == "blob" && mode.starts_with("100") {
             index.blobs.insert(path.to_owned(), oid.to_owned());
         }

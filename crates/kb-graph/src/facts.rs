@@ -11,12 +11,14 @@ pub fn unraw(name: &str) -> &str {
 
 /// 1-based, inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lines {
     pub start: NonZeroU32,
     pub end: NonZeroU32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DefKind {
     /// A function or a method: the only kind a call can resolve to.
     Function,
@@ -34,6 +36,7 @@ pub enum DefKind {
 /// Where a definition sits. Only free functions and inherent methods can be the target of a
 /// call: a trait's methods are reached through dispatch the tree does not fully show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Origin {
     Free,
     /// `impl Type { fn m() }`.
@@ -45,6 +48,7 @@ pub enum Origin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Def {
     /// Inside the file: `Type::method`, `inner::f`. Inline modules prefix it.
     pub qname: String,
@@ -60,6 +64,7 @@ pub struct Def {
 
 /// An `impl` block outside functions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImplSpan {
     /// From the first attribute or the `impl` keyword to the line of the opening brace.
     pub header: Lines,
@@ -68,6 +73,7 @@ pub struct ImplSpan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Use {
     /// The inline modules the declaration sits in.
     pub scope: Vec<String>,
@@ -85,6 +91,7 @@ pub struct Use {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Callee {
     Path(Vec<String>),
     /// A method call `x.name()`, or any call whose target we do not follow: only the text is
@@ -95,6 +102,7 @@ pub enum Callee {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Call {
     pub scope: Vec<String>,
     pub fn_id: Option<usize>,
@@ -107,6 +115,7 @@ pub struct Call {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileFacts {
     /// The inline module scope of each macro invocation outside a function: a macro may define
     /// items there.
@@ -121,16 +130,52 @@ pub struct FileFacts {
     pub calls: Vec<Call>,
 }
 
+/// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
+/// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
+pub const FACTS_SCHEMA: u32 = 1;
+
 impl FileFacts {
-    /// Whether every line range is well formed. Facts read back from a cache are checked with
-    /// this: a range the parser could not have made is a corrupt entry.
+    /// Whether facts read back from a cache could have come from parsing `source`: every line
+    /// range is well formed and inside the file, and no count or string is longer than a parse
+    /// of that many bytes could make. A cache entry is data derived from untrusted source and
+    /// may have been replaced, so a value the parser could not have produced is refused.
     #[must_use]
-    pub fn is_well_formed(&self) -> bool {
-        let ok = |lines: &Lines| lines.start <= lines.end;
-        self.defs.iter().all(|d| ok(&d.lines))
+    pub fn is_plausible_for(&self, source: &[u8]) -> bool {
+        let last = u32::try_from(source.iter().filter(|b| **b == b'\n').count())
+            .map_or(u32::MAX, |n| n.saturating_add(1));
+        let ok = |lines: &Lines| lines.start <= lines.end && lines.end.get() <= last;
+        let max_items = source.len().saturating_add(1);
+        let max_text = source.len().saturating_mul(2).saturating_add(64);
+        let short = |text: &String| text.len() <= max_text;
+        let path = |parts: &Vec<String>| parts.len() <= max_items && parts.iter().all(short);
+        self.macro_scopes.len() <= max_items
+            && self.macro_scopes.iter().all(path)
+            && self.defs.len() <= max_items
+            && self
+                .defs
+                .iter()
+                .all(|d| ok(&d.lines) && d.lead.get() <= last && short(&d.qname))
+            && self.test_spans.len() <= max_items
             && self.test_spans.iter().all(ok)
+            && self.impls.len() <= max_items
             && self.impls.iter().all(|i| ok(&i.header) && ok(&i.whole))
-            && self.uses.iter().all(|u| ok(&u.lines))
-            && self.calls.iter().all(|c| ok(&c.lines))
+            && self.uses.len() <= max_items
+            && self.uses.iter().all(|u| {
+                ok(&u.lines)
+                    && path(&u.scope)
+                    && path(&u.path)
+                    && u.alias.as_ref().is_none_or(short)
+            })
+            && self.calls.len() <= max_items
+            && self.calls.iter().all(|c| {
+                ok(&c.lines)
+                    && path(&c.scope)
+                    && c.impl_type.as_ref().is_none_or(short)
+                    && c.caller.as_ref().is_none_or(short)
+                    && match &c.callee {
+                        Callee::Path(parts) => path(parts),
+                        Callee::Member { name } => short(name),
+                    }
+            })
     }
 }

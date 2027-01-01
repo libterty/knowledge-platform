@@ -65,6 +65,8 @@ impl Fixture {
             ])
             .args(args)
             .current_dir(&self.repo)
+            .env_clear()
+            .envs(std::env::vars().filter(|(key, _)| !key.starts_with("GIT_")))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .envs(ENV)
@@ -156,9 +158,19 @@ impl Fixture {
         }
     }
 
-    fn cache_files(&self) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(self.root.join("cache"))
+    /// The one partition of the cache (`cache/<sha256 of the binding>/`).
+    fn partition(&self) -> PathBuf {
+        let dirs: Vec<PathBuf> = std::fs::read_dir(self.root.join("cache"))
             .expect("cache dir")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        dirs[0].clone()
+    }
+
+    fn cache_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.partition())
+            .expect("partition")
             .map(|entry| entry.expect("entry").path())
             .collect();
         files.sort();
@@ -405,7 +417,8 @@ fn an_entry_that_is_a_symlink_is_not_followed() {
 
     let again = run(&fixture.cached(&first, "two", Some(&first))).expect("again");
     let stats = again.cache.clone().expect("stats");
-    assert_eq!((stats.hits, stats.ignored), (3, 1));
+    // The link was removed before the build looked at it, and never read through.
+    assert_eq!((stats.hits, stats.misses + stats.ignored), (3, 1));
     // The link was replaced by a real file; the file it pointed to is untouched.
     assert!(
         !std::fs::symlink_metadata(&files[0])
@@ -451,6 +464,7 @@ fn the_cache_is_private_to_the_user_and_leaves_no_temporary_files() {
     let cache = fixture.root.join("cache");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&cache), 0o700);
+    assert_eq!(mode(&fixture.partition()), 0o700);
     let files = fixture.cache_files();
     assert_eq!(files.len(), 4);
     for file in files {
@@ -529,4 +543,235 @@ fn the_command_prints_the_update_and_cache_summary() {
     assert_eq!(warm["cache"]["hits"], 1);
     assert_eq!(warm["build"]["parsed"], 3);
     assert_eq!(warm["build"]["reused"], 1);
+}
+
+/// A file whose facts are far larger than its source: every call records the scope it is in.
+fn amplifying_source(depth: usize, calls: usize) -> String {
+    let mut text = String::new();
+    for n in 0..depth {
+        text.push_str(&format!("mod m{n} {{\n"));
+    }
+    text.push_str("fn deep() {\n");
+    for _ in 0..calls {
+        text.push_str("f();\n");
+    }
+    text.push_str("}\n");
+    for _ in 0..depth {
+        text.push_str("}\n");
+    }
+    text
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum()
+}
+
+#[test]
+fn an_entry_over_an_eighth_of_the_cap_is_not_stored() {
+    let fixture = Fixture::new();
+    fixture.write("src/lib.rs", "mod big;\nfn a() {}\n");
+    fixture.write("src/big.rs", &amplifying_source(60, 300));
+    let sha = fixture.commit();
+    let mut options = fixture.cached(&sha, "out", None);
+    options.cache.as_mut().unwrap().max_bytes = 64 * 1024;
+    let built = run(&options).expect("built");
+    let stats = built.cache.clone().expect("stats");
+    assert!(stats.store_failed >= 1, "{stats:?}");
+    assert!(dir_bytes(&fixture.partition()) <= 64 * 1024);
+    // What the cache could not keep does not change the output.
+    let cold = run(&fixture.options(&sha, "cold")).expect("cold");
+    assert_eq!(bytes_of(&built), bytes_of(&cold));
+}
+
+#[test]
+fn the_cap_holds_while_writing_not_only_at_the_end() {
+    let fixture = Fixture::new();
+    let mut lib = String::new();
+    for n in 0..30 {
+        lib.push_str(&format!("mod f{n};\n"));
+        fixture.write(
+            &format!("src/f{n}.rs"),
+            &format!("pub fn g{n}() {{ let _x = {n}; }}\n"),
+        );
+    }
+    fixture.write("src/lib.rs", &lib);
+    let sha = fixture.commit();
+    run(&fixture.cached(&sha, "seed", None)).expect("seed");
+    let total = dir_bytes(&fixture.partition());
+    std::fs::remove_dir_all(fixture.root.join("cache")).unwrap();
+    // Room for about half of them, and an eighth of that is still more than one entry.
+    let cap = total / 2;
+    let mut options = fixture.cached(&sha, "out", None);
+    options.cache.as_mut().unwrap().max_bytes = cap;
+    let built = run(&options).expect("built");
+    let stats = built.cache.clone().expect("stats");
+    assert!(stats.stored >= 1 && stats.store_failed >= 1, "{stats:?}");
+    // Refused at the write, not deleted afterwards.
+    assert_eq!(stats.evicted, 0, "{stats:?}");
+    assert_eq!(stats.stored + stats.store_failed, 31);
+    assert!(dir_bytes(&fixture.partition()) <= cap);
+}
+
+#[test]
+fn a_cache_written_under_one_binding_is_not_hit_under_another() {
+    let (fixture, first) = Fixture::first();
+    run(&fixture.cached(&first, "one", None)).expect("binding A");
+    let mut other = fixture.cached(&first, "two", Some(&first));
+    other.meta.binding = NonEmpty::parse("git-other").expect("binding");
+    let built = run(&other).expect("binding B");
+    let stats = built.cache.clone().expect("stats");
+    assert_eq!((stats.hits, stats.misses), (0, 4), "{stats:?}");
+    assert_eq!(built.build.report.parsed, 4);
+    let partitions = std::fs::read_dir(fixture.root.join("cache"))
+        .unwrap()
+        .count();
+    assert_eq!(partitions, 2);
+    // Each binding still hits its own.
+    let again = run(&fixture.cached(&first, "three", Some(&first))).expect("binding A again");
+    assert_eq!(again.cache.clone().expect("stats").hits, 4);
+}
+
+#[test]
+fn a_cache_directory_inside_the_repository_or_the_output_is_refused() {
+    let (fixture, first) = Fixture::first();
+    for (cache, out) in [
+        (fixture.repo.join(".kb-cache"), "out"),
+        (fixture.repo.join("a/b/c"), "out"),
+        (fixture.root.join("out/cache"), "out"),
+        (fixture.root.join("out"), "out"),
+    ] {
+        let mut options = fixture.cached(&first, out, None);
+        options.cache.as_mut().unwrap().dir = cache.clone();
+        let err = run(&options).expect_err("refused");
+        assert!(
+            err.to_string().contains("inside"),
+            "{}: {err}",
+            cache.display()
+        );
+        assert!(!cache.exists(), "{}", cache.display());
+    }
+    // A sibling whose name only starts the same is fine.
+    let mut options = fixture.cached(&first, "out", None);
+    options.cache.as_mut().unwrap().dir = fixture.root.join("repo-cache");
+    run(&options).expect("outside");
+}
+
+#[test]
+fn an_entry_that_is_a_fifo_does_not_hang_the_run() {
+    let (fixture, first) = Fixture::first();
+    run(&fixture.cached(&first, "one", None)).expect("seed");
+    let files = fixture.cache_files();
+    std::fs::remove_file(&files[0]).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(&files[0])
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let again = run(&fixture.cached(&first, "two", Some(&first))).expect("again");
+    let stats = again.cache.clone().expect("stats");
+    assert_eq!((stats.hits, stats.ignored), (3, 1), "{stats:?}");
+}
+
+#[test]
+fn only_our_own_stale_temporary_files_are_removed() {
+    let (fixture, first) = Fixture::first();
+    run(&fixture.cached(&first, "one", None)).expect("seed");
+    let partition = fixture.partition();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let make = |name: &str| {
+        let path = partition.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(old).unwrap();
+        path
+    };
+    let unrelated = make(".tmp-somebody-elses");
+    let notes = make("notes.json");
+    let dead = make(".kb-graph-tmp-dead");
+    run(&fixture.cached(&first, "two", Some(&first))).expect("again");
+    assert!(unrelated.exists() && notes.exists());
+    assert!(!dead.exists());
+}
+
+#[test]
+fn a_config_path_that_becomes_a_symlink_or_changes_only_its_mode_is_a_full_rebuild() {
+    for path in [
+        "src/build.rs",
+        ".cargo/config.toml",
+        "Cargo.toml",
+        "rust-toolchain",
+    ] {
+        for how in ["symlink", "mode"] {
+            let (fixture, first) = Fixture::first();
+            fixture.write(path, "# x\n");
+            let first = if how == "mode" {
+                fixture.commit()
+            } else {
+                let _ = first;
+                fixture.commit()
+            };
+            run(&fixture.cached(&first, "one", None)).expect("seed");
+            if how == "symlink" {
+                std::fs::remove_file(fixture.repo.join(path)).unwrap();
+                symlink("elsewhere", fixture.repo.join(path)).unwrap();
+            } else {
+                let mut mode = std::fs::metadata(fixture.repo.join(path))
+                    .unwrap()
+                    .permissions();
+                mode.set_mode(0o755);
+                std::fs::set_permissions(fixture.repo.join(path), mode).unwrap();
+            }
+            fixture.git(&["add", "--all", "--force"]);
+            fixture.git(&["commit", "-q", "-m", "m"]);
+            let second = fixture.git(&["rev-parse", "HEAD"]);
+            let built = run(&fixture.cached(&second, "two", Some(&first))).expect(path);
+            let changes = built.update.changes.clone().expect("changes");
+            assert_eq!(built.update.mode, Mode::Full, "{path} {how}");
+            assert_eq!(reason(&built), "config_changed", "{path} {how}");
+            assert_eq!(strings(&changes.config_changed), [path], "{path} {how}");
+        }
+    }
+}
+
+#[test]
+fn a_config_file_is_not_also_counted_as_another_changed_file() {
+    let (fixture, first) = Fixture::first();
+    fixture.write("Cargo.toml", "[package]\nname = \"y\"\n");
+    fixture.write("docs/notes.txt", "n\n");
+    let second = fixture.commit();
+    let built = run(&fixture.cached(&second, "out", Some(&first))).expect("built");
+    let changes = built.update.changes.clone().expect("changes");
+    assert_eq!(strings(&changes.config_changed), ["Cargo.toml"]);
+    assert_eq!(changes.other_files_changed, 1);
+}
+
+#[test]
+fn previous_without_a_cache_directory_is_not_called_incremental() {
+    let (fixture, first) = Fixture::first();
+    let mut options = fixture.options(&first, "out");
+    options.previous = Some(first.clone());
+    let built = run(&options).expect("built");
+    assert_eq!(built.update.mode, Mode::Full);
+    assert_eq!(reason(&built), "no_cache");
+    // The command line refuses the combination outright.
+    let result = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
+        .arg(&fixture.repo)
+        .args(["--commit", &first, "--binding", "b", "--provider", "git"])
+        .args([
+            "--instance",
+            "i",
+            "--acl-version",
+            "a",
+            "--previous",
+            &first,
+        ])
+        .args(["--locator-base", "https://git.example.invalid/r/blob"])
+        .arg("--out")
+        .arg(fixture.root.join("out2"))
+        .output()
+        .expect("kb-graph");
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cache-dir"));
 }

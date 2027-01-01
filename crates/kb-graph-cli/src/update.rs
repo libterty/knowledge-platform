@@ -51,6 +51,7 @@ impl Mode {
 pub enum Reason {
     PreviousIsAncestor,
     NoPrevious,
+    NoCache,
     PreviousMissing,
     PreviousUnreadable,
     ShallowRepository,
@@ -65,6 +66,7 @@ impl Reason {
         match self {
             Self::PreviousIsAncestor => "previous_is_ancestor",
             Self::NoPrevious => "no_previous",
+            Self::NoCache => "no_cache",
             Self::PreviousMissing => "previous_missing",
             Self::PreviousUnreadable => "previous_unreadable",
             Self::ShallowRepository => "shallow_repository",
@@ -130,14 +132,24 @@ fn is_config(path: &str) -> bool {
         || path.ends_with("/.cargo/config.toml")
 }
 
+/// The tree of the commit being built, as `tree::Commit` lists it.
+#[derive(Debug, Clone, Copy)]
+pub struct Current<'a> {
+    /// Regular files by path: object id.
+    pub blobs: &'a BTreeMap<String, String>,
+    /// Every entry by path: `<mode> <oid>`.
+    pub entries: &'a BTreeMap<String, String>,
+}
+
 /// # Errors
 /// `previous` is not a full commit SHA.
 pub fn plan(
     git: &Git,
     previous: Option<&str>,
     commit: &CodeRevision,
-    current: &BTreeMap<String, String>,
+    current: Current<'_>,
     caps: Caps,
+    has_cache: bool,
 ) -> Result<Update, Error> {
     let Some(text) = previous else {
         return Ok(Update::full(Reason::NoPrevious, None, None));
@@ -149,6 +161,10 @@ pub fn plan(
         )
     })?;
     let full = |reason, changes| Ok(Update::full(reason, Some(previous.clone()), changes));
+    if !has_cache {
+        // Nothing to reuse: do not call the build incremental.
+        return full(Reason::NoCache, None);
+    }
     if !tree::exists(git, &previous) {
         return full(Reason::PreviousMissing, None);
     }
@@ -189,27 +205,33 @@ fn is_shallow(git: &Git) -> bool {
         .map_or(true, |out| String::from_utf8_lossy(&out).trim() != "false")
 }
 
-fn changes_between(previous: &Listing, current: &BTreeMap<String, String>) -> Changes {
+fn changes_between(previous: &Listing, current: Current<'_>) -> Changes {
     let mut changes = Changes::default();
     let mut deleted: Vec<(&str, &str)> = Vec::new();
     let mut added: Vec<(&str, &str)> = Vec::new();
     let mut config = BTreeSet::new();
+    // A config path counts whatever it became: a symlink, a submodule or a change of mode only.
+    let entries = previous.entries.keys().chain(current.entries.keys());
+    for path in entries.filter(|path| is_config(path)) {
+        if previous.entries.get(path) != current.entries.get(path) {
+            config.insert(path.clone());
+        }
+    }
     let paths: BTreeSet<&str> = previous
         .blobs
         .keys()
-        .chain(current.keys())
+        .chain(current.blobs.keys())
         .map(String::as_str)
         .collect();
     for path in paths {
-        let (before, after) = (previous.blobs.get(path), current.get(path));
+        let (before, after) = (previous.blobs.get(path), current.blobs.get(path));
         if before == after {
             continue;
         }
-        if is_config(path) {
-            config.insert(path.to_owned());
-        }
         if !path.ends_with(".rs") {
-            changes.other_files_changed += 1;
+            if !is_config(path) {
+                changes.other_files_changed += 1;
+            }
             continue;
         }
         match (before, after) {
