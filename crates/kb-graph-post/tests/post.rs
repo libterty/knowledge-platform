@@ -209,6 +209,7 @@ fn a_refused_batch_stops_the_run_and_the_message_says_where() {
     assert!(err.contains("batch-0002.json"), "{err}");
     assert!(err.contains("409 conflict, item 0"), "{err}");
     assert!(err.contains("1 of 3 batches were accepted"), "{err}");
+    assert!(err.contains("none of its items were written"), "{err}");
     assert!(!err.contains(TOKEN), "{err}");
     // The third batch was never sent.
     assert_eq!(server.seen().len(), 2);
@@ -226,6 +227,9 @@ fn an_answer_that_is_not_an_error_record_is_still_a_refusal_with_its_status() {
         .expect_err("refused")
         .to_string();
     assert!(err.contains("503"), "{err}");
+    // Not an error/v1 answer: it may come from a proxy, so the batch may have been applied.
+    assert!(err.contains("may or may not have been applied"), "{err}");
+    assert!(!err.contains("none of its items"), "{err}");
     assert!(
         !err.contains("busy"),
         "the body of an unknown answer is not echoed: {err}"
@@ -321,17 +325,88 @@ fn an_invalid_batch_sends_nothing_even_when_the_first_is_fine() {
 }
 
 #[test]
-fn an_empty_directory_and_a_symlinked_batch_are_refused() {
+fn an_empty_directory_is_a_success_with_no_request() {
     let empty = tempfile::tempdir().expect("tempdir");
-    assert!(post_nothing_on(empty.path()).contains("no batch files"));
+    let server = serve(vec![ok(&["created"])]);
+    let report = post_all(&options(empty.path(), &server.url)).expect("nothing to post");
+    assert_eq!(report, Report::default());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(server.seen().is_empty());
+}
 
+#[test]
+fn a_symlinked_batch_or_a_symlinked_directory_is_refused() {
     let dir = batch_dir(1);
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let real = elsewhere.path().join("real.json");
     let target = dir.path().join("batch-0001.json");
-    let real = dir.path().join("real");
     std::fs::rename(&target, &real).expect("rename");
     std::os::unix::fs::symlink(&real, &target).expect("symlink");
-    // `real` is not a batch name either; the symlink is refused first or second, and nothing is sent.
-    post_nothing_on(dir.path());
+    assert!(post_nothing_on(dir.path()).contains("batch-0001.json"));
+
+    let real_dir = batch_dir(1);
+    let link = elsewhere.path().join("link");
+    std::os::unix::fs::symlink(real_dir.path(), &link).expect("symlink");
+    assert!(post_nothing_on(&link).contains("symlink"));
+}
+
+/// Rewrites batch `n` of `dir` with `change` applied to its JSON.
+fn edit_batch(dir: &Path, n: usize, change: impl FnOnce(&mut Value)) {
+    let path = dir.join(format!("batch-{n:04}.json"));
+    let mut value: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    change(&mut value);
+    std::fs::write(path, serde_json::to_vec(&value).expect("json")).expect("write");
+}
+
+#[test]
+fn what_the_service_rejects_is_found_before_the_first_request() {
+    let dir = batch_dir(2);
+    edit_batch(dir.path(), 2, |v| {
+        v["items"][0]["content"] = Value::String("a\u{0}b".to_owned());
+    });
+    let err = post_nothing_on(dir.path());
+    assert!(
+        err.contains("batch-0002.json") && err.contains("NUL"),
+        "{err}"
+    );
+
+    let dir = batch_dir(2);
+    edit_batch(dir.path(), 2, |v| {
+        v["items"][0]["relations"] = serde_json::json!([{
+            "from": {"kind": "file", "id": "a.rs"},
+            "to": {"kind": "symbol", "id": "a.rs::f"},
+            "type": "calls",
+            "location": {"path": "a.rs", "line_start": 2147483648u64, "line_end": 2147483648u64,
+                         "revision": "a".repeat(40)},
+            "resolution": "resolved",
+            "confidence": 1
+        }]);
+    });
+    let err = post_nothing_on(dir.path());
+    assert!(
+        err.contains("batch-0002.json") && err.contains("line number"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_token_file_takes_its_first_line_even_when_the_limit_cuts_a_later_character() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("token");
+    let mut bytes = format!("{TOKEN}\n").into_bytes();
+    bytes.extend("é".repeat(600).into_bytes());
+    std::fs::write(&path, bytes).expect("write");
+    assert!(Token::from_file(&path).is_ok());
+}
+
+#[test]
+fn a_fifo_is_not_a_token_file_and_does_not_hang() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("fifo");
+    let made = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
+    assert!(made.success());
+    assert!(Token::from_file(&path).is_err());
 }
 
 #[test]

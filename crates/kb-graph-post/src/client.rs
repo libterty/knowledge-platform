@@ -28,11 +28,16 @@ const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 pub enum Reply {
     /// `200`: a result per item.
     Accepted(IngestResponse),
-    /// Anything else. A batch is atomic, so none of its items were written.
+    /// Anything else. Only when `code` is set did the service itself answer with `error/v1`, and
+    /// then none of the batch's items were written (a batch is written entirely or not at all).
+    /// Without it the answer may come from a proxy, or the body could not be read, and the batch
+    /// may or may not have been applied.
     Refused {
         status: u16,
         code: Option<ErrorCode>,
         item: Option<u32>,
+        /// Why the body could not be read, when that is why there is no `code`.
+        read_error: Option<String>,
     },
 }
 
@@ -86,12 +91,24 @@ impl Client {
             .send(body)
             .map_err(|err| fail(&err))?;
         let status = response.status().as_u16();
-        let bytes = response
+        let read = response
             .body_mut()
             .with_config()
             .limit(MAX_ANSWER_BYTES)
-            .read_to_vec()
-            .map_err(|err| fail(&err))?;
+            .read_to_vec();
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            // Keep the status: it says more than the read error alone.
+            Err(err) if status != 200 => {
+                return Ok(Reply::Refused {
+                    status,
+                    code: None,
+                    item: None,
+                    read_error: Some(err.to_string()),
+                });
+            }
+            Err(err) => return Err(fail(&err)),
+        };
         let value: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
         if status == 200 {
             let answer = value
@@ -106,6 +123,7 @@ impl Client {
             status,
             code: error.as_ref().map(|e| e.error.code),
             item: error.and_then(|e| e.error.item),
+            read_error: None,
         })
     }
 }

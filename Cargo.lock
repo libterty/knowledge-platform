@@ -1026,6 +1026,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "kb-contract",
+ "libc",
  "rustls",
  "serde_json",
  "tempfile",

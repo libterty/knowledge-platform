@@ -14,8 +14,11 @@ use crate::{DEFAULT_TIMEOUT, Endpoint, Error, Options, Token, post_all};
 const EXIT_USAGE: u8 = 2;
 
 /// Posts the batches `kb-graph` wrote to `/v1/ingest` of a knowledge platform service, in order,
-/// and stops at the first failure. Running it again on the same directory is safe. It never reads
-/// a repository: build the batches with `kb-graph` first.
+/// and stops at the first failure. Running it again on the same directory is safe: an item the
+/// service already has comes back `unchanged` (no content rewritten, no new claim set, nothing
+/// queued; one permission-check record). Replay only the newest build of a commit: replaying an
+/// older directory after a newer build for the same commit appends the old claims as the newest
+/// claim set. It never reads a repository: build the batches with `kb-graph` first.
 ///
 /// The token is read from a file or from an environment variable, never from an argument.
 #[derive(Debug, Parser)]
@@ -69,6 +72,9 @@ where
     };
     match options(cli).and_then(|options| post_all(&options)) {
         Ok(report) => {
+            if report.batches == 0 {
+                eprintln!("kb-graph-post: nothing to post (the directory holds no batches)");
+            }
             println!(
                 "{}",
                 json!({

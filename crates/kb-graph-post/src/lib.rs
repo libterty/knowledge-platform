@@ -5,15 +5,20 @@
 //! never opens a repository, so the process that holds the token never parses source.
 //!
 //! Re-posting is safe. The service answers `unchanged` for an item it already has with the same
-//! digest and the same claims, and writes nothing. So after a failure, run the same command again
-//! on the same directory: the batches that were accepted come back `unchanged`, and the run goes
-//! on where it stopped.
+//! digest and the same claims. It rewrites no content, appends no claim set and queues nothing; it
+//! records one permission-check row per item. So after a failure, run the same command again on
+//! the same directory: the batches that were accepted come back `unchanged`, and the run goes on
+//! where it stopped.
+//!
+//! Replay only the newest build of a commit. Replaying an older directory after a newer build for
+//! the same commit appends the old claims as the newest claim set.
 
 mod batches;
 pub mod cli;
 mod client;
 mod endpoint;
 mod error;
+mod open;
 mod token;
 
 use std::path::PathBuf;
@@ -70,6 +75,9 @@ impl Report {
 /// service refuses a batch. The message says which batch, and how many before it were accepted.
 pub fn post_all(options: &Options) -> Result<Report, Error> {
     let batches = batches::read(&options.dir)?;
+    if batches.is_empty() {
+        return Ok(Report::default());
+    }
     let client = Client::new(&options.endpoint, &options.token, options.timeout)?;
     let total = batches.len();
     let mut report = Report::default();
@@ -106,11 +114,25 @@ fn check(reply: Reply, items: usize) -> Result<IngestResponse, String> {
             "the service answered {} results for {items} items",
             answer.items.len()
         )),
-        Reply::Refused { status, code, item } => {
-            let code = code.map_or_else(String::new, |code| format!(" {}", code_name(code)));
+        Reply::Refused {
+            status,
+            code: Some(code),
+            item,
+            ..
+        } => {
             let item = item.map_or_else(String::new, |i| format!(", item {i}"));
             Err(format!(
-                "the service refused it with {status}{code}{item}; none of its items were written"
+                "the service refused it with {status} {}{item}; none of its items were written",
+                code_name(code)
+            ))
+        }
+        Reply::Refused {
+            status, read_error, ..
+        } => {
+            let read =
+                read_error.map_or_else(String::new, |e| format!(" (reading the body failed: {e})"));
+            Err(format!(
+                "the answer was {status}{read}, not an error from the service; the batch may or may not have been applied, and posting it again is safe"
             ))
         }
     }

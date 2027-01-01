@@ -37,7 +37,15 @@ fn synthetic_repo(repo: &Path) -> String {
     std::fs::write(repo.join("src/lib.rs"), LIB).unwrap();
     std::fs::write(repo.join("src/util.rs"), UTIL).unwrap();
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let mut command = Command::new("git");
+        // An inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or the like would point git away
+        // from the fixture.
+        for (name, _) in
+            std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("GIT_"))
+        {
+            command.env_remove(name);
+        }
+        let out = command
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(repo)

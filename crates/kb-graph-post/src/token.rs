@@ -29,23 +29,24 @@ impl Token {
     /// valid token. The message names the file, never its content.
     pub fn from_file(path: &Path) -> Result<Self, Error> {
         let fail = |why: &dyn fmt::Display| Error::new(path.display(), why);
-        // Follows symlinks on purpose (Kubernetes secret mounts are symlinks). A FIFO would block
-        // the open, so the type is checked first.
-        let meta = std::fs::metadata(path).map_err(|err| fail(&err))?;
-        if !meta.is_file() {
-            return Err(fail(&"is not a regular file"));
-        }
-        let file = std::fs::File::open(path).map_err(|err| fail(&err))?;
-        let mut raw = String::new();
+        // Follows symlinks on purpose (Kubernetes secret mounts are symlinks). The open does not
+        // block on a FIFO, and the type is checked on the handle.
+        let file = crate::open::regular_file(path, true)
+            .map_err(|err| fail(&format!("cannot be read as a regular file ({err})")))?;
+        let mut raw = Vec::new();
         // A few bytes more than the longest token and its line ending: a longer file is refused
         // without reading it all.
         let limit = u64::try_from(MAX_TOKEN_BYTES)
             .unwrap_or(0)
             .saturating_add(3);
         file.take(limit)
-            .read_to_string(&mut raw)
-            .map_err(|_| fail(&"is not UTF-8 text"))?;
-        Self::parse(raw.lines().next().unwrap_or("")).map_err(|why| fail(&why))
+            .read_to_end(&mut raw)
+            .map_err(|err| fail(&err))?;
+        // The first line, taken from the bytes: a multibyte character cut by the limit after it
+        // must not reject a valid token.
+        let line = raw.split(|byte| *byte == b'\n').next().unwrap_or_default();
+        let line = std::str::from_utf8(line).map_err(|_| fail(&"is not UTF-8 text"))?;
+        Self::parse(line).map_err(|why| fail(&why))
     }
 
     /// # Errors

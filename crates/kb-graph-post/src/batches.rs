@@ -32,13 +32,18 @@ fn number(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The batches in the order of their numbers.
+/// The batches in the order of their numbers. An empty directory gives none: `kb-graph` found
+/// nothing to send.
 ///
 /// # Errors
-/// The directory cannot be read, is empty, holds anything but batch files, or a file is over the
-/// size limit or is not a valid `ingest-request/v1`.
+/// The directory cannot be read, is a symlink, holds anything but batch files, or a file is over
+/// the size limit, is not a valid `ingest-request/v1`, or holds what the service rejects.
 pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
     let fail = |why: &dyn std::fmt::Display| Error::new(dir.display(), why);
+    let meta = std::fs::symlink_metadata(dir).map_err(|err| fail(&err))?;
+    if !meta.is_dir() {
+        return Err(fail(&"is not a directory (a symlink is refused)"));
+    }
     let mut names = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|err| fail(&err))? {
         let entry = entry.map_err(|err| fail(&err))?;
@@ -50,9 +55,6 @@ pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
         })?;
         names.push((numbered, name));
     }
-    if names.is_empty() {
-        return Err(fail(&"holds no batch files"));
-    }
     names.sort();
     names
         .into_iter()
@@ -62,11 +64,9 @@ pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
 
 fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
     let fail = |why: &dyn std::fmt::Display| Error::new(&name, why);
-    let meta = std::fs::symlink_metadata(path).map_err(|err| fail(&err))?;
-    if !meta.is_file() {
-        return Err(fail(&"is not a regular file"));
-    }
-    let file = std::fs::File::open(path).map_err(|err| fail(&err))?;
+    // Not followed if it is a symlink, and the type is checked on the handle.
+    let file = crate::open::regular_file(path, false)
+        .map_err(|err| fail(&format!("cannot be read as a regular file ({err})")))?;
     let mut bytes = Vec::new();
     file.take(MAX_BATCH_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -79,11 +79,43 @@ fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
         .map_err(|err| fail(&format!("is not JSON ({})", json_kind(&err))))?;
     let request =
         decode::<IngestRequest>(&value).map_err(|_| fail(&"is not a valid ingest-request/v1"))?;
+    if let Some(why) = service_rejects(&value, &request) {
+        return Err(fail(&format!("would be rejected by the service ({why})")));
+    }
     Ok(Batch {
         name,
         items: request.items.len(),
         bytes,
     })
+}
+
+/// What the service refuses although the contract allows it: PostgreSQL text cannot hold a NUL
+/// character, and a line number must fit an `integer` column. Checking here means a bad later
+/// batch is found before earlier ones are committed.
+fn service_rejects(value: &serde_json::Value, request: &IngestRequest) -> Option<&'static str> {
+    if has_nul(value) {
+        return Some("a string holds a NUL character");
+    }
+    let too_big = request
+        .items
+        .iter()
+        .flat_map(|item| item.relations.iter().flatten())
+        .filter_map(|claim| claim.location.as_ref())
+        .any(|l| l.line_start.get() > MAX_LINE || l.line_end.get() > MAX_LINE);
+    too_big.then_some("a line number is above 2147483647")
+}
+
+/// `i32::MAX`, the largest value of the service's line columns.
+const MAX_LINE: u32 = 2_147_483_647;
+
+fn has_nul(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+        _ => false,
+    }
 }
 
 /// A short description of a JSON error without the text around it.
