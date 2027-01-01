@@ -336,7 +336,24 @@ class KbSession:
 
     def __init__(self, root: Path, script: Path, stub: KbStub, config: Path):
         self.root, self.script, self.stub = root, script, stub
+        self.out_dir = root / SAVED
         self.env = {CONFIG_VAR: str(config)}
+
+    def write_checker(self, binary: Path, findings: Path) -> Path:
+        """The no-argument wrapper the reviewer runs to check its findings: `check-findings --kb <each saved
+        output, in number order> <findings>`, or plain `check-findings <findings>` while nothing is saved. The
+        files are looked up when it runs, so one exact rule covers any number of outputs; `exec` keeps the
+        exit status and output of the binary."""
+        path = self.script.parent / CHECKER
+        path.write_text(CHECKER_BODY.format(saved=shlex.quote(str(self.out_dir)), binary=shlex.quote(str(binary)),
+                                            findings=shlex.quote(str(findings))), encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def saved(self) -> list[Path]:
+        """The outputs the shim kept, in call order (`1.json`, `2.json`, ...)."""
+        found = [p for p in self.out_dir.glob("*.json") if p.stem.isdecimal()]
+        return sorted(found, key=lambda p: int(p.stem))
 
     def used(self) -> bool:
         """Whether the reviewer ran the transport script. A run with nothing to ask (`kb_nothing_to_query`,
@@ -346,11 +363,38 @@ class KbSession:
 
 
 CALLS = "script-calls"
+CHECKER = "check-kb-findings"
+CHECKER_BODY = """#!/bin/sh
+set --
+n=1
+while [ -e {saved}/$n.json ]; do
+  set -- "$@" --kb {saved}/$n.json
+  n=$((n + 1))
+done
+exec {binary} check-findings "$@" {findings}
+"""
+SAVED = "kb-out"
 # The call counts only when the real script ran and exited 0, so a script that cannot start does not.
+# Standard output is passed through unchanged; on exit 0 it is also kept as the next free `N.json` in
+# the saved folder (`ln` refuses an existing name, so two calls never take the same number), because the
+# skill cites a knowledge base item only from an output that was saved. A failed run saves nothing.
 SHIM = """#!/bin/sh
-{real} "$@"
+tmp=$(mktemp {saved}/.tmp.XXXXXX) || exit 1
+{real} "$@" > "$tmp"
 status=$?
-[ "$status" -eq 0 ] && printf '.' >> {calls}
+cat "$tmp"
+if [ "$status" -eq 0 ]; then
+  printf '.' >> {calls}
+  n=1
+  while ! ln "$tmp" {saved}/$n.json 2>/dev/null; do
+    if [ ! -e {saved}/$n.json ]; then
+      echo "repo-context-review-kb shim: cannot save the output; it is not in the saved folder" >&2
+      break
+    fi
+    n=$((n + 1))
+  done
+fi
+rm -f "$tmp"
 exit "$status"
 """
 
@@ -379,8 +423,9 @@ def kb_session(parent: Path, prepared: dict, case: str, repo_dir: Path, base_sha
         shutil.copyfile(script_source, real)
         real.chmod(0o755)
         script = bin_dir / "repo-context-review-kb"
-        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real))),
-                          encoding="utf-8")
+        private_dir(root / SAVED)
+        script.write_text(SHIM.format(calls=shlex.quote(str(root / CALLS)), real=shlex.quote(str(real)),
+                                      saved=shlex.quote(str(root / SAVED))), encoding="utf-8")
         script.chmod(0o755)
         map_repo(repo_dir, base_sha, url)
         token = secrets.token_urlsafe(24)
@@ -512,6 +557,34 @@ def self_test_session(root: Path) -> None:
         real.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         assert subprocess.run([str(session.script), "--version"], capture_output=True, check=False).returncode == 0
         assert session.used()
+        assert session.saved() == [session.out_dir / "1.json"], "the run that exited 0 is the only saved one"
+        # Standard output passes through unchanged, standard error too, and each success is kept in order.
+        real.write_text("#!/bin/sh\nprintf '{\"a\": 1}\\n'\necho warn >&2\n", encoding="utf-8")
+        done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout, done.stderr) == (0, '{"a": 1}\n', "warn\n"), done
+        assert [p.name for p in session.saved()] == ["1.json", "2.json"]
+        assert session.saved()[1].read_text(encoding="utf-8") == '{"a": 1}\n'
+        assert mode(session.out_dir) == 0o700 and mode(session.saved()[1]) == 0o600
+        # A failing run prints what it printed and keeps nothing; no temporary file stays behind.
+        real.write_text("#!/bin/sh\necho partial\nexit 4\n", encoding="utf-8")
+        done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout) == (4, "partial\n")
+        assert len(session.saved()) == 2 and len(list(session.out_dir.iterdir())) == 2
+        # The wrapper lists every saved output in order, and gives the binary's status and output back.
+        fake_bin = session.root / "fake-rcr"
+        fake_bin.write_text('#!/bin/sh\necho "$@"\nexit 3\n', encoding="utf-8")
+        fake_bin.chmod(0o755)
+        checker = session.write_checker(fake_bin, Path("/w/findings"))
+        done = subprocess.run([str(checker)], capture_output=True, text=True, check=False)
+        want = f"check-findings --kb {session.out_dir}/1.json --kb {session.out_dir}/2.json /w/findings\n"
+        assert (done.returncode, done.stdout) == (3, want), done
+        assert checker.parent == session.script.parent and mode(checker) == 0o755
+        # A save that fails keeps the real exit status and says so on standard error.
+        real.write_text(f"#!/bin/sh\nchmod 500 {session.out_dir}\necho out\n", encoding="utf-8")
+        done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
+        session.out_dir.chmod(0o700)
+        assert (done.returncode, done.stdout) == (0, "out\n") and "cannot save the output" in done.stderr, done
+        assert len(session.saved()) == 2
         assert not str(session.root).startswith(str(repo))
         status, _ = post(session.stub.endpoint, token, query())
         assert status == 200
