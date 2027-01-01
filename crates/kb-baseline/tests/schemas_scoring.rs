@@ -126,6 +126,16 @@ fn keyword_mutations() -> Vec<Mutation> {
         ("keyword that is not text", |v| {
             v["labels"][0]["keywords"] = json!([1])
         }),
+        ("keyword with a non-ASCII letter", |v| {
+            v["labels"][0]["keywords"] = json!(["caf\u{e9}"])
+        }),
+        ("keyword with a control character", |v| {
+            v["labels"][0]["keywords"] = json!(["a\tb"])
+        }),
+        ("keywords on a suppress label", |v| {
+            v["labels"][1]["kind"] = json!("suppress");
+            v["labels"][1]["keywords"] = json!(["x"]);
+        }),
         ("keywords on a withdraw label", |v| {
             v["labels"][1]["keywords"] = json!(["x"])
         }),

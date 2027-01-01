@@ -380,6 +380,9 @@ fn a_report_label_needs_non_empty_keywords_of_non_blank_text() {
     rejects(|v| v["labels"][0]["keywords"] = json!([""]));
     rejects(|v| v["labels"][0]["keywords"] = json!(["renamed", "  "]));
     rejects(|v| v["labels"][0]["keywords"] = json!(["renamed", 3]));
+    let msg = rejects(|v| v["labels"][0]["keywords"] = json!(["caf\u{e9}"]));
+    assert!(msg.contains("ASCII"), "{msg}");
+    rejects(|v| v["labels"][0]["keywords"] = json!(["a\tb"]));
 }
 
 #[test]

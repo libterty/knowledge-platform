@@ -598,6 +598,78 @@ fn a_finding_on_any_alternative_hits_report_and_is_flagged_by_suppress_and_a_wit
     assert!(with_alternatives >= 10, "{with_alternatives}");
 }
 
+/// Every published baseline was scored when any finding on an anchor was a hit (#111). Rescored with
+/// keywords, a run may lose a hit only when its finding is about another issue. This lists those, each
+/// read by hand. Any other loss means a keyword is too narrow for a finding that names the issue.
+#[test]
+fn rescoring_every_published_baseline_with_keywords_loses_only_the_known_hits() {
+    // (baseline, case, setup): the finding is a TypeError for a non-string session id, not the
+    // cache decision the label is about.
+    let known = [("2027-01-01c", "superseded-decision", "local")];
+    let anchor_only = |labels: &Labels| {
+        let mut all = labels.clone();
+        for label in &mut all.labels {
+            if label.kind == LabelKind::Report {
+                // Every text holds the empty string, so only the anchor decides.
+                label.keywords = Some(vec![String::new()]);
+            }
+        }
+        all
+    };
+    let mut loaded = std::collections::BTreeMap::new();
+    let mut lost = Vec::new();
+    let mut runs_seen = 0;
+    let baselines = crate_dir().join("baselines");
+    for baseline in sorted_dirs(&baselines) {
+        for case_runs in sorted_dirs(&baseline.join("runs")) {
+            let id = file_name(&case_runs);
+            let (case, labels) = loaded.entry(id.clone()).or_insert_with(|| {
+                let case = LoadedCase::load(&case_dir(&id)).expect("loads");
+                let labels = Labels::load(&case).expect("labels");
+                (case, labels)
+            });
+            for setup in ["local", "kb", "graph"] {
+                let file = case_runs.join(format!("{setup}.json"));
+                if !file.exists() {
+                    continue;
+                }
+                runs_seen += 1;
+                let output: ReviewOutput =
+                    serde_json::from_value(read_json(&file)).expect("review output");
+                let now = score::run(labels, &case.history, &output, 0, &[]);
+                let before = score::run(&anchor_only(labels), &case.history, &output, 0, &[]);
+                assert!(now.hits <= before.hits);
+                if now.hits < before.hits {
+                    lost.push((file_name(&baseline), id.clone(), setup.to_owned()));
+                }
+            }
+        }
+    }
+    assert!(runs_seen >= 5 * 18, "{runs_seen} runs");
+    let known: Vec<_> = known
+        .iter()
+        .map(|(b, c, s)| ((*b).to_owned(), (*c).to_owned(), (*s).to_owned()))
+        .collect();
+    assert_eq!(lost, known);
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .expect("dir")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
 /// The 2027-01-01c baseline was scored when any finding on an anchor was a hit (#111). With keywords,
 /// the one hit that goes is `superseded-decision` on `local`: its finding was about a `TypeError` for
 /// a non-string session id, not the cache decision. Every other `report` label stays hit.

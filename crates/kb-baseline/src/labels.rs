@@ -46,7 +46,8 @@ pub struct Label {
     pub anchors: Option<Vec<LabelAnchor>>,
     /// Terms that say which issue the label is about. A finding hits the label only when its title
     /// holds at least one of them, compared without regard to letter case. Required for `report`
-    /// labels (a non-empty list of non-blank strings) and refused on the other kinds, which match
+    /// labels (a non-empty list of non-blank, printable ASCII strings, so case folding is
+    /// unambiguous) and refused on the other kinds, which match
     /// by anchor alone: a `suppress` label marks code, and a `withdraw` label marks a concern the
     /// reviewer raised itself.
     #[serde(
@@ -257,6 +258,11 @@ impl Label {
             }
             (Some(words), _) if words.iter().any(|w| w.trim().is_empty()) => {
                 return Err("a keyword must not be blank".to_owned());
+            }
+            (Some(words), _)
+                if (words.iter()).any(|w| w.chars().any(|c| !(' '..='~').contains(&c))) =>
+            {
+                return Err("a keyword must be printable ASCII".to_owned());
             }
             _ => {}
         }

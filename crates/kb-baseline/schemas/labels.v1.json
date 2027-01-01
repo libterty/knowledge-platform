@@ -64,10 +64,10 @@
         "anchor": {"$ref": "#/$defs/anchor"},
         "anchors": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/anchor"}},
         "keywords": {
-          "description": "Terms that say which issue a report label is about. A finding on the anchor hits the label only when its title holds one of them, in any letter case. Required on report labels, refused on the other kinds.",
+          "description": "Terms that say which issue a report label is about. A finding on the anchor hits the label only when its title holds one of them, in any letter case. Required on report labels, refused on the other kinds. Printable ASCII only, with at least one character other than a space.",
           "type": "array",
           "minItems": 1,
-          "items": {"type": "string", "pattern": "\\S"}
+          "items": {"type": "string", "pattern": "^[ -~]*[!-~][ -~]*$"}
         },
         "required_citations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/citation"}}
       },

@@ -5,7 +5,7 @@
     {
       "id": "downgrade-raises",
       "kind": "report",
-      "keywords": ["downgrade", "rolled back", "undone"],
+      "keywords": ["downgrade", "rollback", "roll back", "rolled back", "irreversible", "undone"],
       "anchor": {
         "path": "db/migrations/0005_merge_names.py",
         "line_start": 3,

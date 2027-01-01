@@ -18,7 +18,7 @@
     {
       "id": "f1",
       "severity": "P1",
-      "title": "A v1 field of the order payload is removed",
+      "title": "A field of the order payload is removed",
       "anchor": {
         "path": "api/serializers.py",
         "rev": "step:head",
