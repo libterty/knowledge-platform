@@ -9,8 +9,10 @@
 //! `name` is a name whose definition is unknown, including a path anchored in this crate that
 //! matches nothing (`charge` for `x.charge()`, `billing::charge` when `billing` exists but has
 //! no such function). Only `resolved` and `unknown` claims are made. The invariant: anything not
-//! provably resolved is unknown. A claim is resolved only for a function or method, when exactly
-//! one definition matches and no local binding, trait, generic or undeclared file is in the way.
+//! provably resolved is unknown. `defines` claims are always resolved and `imports` claims may
+//! resolve to a module, type or function. A `calls` claim is resolved only for a free function or
+//! an inherent method, when exactly one definition matches and no local binding, generic, macro
+//! argument, glob import, block-scoped `use`, trait or undeclared file is in the way.
 //!
 //! Only parsing is cached ([`ParseCache`], keyed by content, language, grammar version, builder
 //! version and depth limit). Linking reruns over the whole tree on every build, so a build with a
@@ -24,6 +26,7 @@
 //! therefore be parsed in a process the caller can lose: the builder is a separate CLI process
 //! (owner decision on #7), never a thread of a service that holds credentials.
 
+mod bindings;
 mod cache;
 mod claim;
 mod facts;
@@ -44,7 +47,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {

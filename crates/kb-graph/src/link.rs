@@ -3,16 +3,18 @@
 //!
 //! A module maps to a file by the conventions of `layout.rs`, and only when its parent declares it
 //! with `mod x;`: a file nothing declares is not reachable, so paths into it stay unknown.
-//! Re-exports (`pub use`) are not followed. A call resolves only to a function or method, and
-//! only when exactly one definition matches; anything not provably resolved is unknown.
+//! Re-exports (`pub use`) are not followed. A call resolves only to a free function or an inherent
+//! method, and only when exactly one definition matches; anything not provably resolved is
+//! unknown. Trait methods never resolve, and `self.m()` or `Self::m()` resolves only when no trait
+//! in the tree has a method `m`.
 //!
 //! Paths follow the 2018 edition rules: a path that names no anchor (`crate`, `self`, `super`,
 //! a leading `::`) starts at a name in the current module, in `use` declarations and in
 //! expressions alike. A leading `::` is always a crate from outside the tree.
 
 use crate::claim::{Target, make_claim, node_ref, sort_key};
-use crate::facts::{Callee, DefKind, FileFacts, Lines};
-use crate::layout::{crate_roots, locate};
+use crate::facts::{Callee, FileFacts, Lines, Origin};
+use crate::layout::crate_roots;
 use kb_contract::{CodeRevision, NodeRef, RelationClaim};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,31 +31,22 @@ pub fn link(files: &Facts, revision: &CodeRevision) -> BTreeMap<String, Vec<Rela
         .collect()
 }
 
-struct FileInfo<'a> {
-    path: &'a str,
-    facts: &'a FileFacts,
-    crate_id: String,
-    module: Vec<String>,
-    /// qualified name -> how many definitions have it, and the kind of the first.
-    defs: BTreeMap<&'a str, (usize, DefKind)>,
-    /// The `mod x;` declarations of this file.
-    decls: BTreeSet<&'a str>,
-    /// (inline scope, function of a function-local `use`, alias) -> the distinct paths it binds.
-    aliases: BTreeMap<AliasKey<'a>, Vec<&'a [String]>>,
-}
-
-type AliasKey<'a> = (&'a [String], Option<usize>, &'a str);
+mod info;
+use info::{FileInfo, file_info};
 
 struct Index<'a> {
     files: BTreeMap<&'a str, FileInfo<'a>>,
     /// crate -> module path -> the files that claim it.
     modules: BTreeMap<String, BTreeMap<Vec<String>, Vec<&'a str>>>,
+    /// Names of methods that any trait declares or implements in the tree.
+    trait_methods: BTreeSet<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Found<'a> {
     Module(&'a str),
-    Def(&'a str, String, DefKind),
+    /// The file, the qualified name, and whether a call may resolve to it.
+    Def(&'a str, String, bool),
     Missing,
     Ambiguous,
 }
@@ -72,53 +65,25 @@ struct Site<'a, 'b> {
     impl_type: Option<&'b str>,
 }
 
-fn file_info<'a>(
-    path: &'a str,
-    facts: &'a FileFacts,
-    roots: &BTreeMap<&str, &str>,
-) -> FileInfo<'a> {
-    let (crate_id, module) = locate(path, roots);
-    let mut defs: BTreeMap<&str, (usize, DefKind)> = BTreeMap::new();
-    let mut decls = BTreeSet::new();
-    for def in &facts.defs {
-        defs.entry(def.qname.as_str()).or_insert((0, def.kind)).0 += 1;
-        if def.kind == DefKind::ModuleDecl {
-            decls.insert(def.qname.as_str());
-        }
-    }
-    let mut aliases: BTreeMap<AliasKey, Vec<&[String]>> = BTreeMap::new();
-    for used in &facts.uses {
-        if let Some(alias) = &used.alias {
-            let bound = aliases
-                .entry((used.scope.as_slice(), used.fn_id, alias.as_str()))
-                .or_default();
-            if !bound.contains(&used.path.as_slice()) {
-                bound.push(&used.path);
-            }
-        }
-    }
-    FileInfo {
-        path,
-        facts,
-        crate_id,
-        module,
-        defs,
-        decls,
-        aliases,
-    }
-}
-
 impl<'a> Index<'a> {
     fn new(files: &'a Facts) -> Self {
         let roots = crate_roots(files.keys().map(String::as_str));
         let mut index = Self {
             files: BTreeMap::new(),
             modules: BTreeMap::new(),
+            trait_methods: BTreeSet::new(),
         };
         for (path, facts) in files {
             let info = file_info(path, facts, &roots);
             index.files.insert(info.path, info);
         }
+        let traits = files
+            .values()
+            .flat_map(|f| f.defs.iter())
+            .filter(|d| matches!(d.origin, Origin::TraitBody | Origin::TraitImpl));
+        index.trait_methods = traits
+            .map(|d| d.qname.rsplit("::").next().unwrap_or(&d.qname))
+            .collect();
         // A parent is registered before its children: it has a shorter module path.
         let mut order: Vec<(usize, &str)> = index
             .files
@@ -186,12 +151,17 @@ impl<'a> Index<'a> {
                 return Found::Module(file);
             }
             let qname = rest.join("::");
-            let found = self
-                .files
-                .get(file)
-                .and_then(|f| f.defs.get(qname.as_str()));
+            let info = self.files.get(file);
+            let through_conflict = (1..rest.len()).any(|i| {
+                let parent = rest.get(..i).unwrap_or_default().join("::");
+                info.is_some_and(|f| f.conflicted.contains(parent.as_str()))
+            });
+            if through_conflict {
+                return Found::Ambiguous;
+            }
+            let found = info.and_then(|f| f.defs.get(qname.as_str()));
             return match found {
-                Some(&(1, kind)) => Found::Def(file, qname, kind),
+                Some(&(1, callable)) => Found::Def(file, qname, callable),
                 Some(_) => Found::Ambiguous,
                 None => Found::Missing,
             };
@@ -275,20 +245,34 @@ impl<'a> Index<'a> {
     fn self_method(&self, site: &Site, name: &str) -> Target {
         let found = site
             .impl_type
+            .filter(|_| !self.trait_methods.contains(name))
             .map(|ty| self.resolve(site, &[ty.to_owned(), name.to_owned()]));
         match found {
-            Some(Ok(Found::Def(file, qname, DefKind::Function))) => Target::symbol(file, &qname),
+            Some(Ok(Found::Def(file, qname, true))) => Target::symbol(file, &qname),
             _ => Target::unknown("name", name.to_owned()),
         }
     }
 
     /// The paths a name is bound to by a `use`: the function's own first, then the module's.
-    fn bound<'s>(site: &'s Site, name: &'s str) -> Option<&'s Vec<&'s [String]>> {
+    /// The flag is set for the module's.
+    fn bound<'s>(site: &'s Site, name: &'s str) -> Option<(&'s Vec<&'s [String]>, bool)> {
         let aliases = &site.info.aliases;
         let own = site
             .fn_id
             .and_then(|id| aliases.get(&(site.scope, Some(id), name)));
-        own.or_else(|| aliases.get(&(site.scope, None, name)))
+        own.map(|paths| (paths, false)).or_else(|| {
+            aliases
+                .get(&(site.scope, None, name))
+                .map(|paths| (paths, true))
+        })
+    }
+
+    /// Whether the module defines something called `name` itself, next to a `use` of that name.
+    fn defined_here(site: &Site, name: &str) -> bool {
+        let qname = [site.scope, std::slice::from_ref(&name.to_owned())]
+            .concat()
+            .join("::");
+        site.info.defs.contains_key(qname.as_str())
     }
 
     fn path_call(&self, site: &Site, segs: &[String]) -> Target {
@@ -297,18 +281,24 @@ impl<'a> Index<'a> {
         let mut full = segs.to_vec();
         let head = segs.first().map_or("", String::as_str);
         if head == "Self" {
+            let method = segs.last().map_or("", String::as_str);
             match (site.impl_type, full.first_mut()) {
-                (Some(ty), Some(first)) => ty.clone_into(first),
+                (Some(ty), Some(first)) if !self.trait_methods.contains(method) => {
+                    ty.clone_into(first);
+                }
                 _ => return unknown(),
             }
-        } else if let Some(bound) = Self::bound(site, head) {
+        } else if let Some((bound, in_module)) = Self::bound(site, head) {
             let [path] = bound.as_slice() else {
                 return unknown();
             };
+            if in_module && Self::defined_here(site, head) {
+                return unknown();
+            }
             full.splice(..1, path.iter().cloned());
         }
         match self.resolve(site, &full) {
-            Ok(Found::Def(file, qname, DefKind::Function)) => Target::symbol(file, &qname),
+            Ok(Found::Def(file, qname, true)) => Target::symbol(file, &qname),
             Err(Miss::Foreign) if full.len() > 1 => Target::unknown("external", full.join("::")),
             _ => unknown(),
         }

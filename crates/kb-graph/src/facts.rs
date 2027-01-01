@@ -20,6 +20,21 @@ pub enum DefKind {
     Module,
     /// `mod x;`: the module is in another file.
     ModuleDecl,
+    /// `#[path = ".."] mod x;`: the file is not the conventional one, and we do not follow it.
+    PathModule,
+}
+
+/// Where a definition sits. Only free functions and inherent methods can be the target of a
+/// call: a trait's methods are reached through dispatch the tree does not fully show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Free,
+    /// `impl Type { fn m() }`.
+    Inherent,
+    /// `impl Trait for Type { fn m() }`.
+    TraitImpl,
+    /// A method declared or given a default in `trait Tr { .. }`.
+    TraitBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +42,7 @@ pub struct Def {
     /// Inside the file: `Type::method`, `inner::f`. Inline modules prefix it.
     pub qname: String,
     pub kind: DefKind,
+    pub origin: Origin,
     pub lines: Lines,
 }
 

@@ -82,6 +82,7 @@ fn defines_cover_functions_methods_types_traits_and_modules_with_one_based_spans
         "defines file:src/lib.rs -> symbol:src/lib.rs::Kind Resolved 2-2",
         "defines file:src/lib.rs -> symbol:src/lib.rs::Pay Resolved 3-3",
         "defines file:src/lib.rs -> symbol:src/lib.rs::Pay::done Resolved 3-3",
+        "defines file:src/lib.rs -> symbol:src/lib.rs::Pay::pay Resolved 3-3",
         "defines file:src/lib.rs -> symbol:src/lib.rs::charge Resolved 5-6",
         "defines file:src/lib.rs -> symbol:src/lib.rs::inner Resolved 4-4",
         "defines file:src/lib.rs -> symbol:src/lib.rs::inner::f Resolved 4-4",

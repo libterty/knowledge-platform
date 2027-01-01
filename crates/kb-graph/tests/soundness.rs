@@ -294,3 +294,246 @@ fn hostile_input_with_the_default_limits_ends_in_a_clean_report() {
     assert_eq!(built.report.overflow, ["src/lib.rs"]);
     assert!(built.claims.is_empty());
 }
+
+/// Every `calls` edge of the file is unknown.
+fn none_resolved(built: &Build, path: &str) {
+    let calls = edges(built, path, "calls");
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|c| c.ends_with("Unknown")), "{calls:?}");
+}
+
+#[test]
+fn a_use_in_a_block_closure_or_nested_fn_leaks_nowhere() {
+    let source = "mod a;
+fn in_block() {
+    {
+        use crate::a::f;
+        f();
+    }
+    f();
+}
+fn in_closure() {
+    let c = || {
+        use crate::a::f;
+        f()
+    };
+    f();
+}
+fn in_nested() {
+    fn inner() {
+        use crate::a::f;
+        f();
+    }
+    f();
+}
+";
+    let built = run(&[("src/lib.rs", source), ("src/a.rs", "pub fn f() {}\n")]);
+    let calls = edges(&built, "src/lib.rs", "calls");
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.contains("-> name:") || c.contains("-> name:f")),
+        "{calls:?}"
+    );
+    assert!(calls.iter().all(|c| c.ends_with("Unknown")), "{calls:?}");
+}
+
+#[test]
+fn a_glob_import_inside_a_function_hides_every_path_in_it() {
+    let source = "mod a;
+fn direct() {
+    use crate::a::*;
+    f();
+    a::f();
+}
+fn in_block() {
+    {
+        use crate::a::*;
+    }
+    f();
+}
+";
+    let built = run(&[("src/lib.rs", source), ("src/a.rs", "pub fn f() {}\n")]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn a_module_level_glob_does_not_hide_a_local_function() {
+    // Explicit items win over glob imports, so this one is provably the local function.
+    let built = run(&[
+        (
+            "src/lib.rs",
+            "mod a;\nuse a::*;\nfn f() {}\nfn run() { f(); }\n",
+        ),
+        ("src/a.rs", "pub fn f() {}\n"),
+    ]);
+    assert!(has(
+        &built,
+        "src/lib.rs",
+        "calls",
+        "src/lib.rs::run -> symbol:src/lib.rs::f Resolved"
+    ));
+}
+
+#[test]
+fn a_module_with_a_path_attribute_is_not_followed() {
+    let source = "#[path = \"other.rs\"]
+mod x;
+#[cfg_attr(unix, path = \"other.rs\")]
+mod y;
+fn run() {
+    x::f();
+    y::f();
+}
+";
+    let built = run(&[
+        ("src/lib.rs", source),
+        ("src/x.rs", "pub fn f() {}\n"),
+        ("src/y.rs", "pub fn f() {}\n"),
+    ]);
+    assert_eq!(
+        edges(&built, "src/lib.rs", "calls"),
+        [
+            "src/lib.rs::run -> name:x::f Unknown",
+            "src/lib.rs::run -> name:y::f Unknown"
+        ]
+    );
+}
+
+#[test]
+fn trait_methods_never_resolve_and_self_calls_need_a_trait_free_name() {
+    let source = "struct S;
+trait Tr {
+    fn m(&self);
+    fn n(&self) {}
+}
+impl Tr for S {
+    fn m(&self) {}
+}
+impl S {
+    fn inh(&self) {}
+    fn n(&self) {}
+    fn t(&self) {
+        self.inh();
+        Self::inh(self);
+        self.m();
+        self.n();
+    }
+}
+fn run(s: S) {
+    Tr::m(&s);
+    S::m(&s);
+    S::inh(&s);
+}
+";
+    let built = run(&[("src/lib.rs", source)]);
+    let calls = edges(&built, "src/lib.rs", "calls");
+    let resolved: Vec<&String> = calls.iter().filter(|c| c.ends_with("Resolved")).collect();
+    assert_eq!(
+        resolved,
+        [
+            "src/lib.rs::S::t -> symbol:src/lib.rs::S::inh Resolved",
+            "src/lib.rs::S::t -> symbol:src/lib.rs::S::inh Resolved",
+            "src/lib.rs::run -> symbol:src/lib.rs::S::inh Resolved",
+        ]
+    );
+    for want in [
+        "src/lib.rs::S::t -> name:m Unknown",
+        "src/lib.rs::S::t -> name:n Unknown",
+        "src/lib.rs::run -> name:Tr::m Unknown",
+        "src/lib.rs::run -> name:S::m Unknown",
+    ] {
+        assert!(calls.iter().any(|c| c == want), "{want}: {calls:?}");
+    }
+}
+
+#[test]
+fn every_identifier_in_a_macro_call_may_bind_a_name() {
+    let built = run(&[(
+        "src/lib.rs",
+        "fn f() {}\nfn run() {\n    declare!(f);\n    f();\n}\nfn plain() { f(); }\n",
+    )]);
+    let calls = edges(&built, "src/lib.rs", "calls");
+    assert_eq!(
+        calls,
+        [
+            "src/lib.rs::plain -> symbol:src/lib.rs::f Resolved",
+            "src/lib.rs::run -> name:f Unknown"
+        ]
+    );
+}
+
+#[test]
+fn items_and_imports_in_a_const_initializer_are_not_module_items() {
+    let source = "mod a;
+const X: u32 = {
+    use crate::a::f;
+    f();
+    1
+};
+fn g() { f(); }
+";
+    let built = run(&[("src/lib.rs", source), ("src/a.rs", "pub fn f() {}\n")]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn a_name_that_is_both_imported_and_defined_in_one_scope_is_unknown() {
+    let built = run(&[
+        (
+            "src/lib.rs",
+            "mod a;\nuse a::f;\nfn f() {}\nfn run() { f(); }\n",
+        ),
+        ("src/a.rs", "pub fn f() {}\n"),
+    ]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn a_module_declared_twice_is_not_followed() {
+    let built = run(&[
+        (
+            "src/lib.rs",
+            "mod sys { pub fn f() {} }\nmod sys;\nfn run() { sys::f(); }\n",
+        ),
+        ("src/sys.rs", "pub fn f() {}\n"),
+    ]);
+    none_resolved(&built, "src/lib.rs");
+}
+
+#[test]
+fn a_generic_parameter_hides_a_type_of_the_same_name() {
+    let source = "struct T;
+impl T { fn new() {} }
+struct U;
+impl U { fn new() {} }
+struct Foo<X>(X);
+fn by_fn<T: Default>() { T::new(); }
+impl<U> Foo<U> {
+    fn by_impl() { U::new(); }
+}
+fn plain() { T::new(); }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    let calls = edges(&built, "src/lib.rs", "calls");
+    assert_eq!(
+        calls,
+        [
+            "src/lib.rs::Foo::by_impl -> name:U::new Unknown",
+            "src/lib.rs::by_fn -> name:T::new Unknown",
+            "src/lib.rs::plain -> symbol:src/lib.rs::T::new Resolved",
+        ]
+    );
+}
+
+#[test]
+fn a_type_declared_inside_a_function_hides_the_module_type() {
+    let source = "struct S;
+impl S { fn new() {} }
+fn by_struct() { struct S; S::new(); }
+fn by_enum() { enum S {} S::new(); }
+fn by_mod() { mod S {} S::new(); }
+";
+    let built = run(&[("src/lib.rs", source)]);
+    none_resolved(&built, "src/lib.rs");
+}
