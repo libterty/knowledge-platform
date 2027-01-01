@@ -76,7 +76,7 @@ Paired: the report lists two improved cases and no regression. Only `superseded-
 
 成本是 Claude Code 回報的 `total_cost_usd`，照 API 價格換算的等值金額。這次用訂閱登入，不按次收費。
 
-配對比較：報告列出兩個變好的案例，沒有變差的。能公平比較的只有 `superseded-decision`。`decision-recorded-later` 不行：沿用的 local 審的是 #72 和 #82 之前的 helper，kb 審的是現在的 helper，已經沒有可以標出來的問題。拿掉這個案例（剩下 17 個兩邊審同一份程式碼的案例），local 對 16/17、recall 8/9、precision 8/8，kb 對 17/17、recall 9/9、precision 9/9；`report.md` 本身仍然把這一對算進去。kb 跟 2027-01-01 的 kb 相比，precision、案例正確率和誤報數的進步也全都來自 `decision-recorded-later`，這個案例在那次之後被 #82 改過。
+配對比較：報告列出兩個變好的案例，沒有變差的。能公平比較的只有 `superseded-decision`。`decision-recorded-later` 不行：沿用的 local 審的是 #72 和 #82 之前的 helper，kb 審的是現在的 helper，已經沒有可以標出來的問題。拿掉這個案例（剩下 17 個兩邊審同一份程式碼的案例），local 對 16/17、recall 8/9、precision 8/8，kb 對 17/17、recall 9/9、precision 9/9；`report.md` 本身仍然把這一對算進去。kb 跟 2027-01-01 的 kb 相比，precision、案例正確率和誤報數的進步也全都來自 `decision-recorded-later`，#82 在那次之後改過這個案例。
 
 ### 這次重跑看到什麼
 
