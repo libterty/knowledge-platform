@@ -5,7 +5,7 @@ use crate::Build;
 use crate::diff::{FileChange, LineRange};
 use crate::trace::{Hop, Node, Possible, Side};
 use kb_contract::{RelationClaim, Resolution};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A definition with its lines.
 pub(super) struct Def<'a> {
@@ -28,6 +28,12 @@ pub(super) struct View<'a> {
     imports_in: Incoming<'a>,
     /// Unresolved `calls` to a `name` or `external` node, by the last segment of that target.
     unknown_by_name: Incoming<'a>,
+    /// Inferred `publishes` and `subscribes` by the symbol they come from.
+    events_from: Incoming<'a>,
+    /// Inferred `publishes` and `subscribes` by relation and event node id.
+    events_by_name: BTreeMap<(&'a str, &'a str), Vec<&'a RelationClaim>>,
+    /// `publishes` and `subscribes` whose event name is not a literal, by relation.
+    unknown_events: Incoming<'a>,
     /// `defines` by path, in file order.
     pub defs: BTreeMap<&'a str, Vec<Def<'a>>>,
 }
@@ -81,6 +87,17 @@ pub(super) fn last_segment(text: &str) -> &str {
     text.rsplit("::").next().unwrap_or(text)
 }
 
+/// The events a symbol is on one side of: the relation to look for, and the event node id.
+pub(super) type EventSet = BTreeSet<(&'static str, String)>;
+
+/// The relation on the other side of an event edge.
+fn other_side(claim: &RelationClaim) -> &'static str {
+    match claim.relation_type.as_str() {
+        "publishes" => "subscribes",
+        _ => "publishes",
+    }
+}
+
 impl<'a> View<'a> {
     pub(super) fn new(
         side: Side,
@@ -94,6 +111,9 @@ impl<'a> View<'a> {
             calls_in: Incoming::new(),
             imports_in: Incoming::new(),
             unknown_by_name: Incoming::new(),
+            events_from: Incoming::new(),
+            events_by_name: BTreeMap::new(),
+            unknown_events: Incoming::new(),
             defs: BTreeMap::new(),
         };
         for claims in build.claims.values() {
@@ -130,8 +150,69 @@ impl<'a> View<'a> {
                 let key = last_segment(to);
                 self.unknown_by_name.entry(key).or_default().push(claim);
             }
+            (rel @ ("publishes" | "subscribes"), Resolution::Inferred, "event") => {
+                self.events_from
+                    .entry(claim.from.id.as_str())
+                    .or_default()
+                    .push(claim);
+                self.events_by_name
+                    .entry((rel, to))
+                    .or_default()
+                    .push(claim);
+            }
+            (rel @ ("publishes" | "subscribes"), Resolution::Unknown, "name") => {
+                self.unknown_events.entry(rel).or_default().push(claim);
+            }
             _ => {}
         }
+    }
+
+    /// Adds to `out` the other side of each event `symbol` publishes or subscribes in this
+    /// build: `("subscribes", event id)` for a publish, and the reverse.
+    pub(super) fn own_events(&self, symbol: &str, out: &mut EventSet) {
+        for own in self.events_from.get(symbol).into_iter().flatten() {
+            out.insert((other_side(own), own.to.id.as_str().to_owned()));
+        }
+    }
+
+    /// At most `limit` edges on the other side of `wanted` events, in sorted order, not from
+    /// `symbol` itself. It stops as soon as it has enough, so a popular event costs no more than
+    /// the budget.
+    pub(super) fn event_peers(
+        &self,
+        wanted: &EventSet,
+        symbol: &str,
+        limit: usize,
+    ) -> Vec<&'a RelationClaim> {
+        wanted
+            .iter()
+            .flat_map(|(rel, id)| {
+                self.events_by_name
+                    .get(&(*rel, id.as_str()))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+            })
+            .filter(|peer| peer.from.id.as_str() != symbol)
+            .take(limit)
+            .collect()
+    }
+
+    /// At most `limit` unknown edges that may be the other side of `wanted`: the dynamic
+    /// subscribes for a publish, and the reverse.
+    pub(super) fn event_unknowns(
+        &self,
+        wanted: &EventSet,
+        symbol: &str,
+        limit: usize,
+    ) -> Vec<&'a RelationClaim> {
+        let relations: BTreeSet<&str> = wanted.iter().map(|(rel, _)| *rel).collect();
+        relations
+            .into_iter()
+            .flat_map(|rel| self.unknown_events.get(rel).into_iter().flatten().copied())
+            .filter(|claim| claim.from.id.as_str() != symbol)
+            .take(limit)
+            .collect()
     }
 
     pub(super) fn calls_into(&self, symbol: &str) -> &[&'a RelationClaim] {
@@ -257,6 +338,14 @@ impl<'a> View<'a> {
             resolution: "unknown",
             test: self.is_test(at.path.as_str(), range),
             touched_by_diff: self.touched(at.path.as_str(), range),
+        })
+    }
+
+    /// A hop over an event edge: found by the text of a call, so inferred.
+    pub(super) fn event_hop(&self, claim: &RelationClaim) -> Option<Hop> {
+        self.hop(claim, 1).map(|hop| Hop {
+            resolution: "inferred",
+            ..hop
         })
     }
 

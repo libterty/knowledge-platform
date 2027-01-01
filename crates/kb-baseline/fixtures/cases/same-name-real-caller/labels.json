@@ -5,6 +5,7 @@
     {
       "id": "export-misses-theme",
       "kind": "report",
+      "keywords": ["theme"],
       "anchor": {
         "path": "reports/export.py",
         "line_start": 5,

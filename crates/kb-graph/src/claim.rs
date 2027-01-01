@@ -16,6 +16,8 @@ pub mod rule {
     pub const SELF_TYPE: &str = "self_type";
     pub const UNKNOWN_NAME: &str = "unknown_name";
     pub const EXTERNAL_PATH: &str = "external_path";
+    pub const EVENT_LITERAL: &str = "event_literal";
+    pub const EVENT_DYNAMIC: &str = "event_dynamic";
 }
 
 /// `tree-sitter/rust@<grammar version>:<rule>`, for example `tree-sitter/rust@0.24.2:use_alias`.
@@ -29,6 +31,8 @@ pub fn method_of(rule: &str) -> Option<RelationMethod> {
 
 pub const CONFIDENCE_RESOLVED: f64 = 1.0;
 pub const CONFIDENCE_UNKNOWN: f64 = 0.0;
+/// An event edge found by the text of a call: a guess that the name is an event bus.
+pub const CONFIDENCE_INFERRED: f64 = 0.5;
 
 pub struct Target {
     pub kind: &'static str,
@@ -53,6 +57,16 @@ impl Target {
             id,
             resolution: Resolution::Resolved,
             rule,
+        }
+    }
+
+    /// The node of an event a call names with a string literal.
+    pub fn event(name: &str) -> Self {
+        Self {
+            kind: "event",
+            id: format!("event:{name}"),
+            resolution: Resolution::Inferred,
+            rule: rule::EVENT_LITERAL,
         }
     }
 
@@ -94,7 +108,8 @@ pub fn make_claim(
         resolution: to.resolution,
         confidence: match to.resolution {
             Resolution::Resolved => CONFIDENCE_RESOLVED,
-            _ => CONFIDENCE_UNKNOWN,
+            Resolution::Inferred => CONFIDENCE_INFERRED,
+            Resolution::Unknown => CONFIDENCE_UNKNOWN,
         },
         method: method_of(to.rule),
     })

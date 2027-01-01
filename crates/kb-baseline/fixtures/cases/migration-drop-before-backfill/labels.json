@@ -5,6 +5,7 @@
     {
       "id": "drop-runs-before-backfill",
       "kind": "report",
+      "keywords": ["backfill", "legacy_status"],
       "anchor": {
         "path": "db/migrations/0002_replace_status.py",
         "line_start": 1,

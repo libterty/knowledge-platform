@@ -1,8 +1,12 @@
 //! Scoring of one review run against the labels of its case.
 //!
-//! A finding is matched to a label by its anchor (path and line range), never by its title. Each
-//! finding gets one outcome: a hit, or exactly one failure code. A label gets a failure when the run
-//! did not do what it asks. Failures carry positions and label ids only, never content.
+//! A finding hits a `report` label when it is on one of the label's anchors (path and line range)
+//! and its title holds one of the label's keywords, in any letter case. A finding on the anchor
+//! that names none of them describes another issue and is a false positive. The match is
+//! deterministic text comparison: no judge, no model. The citations a label requires are a
+//! separate check (`citation_missing_required`). `suppress` labels match by anchor alone. Each
+//! finding gets one outcome: a hit, or exactly one failure code. A label gets a failure when the
+//! run did not do what it asks. Failures carry positions and label ids only, never content.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,8 +91,9 @@ fn count(n: usize) -> u64 {
 
 /// Returns the indexes of the `report` labels that a finding hit.
 ///
-/// A label may have several anchors; a finding on any of them hits it. Report ranges do not
-/// overlap (checked when labels are parsed), so a finding covers at most one `report` label. When
+/// A label may have several anchors; a finding on any of them, whose title holds a keyword of the
+/// label, hits it. Report ranges do not overlap (checked when labels are parsed), so a finding
+/// covers at most one `report` label. When
 /// several findings cover the same label, the one that cites what the label requires is credited,
 /// else the lowest index; the others are duplicates. The result does not depend on the order of
 /// the findings.
@@ -103,6 +108,7 @@ fn score_findings(
         (labels.labels.iter().enumerate())
             .filter(|(_, l)| l.kind == kind)
             .find(|(_, l)| l.contains(&finding.anchor.path, finding.anchor.line))
+            .filter(|(_, l)| kind != LabelKind::Report || l.names(&finding.title))
             .map(|(i, _)| i)
     };
     let complete = |label: usize, at: usize, finding: &Finding| {

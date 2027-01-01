@@ -108,7 +108,7 @@
       ]
     },
     "object": {
-      "description": "An object inside a provider. The revision of a code object (commit, file, symbol) is a commit-style hash; other objects keep the provider's own revision.",
+      "description": "An object inside a provider. The revision of a code object (commit, file, symbol) is a commit-style hash; other objects keep the provider's own revision. A commit object's revision must also equal its native_id; JSON Schema cannot compare two fields, so the Rust contract enforces that rule.",
       "type": "object",
       "properties": {
         "type": {

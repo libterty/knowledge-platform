@@ -1,7 +1,7 @@
 //! The trace itself: pick the changed symbols and files, walk backwards from each, then fill in
 //! the unknown calls from what is left of the budget.
 
-use super::view::{Def, View, last_segment};
+use super::view::{Def, EventSet, View, last_segment};
 use super::walk::{Edges, walk};
 use super::{
     Budget, Change, ChangedFile, ChangedSymbol, Gap, MAX_DEPTH, Side, TRACE_FORMAT, Trace,
@@ -116,10 +116,60 @@ fn symbol_entry(
     }
 }
 
+/// The events a changed symbol is on one side of. A symbol that exists at head also counts the
+/// events it had at base: if it dropped or renamed one, the subscribers (or publishers) of the
+/// old event are still at head and are what the change may break.
+fn event_set(entry: &ChangedSymbol, views: Views) -> EventSet {
+    let mut wanted = EventSet::new();
+    pick(views, entry.traced_in).own_events(&entry.symbol, &mut wanted);
+    if entry.traced_in == Side::Head {
+        views.0.own_events(&entry.symbol, &mut wanted);
+    }
+    wanted
+}
+
+/// The other side of the events the symbol publishes or subscribes. Inferred, one hop, and not
+/// followed further: a handler is registered, not called. Nothing at depth 0, like any hop.
+fn add_event_hops(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
+    let view = pick(views, entry.traced_in);
+    let wanted = event_set(entry, views);
+    // One more than the budget, to know whether there was more.
+    let limit = budget.0.saturating_add(1);
+    for claim in view.event_peers(&wanted, &entry.symbol, limit) {
+        let Some(hop) = view.event_hop(claim) else {
+            continue;
+        };
+        if !budget.take() {
+            entry.truncated = true;
+            break;
+        }
+        let range = LineRange {
+            start: hop.line_start,
+            end: hop.line_end,
+        };
+        if view.is_test(&hop.path, range) {
+            entry.tests.push(hop);
+        } else {
+            entry.consumers.push(hop);
+        }
+    }
+    entry.consumers.sort();
+    entry.tests.sort();
+}
+
 /// Lists the unresolved calls that may reach the symbol, as far as the budget goes.
 fn fill_possible(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
     let view = pick(views, entry.traced_in);
     for claim in view.possible_calls(&entry.name) {
+        if !budget.take() {
+            entry.truncated = true;
+            break;
+        }
+        entry.possible.extend(view.possible_of(claim));
+    }
+    let wanted = event_set(entry, views);
+    let limit = budget.0.saturating_add(1);
+    for claim in view.event_unknowns(&wanted, &entry.symbol, limit) {
         if !budget.take() {
             entry.truncated = true;
             break;
@@ -276,6 +326,13 @@ pub fn trace(input: &TraceInput, config: &TraceConfig) -> Trace {
         .iter()
         .map(|(path, target)| file_entry(path, target, views, &config, &mut budget))
         .collect();
+    // Event hops are inferred: they get what the resolved walks left, and come before the
+    // unknown ones.
+    if config.max_depth > 0 {
+        for entry in &mut changed_symbols {
+            add_event_hops(entry, views, &mut budget);
+        }
+    }
     for entry in &mut changed_symbols {
         fill_possible(entry, views, &mut budget);
     }
