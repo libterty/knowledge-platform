@@ -783,7 +783,8 @@ async fn a_head_the_index_is_behind_is_a_gap_and_never_the_default_branch() {
         json!({"snapshot": {"generation": main}}),
     ] {
         let r = ask(&w, &extra).await;
-        assert!(r.snapshot.is_some() && !r.items.is_empty(), "{extra}");
+        assert!(r.snapshot.is_some(), "{extra}");
+        assert!(native_ids(&r).contains(&"src/lib.rs".to_owned()), "{extra}");
     }
 
     // The head has no snapshot: no item, no snapshot, no revision, and the gap says why.
@@ -811,9 +812,61 @@ async fn a_head_the_index_is_behind_is_a_gap_and_never_the_default_branch() {
     let r = ask(&w, &json!({"revision": head})).await;
     assert_eq!(r.revision.as_ref().map(|x| x.as_str()), Some(head));
     assert!(r.snapshot.is_some() && r.complete);
+    assert!(
+        !native_ids(&r).contains(&"src/lib.rs".to_owned()),
+        "the default branch's code evidence must not answer for the head: {:?}",
+        native_ids(&r)
+    );
     let r = ask(&w, &json!({"revision": behind})).await;
     assert!(r.items.is_empty() && r.snapshot.is_none() && !r.complete);
     assert_eq!(gaps(&r), ["snapshot_unavailable"]);
+    w.db.finish().await;
+}
+
+/// Code evidence is answered at exactly the revision of the snapshot; issues have no revision of
+/// that kind and come back for every snapshot.
+#[tokio::test]
+async fn a_pinned_query_returns_code_evidence_at_its_own_revision_only() {
+    let w = world().await;
+    ingest(&w, "issue-1").await;
+    for (revision, text) in [(SHA, "main code"), (OTHER_SHA, "head code")] {
+        let mut item = ingest_item("src/lib.rs", text);
+        item["object"] = json!({"type": "file", "native_id": "src/lib.rs", "revision": revision});
+        let item = serde_json::from_value(item).unwrap();
+        write_evidence(&w.scope, &w.db.api, w.binding, &item)
+            .await
+            .unwrap();
+    }
+    let main = ready(&w, SHA).await;
+    let head = ready(&w, OTHER_SHA).await;
+    let code_at = |r: &QueryResponse| -> Vec<String> {
+        r.items
+            .iter()
+            .filter(|i| i.evidence.object.object_type.as_str() == "file")
+            .map(|i| i.evidence.object.revision.as_str().to_owned())
+            .collect()
+    };
+    for (extra, revision) in [
+        (json!({"revision": SHA}), SHA),
+        (json!({"snapshot": {"generation": main}}), SHA),
+        (json!({"revision": OTHER_SHA}), OTHER_SHA),
+        (json!({"snapshot": {"generation": head}}), OTHER_SHA),
+    ] {
+        let r = ask(&w, &extra).await;
+        assert_eq!(code_at(&r), [revision], "{extra}");
+        assert!(native_ids(&r).contains(&"issue-1".to_owned()), "{extra}");
+        assert!(r.complete && r.gaps.is_empty(), "{extra}");
+    }
+    // Asking for the other revision's code object under this snapshot finds nothing.
+    let other = json!({"type": "file", "native_id": "src/lib.rs", "revision": SHA});
+    let r = ask(&w, &json!({"revision": OTHER_SHA, "objects": [other]})).await;
+    // The one gap is the documented one for a code object outside the snapshot's revision: it
+    // follows from the request alone and says nothing about the evidence that was left out.
+    assert!(r.items.is_empty(), "{r:?}");
+    assert_eq!(gaps(&r), ["relations_unavailable"]);
+    // Without a pin nothing is restricted.
+    let r = ask(&w, &json!({})).await;
+    assert_eq!(code_at(&r).len(), 2);
     w.db.finish().await;
 }
 
@@ -1011,6 +1064,7 @@ async fn related_of_hub(
         text: None,
         purpose: "review",
         limit: 50,
+        code_revision: None,
     };
     let nodes = [hub_object()];
     let around = Neighborhood {

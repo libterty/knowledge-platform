@@ -570,6 +570,11 @@ async fn read_permissions(
         text: request.text.as_ref().map(NonEmpty::as_str),
         purpose: request.purpose.as_str(),
         limit: request.limit.map_or(DEFAULT_LIMIT, NonZeroU32::get),
+        // A caller that named a snapshot or a revision gets the code of that revision only. One
+        // that named neither is answered from the latest generation for its neighbors only.
+        code_revision: pin
+            .filter(|pin| pin.cutoff.is_some())
+            .map(|pin| pin.git_sha.as_str()),
     };
     budget.arm(conn).await?;
     let items = find_rows(scope, conn, &filter).await?;
