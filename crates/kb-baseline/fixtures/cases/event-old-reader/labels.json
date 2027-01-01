@@ -5,6 +5,7 @@
     {
       "id": "consumer-reads-old-field",
       "kind": "report",
+      "keywords": ["orderId", "order_id", "camelCase", "camel case", "snake case", "rename"],
       "anchor": {
         "path": "orders/consumer.py",
         "line_start": 2,

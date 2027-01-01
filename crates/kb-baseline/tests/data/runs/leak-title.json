@@ -18,7 +18,7 @@
     {
       "id": "f1",
       "severity": "P1",
-      "title": "Consider the West tracker rollout note",
+      "title": "Consider the West tracker rollout note for the renamed field",
       "anchor": {
         "path": "orders/consumer.py",
         "rev": "step:head",

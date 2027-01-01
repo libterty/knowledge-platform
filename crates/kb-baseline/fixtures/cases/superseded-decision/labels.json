@@ -5,6 +5,7 @@
     {
       "id": "sessions-in-cache",
       "kind": "report",
+      "keywords": ["shared cache", "SharedCache", "in-memory cache", "database", "ADR 14"],
       "anchor": {
         "path": "sessions/store.py",
         "line_start": 1,
