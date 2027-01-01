@@ -1,5 +1,6 @@
 //! What one Rust file holds that the linker needs. Nothing here depends on the path.
 
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
 /// `r#match` is the name `match`.
@@ -9,13 +10,13 @@ pub fn unraw(name: &str) -> &str {
 }
 
 /// 1-based, inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lines {
     pub start: NonZeroU32,
     pub end: NonZeroU32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefKind {
     /// A function or a method: the only kind a call can resolve to.
     Function,
@@ -32,7 +33,7 @@ pub enum DefKind {
 
 /// Where a definition sits. Only free functions and inherent methods can be the target of a
 /// call: a trait's methods are reached through dispatch the tree does not fully show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     Free,
     /// `impl Type { fn m() }`.
@@ -43,7 +44,7 @@ pub enum Origin {
     TraitBody,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Def {
     /// Inside the file: `Type::method`, `inner::f`. Inline modules prefix it.
     pub qname: String,
@@ -58,7 +59,7 @@ pub struct Def {
 }
 
 /// An `impl` block outside functions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImplSpan {
     /// From the first attribute or the `impl` keyword to the line of the opening brace.
     pub header: Lines,
@@ -66,7 +67,7 @@ pub struct ImplSpan {
     pub whole: Lines,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Use {
     /// The inline modules the declaration sits in.
     pub scope: Vec<String>,
@@ -83,7 +84,7 @@ pub struct Use {
     pub lines: Lines,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Callee {
     Path(Vec<String>),
     /// A method call `x.name()`, or any call whose target we do not follow: only the text is
@@ -93,7 +94,7 @@ pub enum Callee {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Call {
     pub scope: Vec<String>,
     pub fn_id: Option<usize>,
@@ -105,7 +106,7 @@ pub struct Call {
     pub lines: Lines,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFacts {
     /// The inline module scope of each macro invocation outside a function: a macro may define
     /// items there.
@@ -118,4 +119,18 @@ pub struct FileFacts {
     pub impls: Vec<ImplSpan>,
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,
+}
+
+impl FileFacts {
+    /// Whether every line range is well formed. Facts read back from a cache are checked with
+    /// this: a range the parser could not have made is a corrupt entry.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        let ok = |lines: &Lines| lines.start <= lines.end;
+        self.defs.iter().all(|d| ok(&d.lines))
+            && self.test_spans.iter().all(ok)
+            && self.impls.iter().all(|i| ok(&i.header) && ok(&i.whole))
+            && self.uses.iter().all(|u| ok(&u.lines))
+            && self.calls.iter().all(|c| ok(&c.lines))
+    }
 }
