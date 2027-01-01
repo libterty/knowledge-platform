@@ -928,6 +928,10 @@ fn a_claim_about_a_code_object_needs_its_location() {
     for object_type in ["commit", "file", "symbol"] {
         let mut doc = relations_doc();
         doc["items"][0]["object"]["type"] = json!(object_type);
+        if object_type == "commit" {
+            // A commit is its own revision (the schema cannot compare the two fields).
+            doc["items"][0]["object"]["native_id"] = doc["items"][0]["object"]["revision"].clone();
+        }
         both_judge(&doc, true, object_type);
         doc["items"][0]["relations"][1]
             .as_object_mut()
@@ -950,6 +954,22 @@ fn a_claim_about_a_code_object_needs_its_location() {
         true,
         "an issue with one located and one unlocated claim",
     );
+}
+
+#[test]
+fn an_ingested_commit_object_must_be_its_own_revision() {
+    let mut doc = relations_doc();
+    doc["items"][0]["object"]["type"] = json!("commit");
+    // native_id is still a path: Rust refuses it, the schema cannot tell.
+    assert!(
+        validator("ingest-request", &registry()).is_valid(&doc),
+        "the schema now refuses a commit whose id is not its revision, so the README note is out of date"
+    );
+    let err = decode::<IngestRequest>(&doc).expect_err("Rust refuses it");
+    assert!(err.to_string().contains("native_id"), "{err}");
+    let revision = doc["items"][0]["object"]["revision"].clone();
+    doc["items"][0]["object"]["native_id"] = revision;
+    both_judge(&doc, true, "commit whose id is its revision");
 }
 
 #[test]

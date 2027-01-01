@@ -83,6 +83,24 @@ async fn count(db: &TestDb, table: &'static str) -> i64 {
 }
 
 #[tokio::test]
+async fn a_commit_object_that_is_not_its_own_revision_is_not_written() {
+    let f = fixture().await;
+    let mut bad = item("tracker-east", "tracker-east.example.invalid", DIGEST_A);
+    bad.object = serde_json::from_value(json!({
+        "type": "commit",
+        "native_id": "a".repeat(40),
+        "revision": "b".repeat(40)
+    }))
+    .unwrap();
+    let error = write_evidence(&f.scope, &f.db.api, f.east, &bad)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::Invalid(_)), "{error}");
+    assert_eq!(count(&f.db, "evidence").await, 0);
+    f.db.finish().await;
+}
+
+#[tokio::test]
 async fn the_same_object_in_two_bindings_makes_two_rows() {
     let f = fixture().await;
     let a = write_evidence(

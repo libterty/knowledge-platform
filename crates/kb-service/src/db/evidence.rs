@@ -535,6 +535,11 @@ async fn write_item(
     {
         return Err(WriteError::BindingMismatch);
     }
+    // The contract rules of the object hold for every caller, not only for /v1/ingest, which
+    // decodes through the contract: a commit object must be its own revision.
+    if item.object.validate().is_err() {
+        return Err(WriteError::Invalid("the object breaks the contract"));
+    }
     // Before anything is looked up: an item the database can not hold is refused the same way
     // whether or not its evidence turns out to be revoked.
     let claims = candidates::Claims::new(claims_of(item))?;
