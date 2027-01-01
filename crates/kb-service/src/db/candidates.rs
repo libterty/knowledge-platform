@@ -9,7 +9,7 @@
 //! looks it up.
 
 use super::evidence::WriteError;
-use kb_contract::{RelationClaim, Resolution};
+use kb_contract::{RelationClaim, RelationMethod, Resolution};
 use sqlx::postgres::PgConnection;
 use std::collections::BTreeSet;
 
@@ -30,6 +30,9 @@ struct Edge<'a> {
     revision: Option<&'a str>,
     resolution: &'a str,
     confidence: u64,
+    // How the edge was detected. Part of what a claim set is compared by: a connector that sends
+    // the same edges with other methods has changed its claims. Not part of a relation's identity.
+    method: Option<&'a str>,
 }
 
 const fn resolution_text(resolution: Resolution) -> &'static str {
@@ -59,6 +62,7 @@ impl<'a> Edge<'a> {
             revision: location.map(|l| l.revision.as_str()),
             resolution: resolution_text(claim.resolution),
             confidence: (claim.confidence + 0.0).to_bits(),
+            method: claim.method.as_ref().map(RelationMethod::as_str),
         })
     }
 
@@ -75,6 +79,7 @@ impl<'a> Edge<'a> {
             revision: row.revision.as_deref(),
             resolution: &row.resolution,
             confidence: (row.confidence + 0.0).to_bits(),
+            method: row.method.as_deref(),
         }
     }
 }
@@ -108,6 +113,7 @@ struct Columns<'a> {
     revision: Vec<Option<&'a str>>,
     resolution: Vec<&'a str>,
     confidence: Vec<f64>,
+    method: Vec<Option<&'a str>>,
 }
 
 impl<'a> Columns<'a> {
@@ -123,6 +129,7 @@ impl<'a> Columns<'a> {
         self.revision.push(edge.revision);
         self.resolution.push(edge.resolution);
         self.confidence.push(f64::from_bits(edge.confidence));
+        self.method.push(edge.method);
     }
 }
 
@@ -149,13 +156,14 @@ async fn insert_set(
     claims.0.iter().for_each(|edge| columns.push(edge));
     sqlx::query(
         "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
-             path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
+             path, line_start, line_end, revision, resolution, confidence, method, evidence_id, \
+             claim_set) \
          SELECT $1, t.from_kind, t.from_id, t.to_kind, t.to_id, t.rel_type, t.path, t.line_start, \
-             t.line_end, t.revision, t.resolution, t.confidence, $13, $14 \
+             t.line_end, t.revision, t.resolution, t.confidence, t.method, $14, $15 \
          FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], \
-             $8::int4[], $9::int4[], $10::text[], $11::text[], $12::float8[]) \
+             $8::int4[], $9::int4[], $10::text[], $11::text[], $12::float8[], $13::text[]) \
              AS t(from_kind, from_id, to_kind, to_id, rel_type, path, line_start, line_end, \
-                  revision, resolution, confidence)",
+                  revision, resolution, confidence, method)",
     )
     .bind(repository_id)
     .bind(&columns.from_kind)
@@ -169,6 +177,7 @@ async fn insert_set(
     .bind(&columns.revision)
     .bind(&columns.resolution)
     .bind(&columns.confidence)
+    .bind(&columns.method)
     .bind(evidence_id)
     .bind(number)
     .execute(conn)
@@ -205,6 +214,7 @@ struct StoredEdge {
     revision: Option<String>,
     resolution: String,
     confidence: f64,
+    method: Option<String>,
 }
 
 /// The newest set of the evidence: its number (0 when there is none) and its edges.
@@ -222,7 +232,8 @@ async fn newest_set(
     .await?;
     let rows = sqlx::query_as(
         "SELECT c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, c.line_start, \
-             c.line_end, c.revision, c.resolution, c.confidence \
+             c.line_end, c.revision, c.resolution, c.confidence, \
+             c.method \
          FROM relation_candidates c \
          WHERE c.evidence_id = $1 AND c.repository_id = $2 AND c.claim_set = $3",
     )

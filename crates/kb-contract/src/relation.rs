@@ -1,6 +1,6 @@
 //! Relation: one edge of the code graph, tied to a snapshot and to the evidence it came from.
 
-use crate::common::{CodeRevision, EvidenceId, NonEmpty, Object, Scope};
+use crate::common::{CodeRevision, EvidenceId, NonEmpty, Object, RelationMethod, Scope};
 use crate::error::ContractError;
 use crate::schema_tag::{Record, Tag};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,13 @@ pub struct Relation {
     pub resolution: Resolution,
     pub confidence: f64,
     pub evidence_id: EvidenceId,
+    /// How the edge was detected. Not part of the relation's identity.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub method: Option<RelationMethod>,
 }
 
 /// The rules of one edge that do not depend on where it is stored.
@@ -97,6 +104,13 @@ pub struct RelationClaim {
     pub location: Option<Location>,
     pub resolution: Resolution,
     pub confidence: f64,
+    /// How the edge was detected. Not part of the relation's identity.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub method: Option<RelationMethod>,
 }
 
 impl RelationClaim {

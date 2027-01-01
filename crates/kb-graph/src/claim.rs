@@ -1,7 +1,31 @@
 //! Builds one `RelationClaim` and gives claims their sort order.
 
 use crate::facts::Lines;
-use kb_contract::{CodeRevision, Location, NodeRef, NonEmpty, RelationClaim, Resolution};
+use kb_contract::{
+    CodeRevision, Location, NodeRef, NonEmpty, RelationClaim, RelationMethod, Resolution,
+};
+
+/// The rules that decide a claim, as the last part of its `method`.
+pub mod rule {
+    pub const DEFINE: &str = "define";
+    pub const IMPORT: &str = "import";
+    pub const SAME_MODULE: &str = "same_module";
+    pub const USE_ALIAS: &str = "use_alias";
+    pub const CRATE_PATH: &str = "crate_path";
+    pub const MODULE_PATH: &str = "module_path";
+    pub const SELF_TYPE: &str = "self_type";
+    pub const UNKNOWN_NAME: &str = "unknown_name";
+    pub const EXTERNAL_PATH: &str = "external_path";
+}
+
+/// `tree-sitter/rust@<grammar version>:<rule>`, for example `tree-sitter/rust@0.24.2:use_alias`.
+pub fn method_of(rule: &str) -> Option<RelationMethod> {
+    let version = crate::GRAMMAR_VERSION
+        .rsplit(' ')
+        .next()
+        .unwrap_or_default();
+    RelationMethod::parse(&format!("tree-sitter/rust@{version}:{rule}")).ok()
+}
 
 pub const CONFIDENCE_RESOLVED: f64 = 1.0;
 pub const CONFIDENCE_UNKNOWN: f64 = 0.0;
@@ -10,30 +34,34 @@ pub struct Target {
     pub kind: &'static str,
     pub id: String,
     pub resolution: Resolution,
+    /// The rule that produced this target: one of [`rule`].
+    pub rule: &'static str,
 }
 
 impl Target {
-    pub fn symbol(path: &str, qname: &str) -> Self {
-        Self::resolved("symbol", format!("{path}::{qname}"))
+    pub fn symbol(path: &str, qname: &str, rule: &'static str) -> Self {
+        Self::resolved("symbol", format!("{path}::{qname}"), rule)
     }
 
-    pub fn module(path: &str) -> Self {
-        Self::resolved("module", path.to_owned())
+    pub fn module(path: &str, rule: &'static str) -> Self {
+        Self::resolved("module", path.to_owned(), rule)
     }
 
-    pub fn resolved(kind: &'static str, id: String) -> Self {
+    pub fn resolved(kind: &'static str, id: String, rule: &'static str) -> Self {
         Self {
             kind,
             id,
             resolution: Resolution::Resolved,
+            rule,
         }
     }
 
-    pub fn unknown(kind: &'static str, id: String) -> Self {
+    pub fn unknown(kind: &'static str, id: String, rule: &'static str) -> Self {
         Self {
             kind,
             id,
             resolution: Resolution::Unknown,
+            rule,
         }
     }
 }
@@ -68,10 +96,22 @@ pub fn make_claim(
             Resolution::Resolved => CONFIDENCE_RESOLVED,
             _ => CONFIDENCE_UNKNOWN,
         },
+        method: method_of(to.rule),
     })
 }
 
-type SortKey<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, u32, u32);
+/// The method is part of the key: two rules that reach the same edge on one line are both sent,
+/// and the service keeps one by a fixed rule.
+type SortKey<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    u32,
+    u32,
+    Option<&'a str>,
+);
 
 pub fn sort_key(claim: &RelationClaim) -> SortKey<'_> {
     let (start, end) = claim
@@ -86,5 +126,6 @@ pub fn sort_key(claim: &RelationClaim) -> SortKey<'_> {
         claim.to.id.as_str(),
         start,
         end,
+        claim.method.as_ref().map(RelationMethod::as_str),
     )
 }

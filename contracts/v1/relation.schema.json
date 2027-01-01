@@ -56,6 +56,9 @@
     },
     "evidence_id": {
       "$ref": "common.schema.json#/$defs/evidence_id"
+    },
+    "method": {
+      "$ref": "common.schema.json#/$defs/relation_method"
     }
   },
   "required": [

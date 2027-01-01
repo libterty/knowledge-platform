@@ -76,6 +76,7 @@ struct Edge<'a> {
     location: Option<(&'a str, i32, i32, &'a str)>,
     resolution: &'a str,
     confidence: f64,
+    method: Option<&'a str>,
 }
 
 fn edge<'a>(from: &'a str, to: &'a str) -> Edge<'a> {
@@ -85,6 +86,7 @@ fn edge<'a>(from: &'a str, to: &'a str) -> Edge<'a> {
         location: None,
         resolution: "resolved",
         confidence: 1.0,
+        method: None,
     }
 }
 
@@ -112,8 +114,8 @@ async fn claim_set(
     for e in edges {
         sqlx::query(
             "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, rel_type, \
-                 path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set) \
-             VALUES ($1, 'issue', $2, 'symbol', $3, 'mentions', $4, $5, $6, $7, $8, $9, $10, $11)",
+                 path, line_start, line_end, revision, resolution, confidence, evidence_id, claim_set, method) \
+             VALUES ($1, 'issue', $2, 'symbol', $3, 'mentions', $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(repository)
         .bind(e.from)
@@ -126,6 +128,7 @@ async fn claim_set(
         .bind(e.confidence)
         .bind(evidence)
         .bind(number)
+        .bind(e.method)
         .execute(pool)
         .await
         .unwrap();
@@ -419,6 +422,99 @@ async fn variants_of_one_edge_in_a_set_become_one_relation_chosen_by_a_fixed_rul
             .await
             .unwrap();
     assert_eq!((resolution.as_str(), confidence), ("resolved", 0.9));
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_method_is_not_part_of_identity_and_the_smallest_method_breaks_a_tie() {
+    let w = world().await;
+    let a = w.db.put_evidence(w.east, "a", "x").await;
+    let with = |method| Edge {
+        method,
+        ..edge("a", "t")
+    };
+    // Same confidence and resolution: the smallest method wins, whatever the storage order; a
+    // missing method loses to any method.
+    let tied = [
+        with(None),
+        with(Some("text")),
+        with(Some("tree-sitter/rust@0.24.2:use_alias")),
+        with(Some("indexer:scip")),
+    ];
+    claim_set(&w.db.owner, w.repository, &a, 1, 0, &tied).await;
+    let g = snapshot(&w, SHA).await;
+    assert_eq!(build(&w, g).await, 1, "variants collapse to one relation");
+    let method: Option<String> =
+        sqlx::query_scalar("SELECT method FROM relations WHERE generation = $1")
+            .bind(g)
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(method.as_deref(), Some("indexer:scip"));
+    // Confidence comes before the method.
+    let b = w.db.put_evidence(w.east, "b", "y").await;
+    let sure = Edge {
+        confidence: 0.99,
+        ..with(Some("z"))
+    };
+    let unsure = Edge {
+        confidence: 0.5,
+        ..with(Some("a"))
+    };
+    claim_set(&w.db.owner, w.repository, &b, 1, 0, &[unsure, sure]).await;
+    let g = snapshot(&w, SHA).await;
+    assert_eq!(
+        build(&w, g).await,
+        2,
+        "two pieces of evidence, two relations"
+    );
+    let methods: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT method FROM relations WHERE generation = $1 ORDER BY method")
+            .bind(g)
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        methods,
+        [Some("indexer:scip".to_owned()), Some("z".to_owned())]
+    );
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn the_database_refuses_a_method_the_contract_refuses() {
+    let w = world().await;
+    let a = w.db.put_evidence(w.east, "a", "x").await;
+    claim_set(&w.db.owner, w.repository, &a, 1, 0, &[]).await;
+    for bad in ["", "Text", " a", "a\n", "-a"] {
+        let refused = sqlx::query(
+            "INSERT INTO relation_candidates (repository_id, from_kind, from_id, to_kind, to_id, \
+                 rel_type, resolution, confidence, evidence_id, claim_set, method) \
+             VALUES ($1, 'issue', 'a', 'symbol', 't', 'mentions', 'resolved', 1, $2, 1, $3)",
+        )
+        .bind(w.repository)
+        .bind(&a)
+        .bind(bad)
+        .execute(&w.db.owner)
+        .await;
+        assert!(refused.is_err(), "{bad:?}");
+        let refused = sqlx::query(
+            "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, \
+                 rel_type, resolution, confidence, evidence_id, method) \
+             VALUES ($1, 1, 'issue', 'a', 'symbol', 't', 'mentions', 'resolved', 1, $2, $3)",
+        )
+        .bind(w.repository)
+        .bind(&a)
+        .bind(bad)
+        .execute(&w.db.owner)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().and_then(|e| e.constraint()),
+            Some("relations_method_check"),
+            "{bad:?}"
+        );
+    }
     w.db.finish().await;
 }
 

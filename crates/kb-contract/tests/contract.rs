@@ -1535,3 +1535,62 @@ fn a_range_that_ends_before_it_starts_is_a_known_difference() {
     );
     assert!(decode::<Relation>(&doc).is_err());
 }
+
+/// `method` is optional, never null, and the schema and the Rust types hold the same pattern.
+#[test]
+fn a_relation_method_is_optional_and_follows_one_pattern() {
+    let base = relations_doc();
+    let pointer = "/items/0/relations/0/method";
+    let long_ok = format!("a{}", "b".repeat(127));
+    let long_bad = format!("a{}", "b".repeat(128));
+    let good = [
+        "text",
+        "indexer:scip-rust",
+        "tree-sitter/rust@0.24.2:use_alias",
+        "0",
+        long_ok.as_str(),
+    ];
+    for method in good {
+        both_judge(&with_leaf(&base, pointer, json!(method)), true, method);
+    }
+    let bad = [
+        json!(""),
+        json!("Text"),
+        json!("-text"),
+        json!(".x"),
+        json!("a b"),
+        json!("a\n"),
+        json!("tëxt"),
+        json!("a+b"),
+        json!(long_bad),
+        json!(null),
+        json!(1),
+    ];
+    for method in bad {
+        let doc = with_leaf(&base, pointer, method.clone());
+        both_judge(&doc, false, &method.to_string());
+    }
+    let mut without = base.clone();
+    without["items"][0]["relations"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("method");
+    both_judge(&without, true, "no method");
+}
+
+#[test]
+fn a_relation_method_is_checked_on_a_relation_too() {
+    let registry = registry();
+    let schema = validator("relation", &registry);
+    let base = example("relation.json");
+    assert!(schema.is_valid(&base) && decode::<Relation>(&base).is_ok());
+    for method in [json!("Bad"), json!(""), json!(null)] {
+        let mut doc = base.clone();
+        doc["method"] = method.clone();
+        assert!(!schema.is_valid(&doc), "schema {method}");
+        assert!(decode::<Relation>(&doc).is_err(), "Rust {method}");
+    }
+    let mut doc = base;
+    doc.as_object_mut().unwrap().remove("method");
+    assert!(schema.is_valid(&doc) && decode::<Relation>(&doc).is_ok());
+}
