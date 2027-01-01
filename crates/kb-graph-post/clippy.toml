@@ -1,0 +1,9 @@
+# clippy reads the nearest clippy.toml only, so this repeats the settings of the root clippy.toml.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+too-many-lines-threshold = 50
+
+# No socket ban here, unlike kb-graph-cli: this crate is the network step of the graph builder,
+# and it exists so that the crate which reads untrusted repositories can keep the ban.

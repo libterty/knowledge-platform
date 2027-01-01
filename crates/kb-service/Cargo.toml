@@ -35,3 +35,8 @@ tokio = { version = "1.55.0", features = ["io-util"] }
 serde = { version = "1", features = ["derive"] }
 # ServiceExt::oneshot: call the router in a test without opening a socket.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# The end-to-end graph test (tests/graph_pipeline.rs) builds batches with kb-graph-cli and posts
+# them with kb-graph-post over a real loopback socket. Neither is a dependency of the service itself.
+kb-graph-cli = { path = "../kb-graph-cli" }
+kb-graph-post = { path = "../kb-graph-post" }
+tempfile = "3.27.0"

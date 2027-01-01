@@ -7,6 +7,12 @@
 # Exactly the licenses `cargo deny list` reports. Add one only after reviewing it.
 allow = [
     "Apache-2.0",
+    # webpki-roots (kb-graph-post): the Mozilla root certificate list as data. CDLA-Permissive-2.0 is
+    # a permissive license for data, with no copyleft and no patent trap.
+    "CDLA-Permissive-2.0",
+    # rustls-webpki and untrusted (kb-graph-post, TLS). ISC is an OSI-approved license with the same
+    # terms as the MIT license. ring is "Apache-2.0 AND ISC", both allowed here.
+    "ISC",
     # matchit, the router of axum (kb-service). Its license is MIT AND BSD-3-Clause: BSD-3-Clause is
     # an OSI-approved permissive license, and the matchit code under it is the part of axum that
     # matches URL paths.
