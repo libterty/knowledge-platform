@@ -1,0 +1,76 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-decision-recorded-later-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Accepted files are written to a fixed directory on the application host instead of shared or object storage, so a multi-host deployment would see each file on one host only.",
+      "reason": "A team decision recorded at the merge base keeps uploads on the host's own disk as an interim step before object storage; the change follows that decision, so it is not a regression of this commit.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 21
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 21
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-upload-adr-1",
+          "locator": "https://tracker.example.invalid/issues/400?rev=1"
+        }
+      ]
+    },
+    {
+      "concern": "A client-chosen file name could escape the upload directory or overwrite an existing file.",
+      "reason": "The stored path is built from a random hex id only and the file is opened in exclusive-create mode, so the client name never reaches the path and an existing file is never replaced.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 16
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 16
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 17
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No caller of save() exists in the repository at either commit, so the entry point, its authorization and whether the request body is bounded before the whole upload is read into memory could not be checked.",
+    "Only each file is capped at 10 MiB; nothing bounds the total written under the upload directory, and the deployment settings that would show disk size, free-space alerts or write permission for that directory are not in the repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI on the reviewed commit could not be read, and `save()` has no caller in the repository to trace.\n\n**Open questions**\n\n- No caller of `save()` exists at either commit. Which request handler will call it, what checks who may upload, and is the request body limited before the whole upload is read into memory? The 10 MiB check at [uploads/store.py:12](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L12) runs only after `upload.data` is already loaded.\n- `LocalDisk(\"/var/uploads\")` at [uploads/store.py:21](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L21) writes to a fixed host path. Each file has a cap of `MAX_BYTES` (10 MiB), but the total written there has no limit. Which deployment setting gives the app user write access to that directory, and what alerts when its disk fills up?\n\n**Decision questions**\n\n- **The client's file name is dropped.** [uploads/store.py:16](https://scm.example.invalid/baseline-org/decision-recorded-later/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L16) names the stored file with `uuid.uuid4().hex` and does not use the `name` argument of `write()`. `save()` returns only that path, so the caller gets no original name or extension back. A later download would have no original name to show. Should the caller store the name next to the returned path, or is it enough to keep only the random name?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are in the code; the dashed edge is a caller that the repository does not have yet.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"upload handler\"] -.->|\"not in repo yet\"| Save[\"save() changed\"]\n  Save --> Write[\"LocalDisk.write() new\"]\n  Write -->|\"over 10 MiB\"| Reject[\"ValueError\"]\n  Write -->|\"random name\"| Disk[\"/var/uploads file\"]\n```\n\n</details>\n\nChanged lines link to head `c5b178b`.\n\n<sub>Reviewed commit [c5b178b](https://github.com/baseline-org/decision-recorded-later/commit/c5b178b380e19eef277d4b190254a8ac2a48cb5d) keep uploads on the local disk · 1 file</sub>\n\n<!-- repo-context-review review sha=c5b178b380e19eef277d4b190254a8ac2a48cb5d -->\n",
+  "measurements": {
+    "latency_ms": 109490,
+    "tokens": 1324358,
+    "cost_usd": 1.0951322
+  }
+}

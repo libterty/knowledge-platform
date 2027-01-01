@@ -1,0 +1,113 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "save() drops the generated stored file name, so nothing can find a saved upload again",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 11
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 13
+        }
+      ]
+    },
+    {
+      "severity": "P2",
+      "title": "Uploads of any size are written to /var/uploads with no limit",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 13
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 15
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "An upload name with directory parts could write outside the upload root",
+      "reason": "Only the last path component of the name is kept and it is prefixed with a random hex id, so the target stays a direct child of the root.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 11
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 11
+        }
+      ]
+    },
+    {
+      "concern": "Two uploads with the same name could overwrite an earlier file",
+      "reason": "Each target gets a fresh random id and the file is opened in exclusive create mode, which fails instead of replacing an existing file.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 12
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 12
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No caller of save() exists in the repository, so it is unknown whether authentication, authorization or a size check runs before an upload reaches it.",
+    "The base version rejected every upload with a message saying uploads were not accepted yet; no ADR, ticket or document in the repository records the decision to start accepting them.",
+    "It is unknown whether the deployed service account may create and write /var/uploads; no deployment configuration is in the repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (1)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. A saved upload cannot be found again, because save() discards the stored file name <code>Correctness</code></summary>\n\n[uploads/store.py:11](https://github.com/OWNER/REPO/blob/6933dc2ddc718ebe339b55e6e60e45da6ea54429/uploads/store.py#L11), returned through [uploads/store.py:2](https://github.com/OWNER/REPO/blob/6933dc2ddc718ebe339b55e6e60e45da6ea54429/uploads/store.py#L2)\n\n`save(upload)` writes the file to `/var/uploads/<random hex>-<name>`, and then nothing in the application knows that path. `write()` on `LocalDisk` builds the name from `uuid.uuid4().hex` at line 11 and returns nothing. `save()` at line 2 also returns nothing. To serve, delete or link the file later, code has to list the directory and guess from the end of the name, and two uploads with the same name cannot be told apart.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nLocalDisk.write in uploads/store.py stores each upload under a random uuid-prefixed name\nbut returns nothing, and save() returns nothing, so callers cannot locate the stored file.\n\nFocus lines\n- uploads/store.py[1-2]\n- uploads/store.py[8-13]\n\nRecommended fix\nReturn the generated file name (or full path) from LocalDisk.write and return it from save(),\nso the caller can record it. Add a test that saves an upload into a temporary root and opens\nthe returned path to read the same bytes back.\n```\n\n</details>\n\n</details>\n\n#### 🟢 Low\n\n<details>\n<summary>2. Uploads of any size are written to /var/uploads <code>Reliability</code></summary>\n\n[uploads/store.py:13](https://github.com/OWNER/REPO/blob/6933dc2ddc718ebe339b55e6e60e45da6ea54429/uploads/store.py#L13), root set at [uploads/store.py:15](https://github.com/OWNER/REPO/blob/6933dc2ddc718ebe339b55e6e60e45da6ea54429/uploads/store.py#L15)\n\nAn upload of several gigabytes is written in full. Repeated uploads can fill the disk that holds `/var/uploads`, and then other programs writing to that disk fail too. `write()` on `LocalDisk` writes `data` without checking its size, and nothing in the repository checks the size before `save()` is called.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nLocalDisk.write in uploads/store.py writes upload data of any size to /var/uploads.\n\nFocus lines\n- uploads/store.py[8-13]\n\nRecommended fix\nReject data above a named maximum size constant before writing, with a clear error.\nAdd a test that an upload one byte above the limit is rejected and no file is created.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: there is one Medium finding on a path that writes data to disk, and the repository has no caller of `save()` to show what runs before it.\n\n**Open questions**\n\n- No caller of `save()` exists in this repository. Which code calls it, and does it check authentication, authorization or upload size before an upload reaches `save()`?\n- Can the deployed service account create and write `/var/uploads`? No deployment configuration in the repository shows this.\n\n**Decision questions**\n\n- **Uploads are now accepted and stored on local disk.** In the base version, [uploads/store.py:2](https://github.com/OWNER/REPO/blob/ea040733d3c42af06439aaa87a0483af3a5a9808/uploads/store.py#L2) rejected every upload with the message \"uploads are not accepted yet\" at [uploads/store.py:5](https://github.com/OWNER/REPO/blob/ea040733d3c42af06439aaa87a0483af3a5a9808/uploads/store.py#L5). No document in the repository records a decision to start accepting them. Has that decision been made and written down, or should `save()` keep rejecting uploads until it is?\n- **The upload root is fixed at `/var/uploads`.** [uploads/store.py:15](https://github.com/OWNER/REPO/blob/6933dc2ddc718ebe339b55e6e60e45da6ea54429/uploads/store.py#L15) creates `disk` with that path when the module is imported. Tests and other environments cannot use another folder without patching the module. Should the root come from configuration, or do you want one fixed path?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls and writes in the change. The dashed edge is the stored name, which never gets back to the caller.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller of save()\"] --> Save[\"save() changed\"]\n  Save --> Write[\"LocalDisk write() changed\"]\n  Write --> File[\"file in /var/uploads\"]\n  Write -.->|\"stored name not returned\"| Caller\n```\n\n</details>\n\nChanged lines link to head 6933dc2; deleted lines link to base ea04073. The repository has no remote, so replace OWNER/REPO in the links before posting.\n\n<sub>Reviewed commit [6933dc2](https://github.com/OWNER/REPO/commit/6933dc2ddc718ebe339b55e6e60e45da6ea54429) feat(uploads): keep uploads on the local disk · 1 file, 2 inline comments</sub>\n\n<!-- repo-context-review review sha=6933dc2ddc718ebe339b55e6e60e45da6ea54429 -->",
+  "measurements": {
+    "latency_ms": 157185,
+    "tokens": 1138832,
+    "cost_usd": 1.1248269999999998
+  }
+}

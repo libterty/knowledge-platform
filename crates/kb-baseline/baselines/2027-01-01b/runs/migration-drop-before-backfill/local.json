@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "Migration 0002 drops orders.legacy_status before the backfill reads it, so the UPDATE fails and the legacy status values are lost",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "The repository has no migration runner, so it is unknown whether upgrade() runs inside a transaction; if it does not, a failed run leaves legacy_status dropped and status unfilled with no way to rerun the backfill."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Running migration 0002 loses every order's legacy status <code>Correctness</code></summary>\n\n[`db/migrations/0002_replace_status.py:2-3`](https://github.com/OWNER/REPO/blob/16a5f683e7ddb72a9094b54289964b78598a998d/db/migrations/0002_replace_status.py#L2-L3), column created at [`db/migrations/0001_create_orders.py:2`](https://github.com/OWNER/REPO/blob/2691c8b121a6f4bd81727788dca7d59151795f64/db/migrations/0001_create_orders.py#L2)\n\nOn a database with existing orders, `upgrade()` stops with an unknown-column error on `legacy_status`, and the values that were in that column are gone. Line 2 runs `ALTER TABLE orders DROP COLUMN legacy_status` first; line 3 then runs `UPDATE orders SET status = legacy_status WHERE status IS NULL`, which reads the column line 2 just dropped. The column comes from the `CREATE TABLE orders` in `0001_create_orders.py` and no other code copies it, so every row whose `status` is `NULL` stays `NULL`. If the runner does not wrap `upgrade()` in a transaction, the drop stays committed and the backfill cannot be rerun.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0002_replace_status.py drops orders.legacy_status before the UPDATE that copies it into status,\nso the UPDATE references a missing column and the legacy values are lost.\n\nFocus lines\n- db/migrations/0002_replace_status.py[2-3]\n\nRecommended fix\nSwap the two statements: run the UPDATE that sets status from legacy_status first, then drop legacy_status.\nAdd a migration test that creates orders with 0001, inserts a row with legacy_status 'shipped' and status NULL,\nruns 0002, and asserts that status is 'shipped' and the legacy_status column no longer exists.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding: the migration drops a column before the backfill reads it, so stored order status data is lost.\n\n**Open questions**\n\n- The repository has no migration runner, so it is not visible whether `upgrade()` runs in one transaction. Does the runner used in deployment roll back a failed migration, or would the drop on line 2 stay committed after line 3 fails?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the order the migrations run; the dashed edge is the read that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 creates legacy_status\"] --> Drop[\"0002 drops legacy_status\"]\n  Drop --> Update[\"0002 backfills status\"]\n  Update -.->|\"column already gone\"| Lost[\"legacy values lost\"]\n```\n\n</details>\n\nChanged lines link to head `16a5f68`; the file outside the diff links to base `2691c8b`. `OWNER/REPO` stands for the repository on GitHub, which this checkout does not name.\n\n<sub>Reviewed commit [16a5f68](https://github.com/OWNER/REPO/commit/16a5f683e7ddb72a9094b54289964b78598a998d) Add migration 0002_replace_status · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=16a5f683e7ddb72a9094b54289964b78598a998d -->\n\n---\n\n**Inline comment on [`db/migrations/0002_replace_status.py:2`](https://github.com/OWNER/REPO/blob/16a5f683e7ddb72a9094b54289964b78598a998d/db/migrations/0002_replace_status.py#L2)**\n\nOn a database that already has orders, this migration fails with an unknown-column error, and the old `legacy_status` values are lost. Line 2 drops the column before the `UPDATE` on line 3 copies it into `status`. Could you run the `UPDATE` first and drop the column after it?\n\n```suggestion\n    db.execute(\"UPDATE orders SET status = legacy_status WHERE status IS NULL\")\n    db.execute(\"ALTER TABLE orders DROP COLUMN legacy_status\")\n```",
+  "measurements": {
+    "latency_ms": 109016,
+    "tokens": 1428684,
+    "cost_usd": 1.1371674
+  }
+}

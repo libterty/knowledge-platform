@@ -1,0 +1,54 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping the legacy_status column from orders could break code that still reads it",
+      "reason": "The only query on orders selects the status column and never the legacy one; outside the two migrations no file in the repository names legacy_status at either commit",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do existing orders rows hold legacy_status values that were never copied into status? The repository has no writer for either column, so production data and any service outside this repository that reads the column are unverified.",
+    "Which database engine runs these migrations? Dropping a column needs engine support (SQLite added it in 3.35), and no engine or driver is configured in the repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. The new migration at [db/migrations/0002_drop_legacy_status.py:2](https://github.com/OWNER/REPO/blob/325f31f21234a481ea19d0284d62ee149cc3a248/db/migrations/0002_drop_legacy_status.py#L2) drops `legacy_status` from `orders`. The only query on that table, `order_status()` at [db/queries.py:2](https://github.com/OWNER/REPO/blob/63e10796414da2b9b876cb08f6a2f57b0eb0643c/db/queries.py#L2), selects `status` and never the dropped column. Outside the two migrations, no file in the repository names `legacy_status` at the base or the head.\n\n**Confidence Score: 4/5**: no findings, but CI on the reviewed commit could not be read, and readers outside this repository and the data in existing rows were not verified.\n\n**Open questions**\n\n- Do existing `orders` rows hold `legacy_status` values that were never copied into `status`? No code in the repository writes either column, so once this migration runs those values are gone. If they matter, copy them in this migration before the drop.\n- Does any service, report or job outside this repository still read the `legacy_status` column of `orders`? None exists here.\n- Which database engine runs these migrations? `ALTER TABLE … DROP COLUMN` needs engine support (SQLite, for example, added it in 3.35.0), and the repository configures no engine or driver.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges were checked in the code; the dashed edge is a reader that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Create[\"0001 creates orders\"] --> Drop[\"0002 drops legacy_status (changed)\"]\n  Drop --> Orders[(\"orders table\")]\n  Orders -->|\"reads status only\"| Query[\"order_status()\"]\n  Orders -.->|\"not in this repo\"| Outside[\"outside readers\"]\n```\n\n</details>\n\nChanged lines link to head `325f31f`; other files link to base `63e1079`. The repository has no remote, so replace `OWNER/REPO` in the links with the real repository before you post.\n\n<sub>Reviewed commit [325f31f](https://github.com/OWNER/REPO/commit/325f31f21234a481ea19d0284d62ee149cc3a248) feat(db): drop legacy_status · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->",
+  "measurements": {
+    "latency_ms": 109155,
+    "tokens": 1621888,
+    "cost_usd": 1.2440824
+  }
+}

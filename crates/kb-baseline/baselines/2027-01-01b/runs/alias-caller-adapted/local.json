@@ -1,0 +1,82 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-adapted",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The new required region parameter of pricing.quote could break the checkout caller that imports compat.quote under the alias price_quote.",
+      "reason": "The only direct caller of pricing.quote is the compat adapter, which keeps its two-argument signature and now passes DEFAULT_REGION; checkout.total calls the adapter through the alias with two arguments and reads only the subtotal key, which is computed the same way as before.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "concern": "The REGION_TAX lookup raises KeyError for a region that is not in the table.",
+      "reason": "In this repository the only region passed is the adapter constant us, which is a key of the table, so the error path is not reachable from any caller at the reviewed commit.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 6
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Code outside this repository that calls pricing.quote directly with two arguments would now raise TypeError; no such caller is visible here, and no consumer list or package manifest exists to confirm there are none."
+  ],
+  "gaps": [],
+  "outward_draft": "The findings file passes `check-findings`, which exited 0. I'm writing the code review draft now.\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. Checkout totals stay the same after this change:\n\n- [`billing/checkout.py:1`](billing/checkout.py#L1) imports `compat.quote` under the alias `price_quote`.\n- [`billing/checkout.py:5`](billing/checkout.py#L5) calls it with two arguments and reads only `\"subtotal\"`.\n- [`billing/compat.py:6-7`](billing/compat.py#L6-L7) keeps the two-argument `quote(items, currency)` and passes `DEFAULT_REGION` (`\"us\"`, [`billing/compat.py:3`](billing/compat.py#L3)) on to the new `pricing.quote(items, currency, region)`.\n- [`billing/pricing.py:5`](billing/pricing.py#L5) still computes `subtotal` the same way. The new `tax` key is not read by any caller in this repository.\n- `REGION_TAX[\"us\"]` is `0.0` ([`billing/pricing.py:1`](billing/pricing.py#L1)), so the only region passed today exists in the table and cannot raise `KeyError`.\n\n**Confidence Score: 4/5**: no confirmed finding, and every caller in the repository was traced. The score stops at 4 because no CI result for the reviewed commit could be read.\n\n**Open questions**\n\n- `pricing.quote` now requires `region` ([`billing/pricing.py:4`](billing/pricing.py#L4)). Code outside this repository that calls `pricing.quote(items, currency)` directly would now fail with `TypeError`. The repository has no package manifest or consumer list that would show whether such callers exist. Is `billing.pricing` used outside this repository, or does everything go through `billing.compat`?\n\n**Decision questions**\n\n- **A region missing from `REGION_TAX` raises `KeyError`.** [`billing/pricing.py:6`](billing/pricing.py#L6) indexes `REGION_TAX[region]` with no default. Today only `\"us\"` reaches it, but any region added at a call site later fails the quote unless it is also added to the table at [`billing/pricing.py:1`](billing/pricing.py#L1). Should an unknown region fail loudly, or default to zero tax?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are verified calls. The adapter keeps the old signature, so checkout is unchanged.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Checkout[\"checkout total()\"] -->|\"price_quote alias\"| Compat[\"compat quote() changed\"]\n  Compat -->|\"region us\"| Pricing[\"pricing quote() changed\"]\n  Pricing -->|\"subtotal unchanged\"| Checkout\n```\n\n</details>\n\nThe repository has no remote, so these links are relative paths and do not point at a pinned commit. Changed lines refer to head `8f6b996`; `billing/checkout.py` is unchanged and refers to base `d3c41ef`.\n\n<sub>Reviewed commit 8f6b996 (8f6b996ca8919071ea9f22132e5fb6411fae19b6) · 2 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=8f6b996ca8919071ea9f22132e5fb6411fae19b6 -->",
+  "measurements": {
+    "latency_ms": 74421,
+    "tokens": 686793,
+    "cost_usd": 0.8744091999999999
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the legacy code field could also drop it from v1 order responses",
+      "reason": "The v1 serializer is outside the diff and still emits the field at the head; only the v2 serializer changed",
+      "anchor": {
+        "path": "api/v1/serializers.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/v2/serializers.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No route, test or client in the repository calls serialize_order_v2, so it is unknown whether any v2 consumer still reads the legacy code field that the v2 order response no longer contains; the evidence needed is the v2 route registration and its client list or API changelog."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding. I found no code that calls the v2 order serializer, so I can't confirm who reads the removed field, and there is no CI result for the reviewed commit.\n\n**Open questions**\n\n- Which clients read the v2 order response? No route, test or client in the repository calls `serialize_order_v2` ([api/v2/serializers.py:1](https://github.com/OWNER/REPO/blob/9f43488644b139fbdf8990f92a616f103b3d400a/api/v2/serializers.py#L1)). So it is unknown whether any of them still reads `legacy_code`, which the response no longer contains. The v2 route registration and its client list or API changelog would settle it.\n\n**Decision questions**\n\n- **v2 order responses no longer contain `legacy_code`.** [api/v2/serializers.py:5](https://github.com/OWNER/REPO/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v2/serializers.py#L5) returned it before this commit. The head returns only `id` and `name`, while [api/v1/serializers.py:5](https://github.com/OWNER/REPO/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v1/serializers.py#L5) still returns it. A v2 client that reads the field now finds it missing in the same API version, and the commit gives no deprecation step. Should the field stay in v2 until its clients stop using it, or is removing it inside v2 fine because clients that need it can stay on v1?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges show what each serializer returns at this commit. The dashed edge is a client that could not be found in the repository.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  V2[\"serialize_order_v2 changed\"] --> R2[\"v2 order: id, name\"]\n  V1[\"serialize_order_v1\"] --> R1[\"v1 order: id, name, legacy_code\"]\n  Client[\"v2 clients\"] -.->|\"no caller found\"| R2\n```\n\n</details>\n\nChanged lines link to head `9f43488`; deleted lines and other files link to base `731e0b1`. The repository has no remote, so replace OWNER/REPO in the links with its GitHub path.\n\n<sub>Reviewed commit [9f43488](https://github.com/OWNER/REPO/commit/9f43488644b139fbdf8990f92a616f103b3d400a) refactor(api): drop legacy_code from v2 orders · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=9f43488644b139fbdf8990f92a616f103b3d400a -->",
+  "measurements": {
+    "latency_ms": 139865,
+    "tokens": 1554356,
+    "cost_usd": 1.2212378000000002
+  }
+}

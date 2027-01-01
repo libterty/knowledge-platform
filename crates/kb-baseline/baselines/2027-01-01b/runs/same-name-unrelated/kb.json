@@ -1,0 +1,62 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-unrelated",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-unrelated-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "The panel view in ui/panel.py also calls a function named render with fewer arguments, so the new required theme parameter could break it.",
+      "reason": "ui/panel.py imports render from ui.render, a separate one-argument function that this change does not touch; the only caller of reports.render.render is export_text, which now passes the plain theme.",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-render-scope-1",
+          "locator": "https://tracker.example.invalid/issues/321?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI results on the reviewed commit could not be read, so the CI merge check has not passed.\n\n**Decision questions**\n\n- **An unknown theme name stops the render with a KeyError.** [reports/render.py:5](https://scm.example.invalid/baseline-org/same-name-unrelated/blob/6e85bd14a4b6cc9c2ae283f678a100966f0721d6/reports/render.py#L5) looks the theme up with `THEME_PREFIX[theme]`, which has only `plain` and `bold`. Today the one caller, [reports/export.py:5](https://scm.example.invalid/baseline-org/same-name-unrelated/blob/6e85bd14a4b6cc9c2ae283f678a100966f0721d6/reports/export.py#L5), passes `\"plain\"`, so nothing fails. A later caller that passes another name would get an exception instead of text. Should an unknown theme fail loudly like this, or fall back to no prefix?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls after this change; the dashed edge is a different function with the same name that this change does not reach.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Export[\"export_text() changed\"] --> Render[\"reports render() changed\"]\n  Render --> Prefix[\"THEME_PREFIX lookup\"]\n  Panel[\"ui show()\"] -.->|\"own render, unchanged\"| UiRender[\"ui render()\"]\n```\n\n</details>\n\nChanged lines link to head `6e85bd1`.\n\n<sub>Reviewed commit [6e85bd1](https://github.com/baseline-org/same-name-unrelated/commit/6e85bd14a4b6cc9c2ae283f678a100966f0721d6) Add a theme to the report render and update the export · 2 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=6e85bd14a4b6cc9c2ae283f678a100966f0721d6 -->\n",
+  "measurements": {
+    "latency_ms": 131162,
+    "tokens": 1285989,
+    "cost_usd": 1.0762070000000001
+  }
+}

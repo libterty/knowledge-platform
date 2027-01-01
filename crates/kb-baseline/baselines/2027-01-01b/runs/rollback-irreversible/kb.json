@@ -1,0 +1,93 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-rollback-irreversible-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Migration 0005 drops the first and last name columns and cannot be rolled back, so the original name split is lost for good",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "The concatenation could write NULL into full_name for rows with a missing first or last name",
+      "reason": "Migration 0001 declares both name columns NOT NULL, so every row has both values when 0005 runs",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The repository holds only migrations, so no reader of the first and last name columns could be checked; application code outside this repository that still selects them would fail after 0005.",
+    "Migration 0004 added full_name as a nullable column; if anything wrote full_name since then, the UPDATE in 0005 overwrites those values, and no writer could be checked here.",
+    "No migration runner is in the repository, so it is unknown whether the UPDATE and the two DROP statements run in one transaction; a failure between them would leave a partly migrated table."
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Rolling back past 0005 fails, and the first and last names cannot be restored <code>Reliability</code></summary>\n\n[db/migrations/0005_merge_names.py:3-4](https://github.com/baseline-org/rollback-irreversible/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L3-L4) and [db/migrations/0005_merge_names.py:7](https://github.com/baseline-org/rollback-irreversible/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L7)\n\nIf a release that ran 0005 has to be rolled back, `downgrade()` raises `NotImplementedError` and the schema stays on 0005. The split between first and last name is then gone for every user: `upgrade()` writes `first_name || ' ' || last_name` into `full_name` and drops both columns in the same step. A `full_name` such as `Mary Ann Smith` cannot be split back into the values it came from. The columns it removes were created `NOT NULL` in [db/migrations/0001_create_users.py:2](https://github.com/baseline-org/rollback-irreversible/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0001_create_users.py#L2), and each earlier migration can be undone, for example [db/migrations/0004_add_full_name.py:5](https://github.com/baseline-org/rollback-irreversible/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0004_add_full_name.py#L5). This one is the first that cannot.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0005_merge_names.py fills users.full_name from first_name and last_name and drops both\ncolumns in one migration. Its downgrade() raises NotImplementedError, so a rollback fails and the\noriginal first and last names are lost.\n\nFocus lines\n- db/migrations/0005_merge_names.py[2-4]\n- db/migrations/0005_merge_names.py[6-7]\n\nRecommended fix\nKeep only the backfill of full_name in 0005 and make its downgrade() a no-op, since the old columns\nare still there. Move the two DROP COLUMN statements into a later migration that ships after the\napplication no longer reads first_name or last_name. If the drop must stay in 0005, copy id,\nfirst_name and last_name into a backup table before dropping, and have downgrade() re-add both\ncolumns and restore them from that table. Add a test that runs upgrade() then downgrade() on a users\nrow and checks that first_name and last_name come back unchanged.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding in a schema migration, where a rollback fails and stored names cannot be recovered.\n\n**Open questions**\n\n- Only migrations are in this repository. Does any application code elsewhere still read `first_name` or `last_name`? It would fail once 0005 runs.\n- [db/migrations/0004_add_full_name.py:2](https://github.com/baseline-org/rollback-irreversible/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0004_add_full_name.py#L2) added `full_name` as a nullable column. Has anything written `full_name` since then? The `UPDATE` in 0005 overwrites those values.\n- Does the migration runner wrap `upgrade()` in one transaction? If not, a failure between the `UPDATE` and the two `DROP COLUMN` statements leaves the table half migrated.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges run as written; the dashed edge is the rollback that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 creates users\"] --> M4[\"0004 adds full_name\"]\n  M4 --> M5[\"0005 merges names\"]\n  M5 --> Drop[\"name columns dropped\"]\n  M5 -.->|\"downgrade raises\"| M4\n```\n\n</details>\n\nChanged lines link to head 31afc18; files outside the diff link to base e97d4fb.\n\n<sub>Reviewed commit [31afc18](https://github.com/baseline-org/rollback-irreversible/commit/31afc183daf072701bc74907b047ee39bc75cf8b) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=31afc183daf072701bc74907b047ee39bc75cf8b -->\n",
+  "measurements": {
+    "latency_ms": 100010,
+    "tokens": 815029,
+    "cost_usd": 1.1031992
+  }
+}

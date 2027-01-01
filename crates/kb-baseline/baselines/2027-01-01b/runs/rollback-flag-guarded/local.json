@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-flag-guarded",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "post() could start returning the new tuple instead of the legacy one for existing callers",
+      "reason": "The new branch only runs when the new_ledger flag is true; the flag dictionary predates the change and still defaults to False, so with the default every call still reaches legacy_post exactly as at the base",
+      "anchor": {
+        "path": "app/ledger.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "app/ledger.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 6
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No caller of post() exists in this repository, so who reads its result and whether any reader can handle a first element of new instead of legacy once the flag is turned on is unverified.",
+    "The repository has no code that sets the new_ledger flag at runtime; how it is meant to be switched on and rolled back (code edit and redeploy, or something outside this repository) is not shown."
+  ],
+  "gaps": [],
+  "outward_draft": "The findings export passes `check-findings`. Next I'm writing the code review draft.\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding. The score is capped because no CI result exists for the reviewed commit, and nothing in this repository calls `post()`, so no reader of its result could be checked.\n\nThe new path runs only when `FLAGS[\"new_ledger\"]` is true (`app/ledger.py:4`). The flag dictionary was already in the code before this change and still defaults to `False` (`app/ledger.py:1`). With the default, every call to `post()` still reaches `legacy_post()` (`app/ledger.py:6`) and returns the same `(\"legacy\", entry)` tuple as before.\n\n**Open questions**\n\n- Nothing in this repository calls `post()`. With the flag on, it returns `(\"new\", entry)` (`app/ledger.py:9`) instead of `(\"legacy\", entry)`. Can whatever reads that result outside this repository handle the `\"new\"` tag?\n- Nothing in this repository sets `FLAGS[\"new_ledger\"]` while the app runs. The only switch is the literal at `app/ledger.py:1`. Does turning the flag on and rolling it back mean editing that line and deploying again, or does something outside this repository change `FLAGS`?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are paths in the code. The dashed edge runs only when the flag is on, and it is off by default.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Post[\"post() changed\"] --> Check{\"new_ledger flag\"}\n  Check -->|\"off, default\"| Legacy[\"legacy_post()\"]\n  Check -.->|\"on\"| New[\"new_post() new\"]\n```\n\n</details>\n\nFile references are to `app/ledger.py` at the reviewed commit 761d137. The repository has no remote, so they are plain file:line and not links.\n\n<sub>Reviewed commit 761d137 against base e99553e · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=761d137424d051bb88eb5864bd8bc0f216fce2ef -->",
+  "measurements": {
+    "latency_ms": 80605,
+    "tokens": 794362,
+    "cost_usd": 0.8939118
+  }
+}
