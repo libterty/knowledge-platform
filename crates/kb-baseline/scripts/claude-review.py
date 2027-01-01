@@ -367,18 +367,24 @@ Post nothing, write nothing but the findings file named in the request."""
 
 
 def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Path | None = None,
-               kb_checker: Path | None = None) -> str:
+               kb_checker: Path | None = None, draft: Path | None = None,
+               kb_draft_checker: Path | None = None) -> str:
     if kb_script:
         kb = (f"The knowledge base is on. The skill's `bin/repo-context-review-kb` is `{kb_script}`: for map, trace "
               f"and review, run it instead of the binary, by this absolute path from `repo/`, never as `bash <script>`, "
               f"with the binary's arguments, for example `{kb_script} review --base {base} --head {head}`. "
-              "Use the binary for check-draft only. The findings file is the only file you may "
-              "write. Every run of the script that exits 0 is also saved for you, with its output unchanged, "
+              "Do not run the binary's check-draft yourself. The findings file and the draft file named "
+              "below are the only files you may write. Every run of the script that exits 0 is also saved for you, with its output unchanged, "
               "so cite evidence only from the script's output, by its evidence_id and locator. "
               f"To check the findings run `{kb_checker}` with no arguments: it runs check-findings with every "
               "saved output, which verifies those evidence citations. ")
         how = (f"Run the binary only as `cd repo` and then `{binary} <command>`. ")
         check = f"Run `{kb_checker}` from `repo/` and fix every problem until it exits 0. "
+        if draft and kb_draft_checker:
+            check += (f"Write the code review draft with the Write tool to `{draft}`, which exists and is empty: "
+                      f"overwrite it. Then run `{kb_draft_checker}` from `repo/` with no arguments: it runs "
+                      "check-draft on that file with every saved output, and fix the draft until it exits 0. Do "
+                      "not make other files for this check. ")
     else:
         kb = ""
         check = f"Run `{binary} check-findings {findings}` from `repo/` and fix every problem until it exits 0. "
@@ -395,7 +401,8 @@ def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Pa
 
 
 def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_script: Path | None = None,
-                      kb_checker: Path | None = None) -> list[str]:
+                      kb_checker: Path | None = None, draft: Path | None = None,
+                      kb_draft_checker: Path | None = None) -> list[str]:
     """Write access is an `Edit` rule (Claude Code matches every file write against `Edit` rules,
     never `Write` ones). `review` and `check-findings` are pinned to the exact command; `cd` into
     `repo/` needs no rule inside the working folder."""
@@ -416,19 +423,27 @@ def rcr_allowed_tools(binary: Path, findings: Path, base: str, head: str, kb_scr
         # command: the reviewer cannot pass any argument to it. Its path is a plain word (checked before the
         # run), so no quoting is involved. Not yet tried with a real Claude Code.
         pinned += [f"Bash({spelled})" for spelled in spellings(kb_checker)]
+    if kb_draft_checker:
+        # The same for the draft: `check-draft` takes one `--kb` file a call, so the wrapper runs it once per
+        # saved output on the fixed draft file, with --kind review and the case's head and base baked in.
+        pinned += [f"Bash({spelled})" for spelled in spellings(kb_draft_checker)]
     write = [f"Edit(/{spelled})" for spelled in spellings(findings)]
+    if draft:
+        write += [f"Edit(/{spelled})" for spelled in spellings(draft)]
     return [*ALLOWED_TOOLS, *pinned, *loose, *write]
 
 
 def rcr_command(model: str, denied: list[str], prompt: str, binary: Path, findings: Path, base: str,
-                head: str, kb_script: Path | None = None, kb_checker: Path | None = None) -> list[str]:
+                head: str, kb_script: Path | None = None, kb_checker: Path | None = None,
+                draft: Path | None = None, kb_draft_checker: Path | None = None) -> list[str]:
     return [
         "claude", "-p", prompt,
         "--model", model,
         "--setting-sources", "project",
         "--strict-mcp-config",
         "--system-prompt", RCR_KB_SYSTEM if kb_script else RCR_SYSTEM,
-        "--allowedTools", *rcr_allowed_tools(binary, findings, base, head, kb_script, kb_checker),
+        "--allowedTools", *rcr_allowed_tools(binary, findings, base, head, kb_script, kb_checker, draft,
+                                          kb_draft_checker),
         # Deny rules win over allow rules, and an Edit or Write deny rule also blocks the one
         # findings path, so those three are left out; in print mode a tool the allow list does not
         # name is refused anyway.
@@ -589,7 +604,7 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
         hint = "; the corpus freezes the rcr guideline, use --reviewer rcr" if not rcr else ""
         raise ValueError(f"the case freezes {frozen['guideline_version']}, this reviewer is {version}{hint}")
 
-    findings = None
+    findings = draft = None
     kb = bool(rcr) and prepared["setup"] == "kb"
     if kb != bool(rcr and rcr[2]):
         raise ValueError(f"the {prepared['setup']} setup does not match the tools the run was set up with")
@@ -625,17 +640,26 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
                 raise ValueError(f"{session.script} goes into shell commands, so it may hold only "
                                  "letters, digits and ._+-/ characters; pass --work with such a path")
             checker = session.write_checker(rcr_binary, findings)
-            if not all(is_shell_word(str(p)) for p in [*spellings(checker), *spellings(session.out_dir)]):
+            # The draft the reviewer writes for check-draft: empty and private like the findings file, in
+            # the same folder.
+            fd, name = tempfile.mkstemp(prefix=f"{work.name}.draft.", dir=work.parent)
+            os.close(fd)
+            draft = Path(name)
+            drafter = session.write_draft_checker(rcr_binary, draft, head, base)
+            if not all(is_shell_word(str(p)) for p in [*spellings(checker), *spellings(drafter),
+                                                       *spellings(draft), *spellings(session.out_dir)]):
                 raise ValueError(f"{checker} goes into shell commands, so it may hold only "
                                  "letters, digits and ._+-/ characters; pass --work with such a path")
-            prompt = rcr_prompt(rcr_binary, base, head, findings, session.script, checker)
+            prompt = rcr_prompt(rcr_binary, base, head, findings, session.script, checker, draft, drafter)
             command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script,
-                                  checker)
+                                  checker, draft, drafter)
             return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr,
                                  findings, session.env, session.used, session.saved)
     finally:
         if findings is not None:
             findings.unlink(missing_ok=True)
+        if draft is not None:
+            draft.unlink(missing_ok=True)
 
 
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings,
@@ -981,7 +1005,22 @@ def self_test_wrap(refused) -> None:
     assert f"run `{checker}` with no arguments" in prompt and f"Run `{checker}` from `repo/`" in prompt, prompt
     assert f"check-findings {findings}" not in prompt, "a kb run must not be told to run plain check-findings"
     assert "2.json" not in prompt and "call order" not in prompt, prompt
-    assert "binary for map" not in prompt and "binary for check-draft only" in prompt, prompt
+    assert "binary for map" not in prompt and "binary for check-draft only" not in prompt, prompt
+    draft, drafter = Path("/tmp/w.draft.1"), Path("/tmp/kb-baseline-kb.x/bin/check-kb-draft")
+    with_draft = rcr_allowed_tools(binary, findings, "b" * 40, "h" * 40, script, checker, draft, drafter)
+    extra = [t for t in with_draft if t not in kb_allowed]
+    assert extra == [*(f"Bash({p})" for p in spellings(drafter)), *(f"Edit(/{p})" for p in spellings(draft))], extra
+    assert extra[0] == "Bash(/tmp/kb-baseline-kb.x/bin/check-kb-draft)" and len(extra) == 2 * len(spellings(draft))
+    assert not any("--kb" in t or ":*)" in t and "check-kb" in t for t in with_draft), "exact rules only"
+    assert "Edit(//tmp/w.findings.1)" in with_draft, "the findings rule stays"
+    assert [t for t in with_draft if t not in extra] == kb_allowed, "nothing else changes"
+    prompt = rcr_prompt(binary, "b" * 40, "h" * 40, findings, script, checker, draft, drafter)
+    assert f"Write the code review draft with the Write tool to `{draft}`" in prompt, prompt
+    assert f"run `{drafter}` from `repo/` with no arguments" in prompt and "until it exits 0" in prompt, prompt
+    assert f"Run `{checker}` from `repo/`" in prompt and "Do not run the binary's check-draft" in prompt, prompt
+    assert "check-draft --kb" not in prompt and "mktemp" not in prompt, prompt
+    assert rcr_prompt(binary, "b" * 40, "h" * 40, findings, script, checker) == \
+        rcr_prompt(binary, "b" * 40, "h" * 40, findings, script, checker, draft), "both or neither"
     plain = rcr_prompt(binary, "b" * 40, "h" * 40, findings)
     assert f"Run `{binary} check-findings {findings}` from `repo/`" in plain and "check-kb-findings" not in plain
     command = rcr_command("m", ["Read(~/**)"], "p", binary, findings, "b" * 40, "h" * 40)
@@ -1286,6 +1325,9 @@ def self_test_kb() -> None:
         kbok = [c for c in checks if c[0] == "--kb"]
         assert len(kbok) == 1 and len(kbok[0]) == 3 and kbok[0][1].endswith("/kb-out/1.json"), checks
         assert any("check-kb-findings)" in a for argv in argvs for a in argv), "the wrapper rule is allowed"
+        assert sum(any("bin/check-kb-draft)" in a for a in argv) for argv in argvs) == 3, "a rule in each run"
+        assert sum(any(".draft." in a and a.startswith("Edit(") for a in argv) for argv in argvs) == 3, argvs
+        assert not list(parent.glob("*.draft.*")), "the draft file is removed after the run"
         assert "kbok" not in kbok[0][1] and kbok[0][2].count(".findings.") == 1, kbok
         assert not Path(kbok[0][1]).exists(), "saved outputs go with the private folder"
         assert not list(root.glob("**/.*.tmp"))

@@ -350,6 +350,20 @@ class KbSession:
         path.chmod(0o755)
         return path
 
+    def write_draft_checker(self, binary: Path, draft: Path, head: str, base: str) -> Path:
+        """The no-argument wrapper the reviewer runs to check its code review draft: `check-draft --kind review
+        --head <head> --base <base> --kb <saved output> <draft>`, once per saved output in number order, because
+        `check-draft` takes one `--kb` file a call. It runs every check and exits with the status of the last
+        one that failed, so the reviewer sees all the problems at once. While nothing is saved it runs plain
+        `check-draft` without `--kb`, as repo-context-review's references/kb.md says for a run with no saved
+        output. The files are looked up when it runs, so one exact rule covers any number of outputs."""
+        path = self.script.parent / DRAFT_CHECKER
+        path.write_text(DRAFT_CHECKER_BODY.format(
+            saved=shlex.quote(str(self.out_dir)), binary=shlex.quote(str(binary)), draft=shlex.quote(str(draft)),
+            head=shlex.quote(head), base=shlex.quote(base)), encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
     def saved(self) -> list[Path]:
         """The outputs the shim kept, in call order (`1.json`, `2.json`, ...)."""
         found = [p for p in self.out_dir.glob("*.json") if p.stem.isdecimal()]
@@ -372,6 +386,19 @@ while [ -e {saved}/$n.json ]; do
   n=$((n + 1))
 done
 exec {binary} check-findings "$@" {findings}
+"""
+DRAFT_CHECKER = "check-kb-draft"
+DRAFT_CHECKER_BODY = """#!/bin/sh
+status=0
+n=1
+while [ -e {saved}/$n.json ]; do
+  {binary} check-draft --kind review --head {head} --base {base} --kb {saved}/$n.json {draft} || status=$?
+  n=$((n + 1))
+done
+if [ "$n" -eq 1 ]; then
+  exec {binary} check-draft --kind review --head {head} --base {base} {draft}
+fi
+exit "$status"
 """
 SAVED = "kb-out"
 # The call counts only when the real script ran and exited 0, so a script that cannot start does not.
@@ -579,6 +606,28 @@ def self_test_session(root: Path) -> None:
         want = f"check-findings --kb {session.out_dir}/1.json --kb {session.out_dir}/2.json /w/findings\n"
         assert (done.returncode, done.stdout) == (3, want), done
         assert checker.parent == session.script.parent and mode(checker) == 0o755
+        # The draft wrapper runs check-draft once per saved output (it takes one --kb a call), all of them,
+        # and gives the last failing status; with nothing saved it runs plain check-draft.
+        draft_head, draft_base = "h" * 40, "b" * 40
+        fake_bin.write_text('#!/bin/sh\necho "$@"\ncase "$*" in *1.json*) exit 3;; *2.json*) exit 5;; esac\n',
+                            encoding="utf-8")
+        drafter = session.write_draft_checker(fake_bin, Path("/w/draft.md"), draft_head, draft_base)
+        done = subprocess.run([str(drafter)], capture_output=True, text=True, check=False)
+        line = f"check-draft --kind review --head {draft_head} --base {draft_base}"
+        want = (f"{line} --kb {session.out_dir}/1.json /w/draft.md\n{line} --kb {session.out_dir}/2.json /w/draft.md\n")
+        assert (done.returncode, done.stdout) == (5, want), done
+        assert drafter.parent == session.script.parent and mode(drafter) == 0o755
+        fake_bin.write_text('#!/bin/sh\necho "$@"\ncase "$*" in *1.json*) exit 3;; esac\n', encoding="utf-8")
+        done = subprocess.run([str(drafter)], capture_output=True, text=True, check=False)
+        assert done.returncode == 3, "a later passing check does not hide an earlier failure"
+        fake_bin.write_text('#!/bin/sh\necho "$@"\ncase "$*" in *--kb*) ;; *) exit 4;; esac\n', encoding="utf-8")
+        moved = session.root / "moved"
+        session.out_dir.rename(moved)
+        session.out_dir.mkdir(mode=0o700)
+        done = subprocess.run([str(drafter)], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout) == (4, f"{line} /w/draft.md\n"), done
+        session.out_dir.rmdir()
+        moved.rename(session.out_dir)
         # A save that fails keeps the real exit status and says so on standard error.
         real.write_text(f"#!/bin/sh\nchmod 500 {session.out_dir}\necho out\n", encoding="utf-8")
         done = subprocess.run([str(session.script)], capture_output=True, text=True, check=False)
