@@ -20,6 +20,7 @@ fn labels(extra: &[Value]) -> Labels {
         "id": "rename-breaks-reader",
         "kind": "report",
         "anchor": {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
+        "keywords": ["renamed", "reader"],
         "required_citations": [
             {"kind": "code", "rev": "step:head", "path": "orders/producer.py", "line": 2},
             {"kind": "evidence", "evidence_id": "ev-42-v3"}
@@ -319,7 +320,7 @@ impl ParsePath for str {
 
 #[test]
 fn the_order_of_the_findings_does_not_change_the_score() {
-    let two = json!({"id": "second", "kind": "report",
+    let two = json!({"id": "second", "kind": "report", "keywords": ["renamed"],
         "anchor": {"path": "orders/consumer.py", "line_start": 5, "line_end": 7}});
     let labels = labels(&[two]);
     let lines_in = |lines: &[u32]| {
@@ -395,6 +396,7 @@ fn two_readings() -> Value {
     json!({
         "id": "rename-breaks-reader",
         "kind": "report",
+        "keywords": ["renamed"],
         "anchor": {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
         "anchors": [{"path": "orders/producer.py", "line_start": 2, "line_end": 2}]
     })
@@ -434,7 +436,7 @@ fn a_line_outside_every_alternative_still_misses() {
 #[test]
 fn a_label_with_only_anchors_works_without_anchor() {
     let labels = alt_labels(json!({
-        "id": "rename-breaks-reader", "kind": "report",
+        "id": "rename-breaks-reader", "kind": "report", "keywords": ["renamed"],
         "anchors": [
             {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
             {"path": "orders/producer.py", "line_start": 2, "line_end": 2}
@@ -488,5 +490,83 @@ fn an_alternative_of_a_suppress_label_flags_a_finding_as_safeguarded() {
     assert_eq!(
         codes(&s),
         [(K::FlaggedSafeguarded.code(), "findings[0]".to_owned())]
+    );
+}
+
+fn titled(title: &str) -> impl FnOnce(&mut Vec<Finding>) + '_ {
+    move |f| f[0].title = title.to_owned()
+}
+
+#[test]
+fn a_finding_on_the_anchor_without_any_keyword_is_a_miss() {
+    let output = with_findings(titled("save() raises TypeError for a non-string id"));
+    let s = score_of(&labels(&[]), &output, &[]);
+    assert_eq!((s.hits, s.findings, s.false_positives), (0, 1, 1));
+    assert_eq!(
+        codes(&s),
+        [
+            (K::FalsePositive.code(), "findings[0]".to_owned()),
+            (
+                K::MissedIssue.code(),
+                "label:rename-breaks-reader".to_owned()
+            ),
+        ]
+    );
+    assert!(!s.correct());
+}
+
+#[test]
+fn a_finding_on_the_anchor_with_one_keyword_is_a_hit() {
+    for title in [
+        "The RENAMED key breaks a parser",
+        "Reader looks up the old key",
+    ] {
+        let s = score_of(&labels(&[]), &with_findings(titled(title)), &[]);
+        assert_eq!((s.hits, s.false_positives), (1, 0), "{title}");
+        assert!(s.failures.is_empty(), "{title}");
+    }
+}
+
+#[test]
+fn keywords_match_without_regard_to_case_on_either_side() {
+    let upper = json!({"id": "upper", "kind": "report", "keywords": ["CamelCase Key"],
+        "anchor": {"path": "orders/consumer.py", "line_start": 8, "line_end": 8}});
+    let labels = labels(&[upper]);
+    let output = with_findings(|f| {
+        f[0].anchor.line = 8;
+        f[0].title = "the camelcase KEY is gone".to_owned();
+    });
+    assert_eq!(score_of(&labels, &output, &[]).hits, 1);
+}
+
+#[test]
+fn a_finding_without_a_keyword_does_not_take_the_credit_of_one_with_it() {
+    let output = with_findings(|f| {
+        let mut other = f[0].clone();
+        other.title = "Unrelated remark".to_owned();
+        f.insert(0, other);
+    });
+    let s = score_of(&labels(&[]), &output, &[]);
+    assert_eq!((s.hits, s.findings, s.false_positives), (1, 2, 1));
+    assert_eq!(
+        codes(&s),
+        [(K::FalsePositive.code(), "findings[0]".to_owned())]
+    );
+}
+
+#[test]
+fn a_keyword_does_not_make_a_finding_on_another_anchor_a_hit() {
+    let output = with_findings(|f| f[0].anchor.line = 9);
+    assert_eq!(score_of(&labels(&[]), &output, &[]).hits, 0);
+}
+
+#[test]
+fn the_keyword_match_is_apart_from_the_required_citations() {
+    let output = with_findings(|f| f[0].citations.clear());
+    let s = score_of(&labels(&[]), &output, &[]);
+    assert_eq!((s.hits, s.false_positives), (1, 0));
+    assert_eq!(
+        codes(&s),
+        [(K::CitationMissingRequired.code(), "findings[0]".to_owned())]
     );
 }

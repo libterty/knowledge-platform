@@ -5,6 +5,7 @@
     {
       "id": "caller-misses-region",
       "kind": "report",
+      "keywords": ["region", "price_quote", "alias"],
       "anchor": {
         "path": "billing/checkout.py",
         "line_start": 5,
