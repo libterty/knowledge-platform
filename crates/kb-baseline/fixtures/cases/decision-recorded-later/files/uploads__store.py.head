@@ -12,6 +12,7 @@ class LocalDisk:
         if len(data) > self.MAX_BYTES:
             raise ValueError("upload is larger than 10 MiB")
         os.makedirs(self.root, exist_ok=True)
+        # The client name is not used: stored names carry no client data.
         path = os.path.join(self.root, uuid.uuid4().hex)
         with open(path, "xb") as f:
             f.write(data)
