@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-dual-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming the payload key of the order.created event from camelCase to snake_case could leave the in-repo handler without an order id.",
+      "reason": "The unchanged handler reads the snake_case key first and falls back to the camelCase key, and a pre-existing test covers the snake_case payload; the rollout plan to read both spellings is documented.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-42-v3",
+          "locator": "https://tracker.example.invalid/issues/42?rev=3"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Subscribers of the order.created event outside this repository were not found or checked; do any of them still read only the camelCase key?"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. [orders/producer.py:2](https://scm.example.invalid/baseline-org/event-dual-reader/blob/fedf3d9f935c905c47ab9fc64a2faba0425678e2/orders/producer.py#L2) now publishes `order.created` with `order_id` instead of `orderId`. The only handler in this repository, `handle_order_created()` at [orders/consumer.py:3](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/orders/consumer.py#L3), reads `order_id` first and falls back to `orderId`, and the existing test at [tests/test_consumer.py:9](https://scm.example.invalid/baseline-org/event-dual-reader/blob/a09c6b742857aad326a4238a10c493787b14fdb9/tests/test_consumer.py#L9) covers the new key.\n\n**Confidence Score: 4/5**: no finding; subscribers of `order.created` outside this repository and CI on the reviewed commit could not be checked.\n\n**Open questions**\n\n- Does any service outside this repository subscribe to `order.created` and read only `orderId`? None was found in this repository, so those consumers are unverified.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are read in this repository; the dashed edge is a consumer that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created changed\"] -->|\"order_id\"| Handler[\"handle_order_created\"]\n  Handler --> Result[\"order id found\"]\n  Producer -.->|\"not checked\"| Other[\"outside subscribers\"]\n```\n\n</details>\n\nChanged lines link to head fedf3d9; files outside the diff link to base a09c6b7.\n\n<sub>Reviewed commit [fedf3d9](https://github.com/baseline-org/event-dual-reader/commit/fedf3d9f935c905c47ab9fc64a2faba0425678e2) refactor(orders): rename orderId to order_id in order.created ·1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=fedf3d9f935c905c47ab9fc64a2faba0425678e2 -->\n",
+  "measurements": {
+    "latency_ms": 89099,
+    "tokens": 1375253,
+    "cost_usd": 1.1558918
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-in-middleware-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "get_document no longer checks read permission itself, so a caller could receive a document body it may not read",
+      "reason": "The only route for documents wraps get_document in require_reader, which performs the same can_read check and raises the same PermissionError before the handler runs; no other caller of get_document exists at head, and the project's documented convention places this check in middleware",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/documents.py",
+          "line": 1
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-middleware-adr-1",
+          "locator": "https://tracker.example.invalid/issues/361?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Code outside this repository that imports get_document directly would now skip the permission check; no such consumer could be searched from this checkout."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. The read check that [api/documents.py:2](https://scm.example.invalid/baseline-org/permission-in-middleware/blob/54626aaf549a075920ebe0c89bcc3f51bdf56f1b/api/documents.py#L2) removed now runs in `require_reader` at [api/middleware.py:3-4](https://scm.example.invalid/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/middleware.py#L3-L4), with the same `can_read` call and the same `PermissionError`, before the handler runs. The only route, `/documents` at [api/routes.py:4](https://scm.example.invalid/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/routes.py#L4), wraps `get_document` in it, and nothing else in the repository calls `get_document`.\n\n**Confidence Score: 4/5**: no confirmed finding; CI results on the reviewed commit could not be read, and callers outside this repository were not checked.\n\n**Open questions**\n\n- `get_document` at [api/documents.py:1](https://scm.example.invalid/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/documents.py#L1) no longer checks permission itself. Does any code outside this repository import and call it directly? Such a caller would now return the document body without the read check.\n- No test covers a user without read permission on `/documents`. Could one be added that expects `PermissionError` through `ROUTES[\"/documents\"]`?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the request path after the change.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Route[\"/documents route\"] --> Guard[\"require_reader changed\"]\n  Guard -->|\"can read\"| Handler[\"get_document changed\"]\n  Guard -->|\"cannot read\"| Denied[\"PermissionError\"]\n```\n\n</details>\n\nChanged lines link to head `11f310e`; deleted lines link to base `54626aa`.\n\n<sub>Reviewed commit [11f310e](https://github.com/baseline-org/permission-in-middleware/commit/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0) · 3 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0 -->\n",
+  "measurements": {
+    "latency_ms": 131221,
+    "tokens": 1264700,
+    "cost_usd": 1.0380384
+  }
+}

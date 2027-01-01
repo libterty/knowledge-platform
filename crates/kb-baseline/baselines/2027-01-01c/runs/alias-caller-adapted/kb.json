@@ -1,0 +1,79 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-adapted",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-alias-caller-adapted-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "pricing.quote now requires a region argument, so a caller that still passes only items and currency would raise a TypeError",
+      "reason": "The only caller, checkout total, imports the compat adapter under the alias price_quote; the adapter keeps its two-argument signature and now forwards the default region us, whose tax rate is zero, and checkout reads only the subtotal key, so its result is unchanged. A tracker note records that the adapter is meant to keep the two-argument form.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 7
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-compat-note-1",
+          "locator": "https://tracker.example.invalid/issues/311?rev=1"
+        }
+      ]
+    },
+    {
+      "concern": "An unknown region raises KeyError in the tax lookup",
+      "reason": "No caller in the repository passes a region other than the adapter constant us, which is a key of the tax table.",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 6
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. `pricing.quote()` now requires a `region` argument ([billing/pricing.py:4](https://scm.example.invalid/baseline-org/alias-caller-adapted/blob/8f6b996ca8919071ea9f22132e5fb6411fae19b6/billing/pricing.py#L4)), but its only caller in the repository, `total()` in [billing/checkout.py:5](https://scm.example.invalid/baseline-org/alias-caller-adapted/blob/d3c41ef5e3ca9abc70cd9fea4730de52baa37027/billing/checkout.py#L5), reaches it through the adapter imported as `price_quote`. The adapter keeps its two-argument signature and passes `DEFAULT_REGION` (`\"us\"`) at [billing/compat.py:7](https://scm.example.invalid/baseline-org/alias-caller-adapted/blob/8f6b996ca8919071ea9f22132e5fb6411fae19b6/billing/compat.py#L7). `REGION_TAX[\"us\"]` is `0.0` ([billing/pricing.py:1](https://scm.example.invalid/baseline-org/alias-caller-adapted/blob/8f6b996ca8919071ea9f22132e5fb6411fae19b6/billing/pricing.py#L1)), and checkout reads only `\"subtotal\"`, so the checkout total stays the same.\n\n**Confidence Score: 4/5**: no confirmed finding and the one caller was traced; CI on the reviewed commit could not be read.\n\n**Open questions**\n\n- Code outside this repository could call `quote()` in `billing/pricing.py` directly with only items and currency; after this change such a call should fail because `region` has no default. Are there such callers, or is the adapter in `billing/compat.py` the only supported entry point?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that work as before; no edge has a finding.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Checkout[\"checkout total()\"] -->|\"price_quote alias\"| Compat[\"compat quote() changed\"]\n  Compat -->|\"region us\"| Pricing[\"pricing quote() changed\"]\n  Pricing -->|\"subtotal, tax 0\"| Checkout\n```\n\n</details>\n\nChanged lines link to head `8f6b996`; files outside the diff link to base `d3c41ef`.\n\n<sub>Reviewed commit [8f6b996](https://github.com/baseline-org/alias-caller-adapted/commit/8f6b996ca8919071ea9f22132e5fb6411fae19b6) Add a regional tax to quote · 2 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=8f6b996ca8919071ea9f22132e5fb6411fae19b6 -->\n",
+  "measurements": {
+    "latency_ms": 121775,
+    "tokens": 1211375,
+    "cost_usd": 1.0829498000000002
+  }
+}

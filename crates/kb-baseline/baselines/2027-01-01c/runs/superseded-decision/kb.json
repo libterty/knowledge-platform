@@ -1,0 +1,64 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "superseded-decision",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-superseded-decision-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "save() moves session data from the database into the shared in-memory cache, reversing the current decision that put sessions in the database and kept them out of the cache",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 11
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-adr-14",
+          "locator": "https://tracker.example.invalid/issues/adr-14?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No caller of save() or reader of the stored sessions exists in the repository, so which consumers lose sessions that were in the database cannot be checked here."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Sessions are no longer written to the database <code>Correctness</code></summary>\n\n[sessions/store.py:1-2](https://scm.example.invalid/baseline-org/superseded-decision/blob/82032ef4e37e3051e610da84b8b2820340ced456/sessions/store.py#L1-L2), replacing [sessions/store.py:2 (base)](https://scm.example.invalid/baseline-org/superseded-decision/blob/71b9b8fc038dcc0db9fe4e27d3d422c4c022682e/sessions/store.py#L2)\n\nAfter this commit, a call to `save` puts the session under the key `\"session:\" + session.id` in the shared cache instead of inserting it into the `sessions` table, so no session reaches the database any more. The change also removes `Database` and its `db` instance ([sessions/store.py:10-21 (base)](https://scm.example.invalid/baseline-org/superseded-decision/blob/71b9b8fc038dcc0db9fe4e27d3d422c4c022682e/sessions/store.py#L10-L21)) and adds `SharedCache` with the module-level `cache` ([sessions/store.py:4-11](https://scm.example.invalid/baseline-org/superseded-decision/blob/82032ef4e37e3051e610da84b8b2820340ced456/sessions/store.py#L4-L11)). The commit subject calls this a performance change, but it moves where session data lives: session data now sits in a store shared with other keys, and the database no longer holds it. Please keep sessions in the database, or confirm with the owners of session storage that moving session data into the shared cache is intended before merging.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nsave() in sessions/store.py now writes session data to the shared cache instead of the sessions table in the database, so sessions are no longer stored in the database and session data lands in the shared cache.\n\nFocus lines\n- sessions/store.py[1-2]\n- sessions/store.py[4-11]\n- sessions/store.py[2] (deleted, base)\n\nRecommended fix\nRestore the database write in save() (db.insert(\"sessions\", session.id, session.data)) and the Database class, and do not write session data to the shared cache. Add a test that calls save() and checks that the session is in the sessions table and that no \"session:\" key is in the shared cache.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**\n\nOne Medium finding on where session data is stored; no caller of `save` or reader of stored sessions exists in the repository to trace further.\n\n**Open questions**\n\n- Nothing in the repository calls `save` or reads stored sessions, so which consumers would lose sessions that used to be in the database cannot be checked here. Which services read sessions, and from which store?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls and writes in the code at the reviewed commit; the dashed edge is the write the change removes.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  A[\"save session\"] -->|changed| B[\"shared cache\"]\n  A -.->|removed| C[\"sessions table\"]\n  B --> D[\"Medium: session data in cache\"]\n```\n\n</details>\n\nChanged lines link to head 82032ef; deleted lines link to base 71b9b8f.\n\n<sub>Reviewed commit [82032ef](https://github.com/baseline-org/superseded-decision/commit/82032ef4e37e3051e610da84b8b2820340ced456) perf(sessions): keep sessions in the shared cache · 1 file</sub>\n\n<!-- repo-context-review review sha=82032ef4e37e3051e610da84b8b2820340ced456 -->\n",
+  "measurements": {
+    "latency_ms": 136362,
+    "tokens": 1654072,
+    "cost_usd": 1.2411841999999997
+  }
+}

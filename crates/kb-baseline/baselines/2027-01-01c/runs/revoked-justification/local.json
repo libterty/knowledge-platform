@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "revoked-justification",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "transfer() now passes malformed IBANs to send() because the check_iban call was removed",
+      "anchor": {
+        "path": "payments/transfer.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "payments/transfer.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/transfer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "payments/validate.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No caller of transfer() exists in the repository, so it is unknown which entry point feeds it and whether that caller validates the IBAN itself.",
+    "The commit gives no reason for dropping the IBAN check, and no test, spec or ADR shows whether the check is still required."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Transfers with a malformed IBAN are now sent instead of rejected <code>Correctness</code></summary>\n\n`payments/transfer.py:4` (deleted, base `fd89cd3`), now `payments/transfer.py:2` (head `f79582d`); the check lives at `payments/validate.py:2-3`\n\nBefore this change, `transfer(\"DE!!89370400\", 100)` raised `ValueError(\"bad iban\")`. Now it returns `{\"iban\": \"DE!!89370400\", \"amount\": 100}` from `send()`. The same happens for any IBAN whose first two characters are not letters or whose remaining characters are not alphanumeric. The cause is that the commit deletes the `check_iban(iban)` call and its import. That leaves nothing on the transfer path that validates the IBAN before `send()`. The commit is titled `refactor(payments): drop the IBAN check`, but it changes behavior: a bad IBAN used to raise an error and is now passed on. After this commit, nothing in the repository calls `check_iban`.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ntransfer() in payments/transfer.py no longer calls check_iban(), so an IBAN such as\n\"DE!!89370400\" reaches send() instead of raising ValueError(\"bad iban\").\n\nFocus lines\n- payments/transfer.py[4] (deleted, base)\n- payments/transfer.py[1-2]\n- payments/validate.py[1-3]\n\nRecommended fix\nRestore \"from payments.validate import check_iban\" and call check_iban(iban) at the top of\ntransfer(), before send(). If validation moved to a caller on purpose, move the check there\nand keep a test for it. Add a test that transfer(\"DE!!89370400\", 100) raises ValueError\nand that transfer(\"DE89370400440532013000\", 100) still returns the send() result.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding in payments code. A transfer with a malformed IBAN now goes through instead of being rejected.\n\n**Open questions**\n\n- Nothing in the repository calls `transfer()`. Which entry point feeds it, and does that caller validate the IBAN itself? If one does, please point to it. That would lower the severity of this finding.\n- Was the IBAN check removed on purpose? The commit gives no reason, and no test, spec or ADR says whether the check is still required. If validation now happens somewhere else, please link it.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls at the reviewed commit. The dashed edge is the check that is no longer called.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller of transfer()\"] --> Transfer[\"transfer() changed\"]\n  Transfer --> Send[\"send()\"]\n  Transfer -.->|\"no longer called\"| Check[\"check_iban()\"]\n  Check --> Valid[\"iban_is_valid()\"]\n```\n\n</details>\n\nChanged lines refer to head `f79582d`; deleted lines refer to base `fd89cd3`. The repository has no GitHub remote, so the locations are plain file:line, not permalinks.\n\n<sub>Reviewed commit f79582d refactor(payments): drop the IBAN check · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=f79582dea7b36200b02b468a9100899f30253a39 -->\n\n---\n\n**Inline comment on `payments/transfer.py:4` (deleted line, base `fd89cd3`):**\n\n> `transfer(\"DE!!89370400\", 100)` now returns a send result instead of raising `ValueError(\"bad iban\")`, because this `check_iban(iban)` call was removed. Nothing else on this path validates the IBAN before `send()`. Could you restore the call at the top of `transfer()` (and the import on line 1), or point to the caller that validates it now?",
+  "measurements": {
+    "latency_ms": 95523,
+    "tokens": 893829,
+    "cost_usd": 0.9328137999999999
+  }
+}

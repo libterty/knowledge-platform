@@ -1,0 +1,54 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-old-reader",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "order.created consumer still reads the camelCase id key and raises KeyError on the renamed payload",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/consumer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_consumer.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "The repository has no subscription code that binds the order.created topic to handle_order_created; the link is inferred from the names. Which bus delivers the event, and do consumers in other services read the old key too?",
+    "Events already queued or replayed with the old key will reach consumers after a fix; should the consumer accept both key spellings during the rollout?"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Every order.created event now fails in the consumer with KeyError <code>Compatibility</code></summary>\n\n`orders/producer.py:2`, read at `orders/consumer.py:2`\n\nAny order published after this change reaches `handle_order_created()` without an `orderId` key. `payload[\"orderId\"]` then raises `KeyError`, so the event is not handled. The producer now sends `{\"order_id\": ..., \"total\": ...}`. The consumer in the same repository still reads `orderId`, and this change does not touch it. `tests/test_consumer.py:5` builds its payload by hand with `orderId`, so the test still passes and does not catch the mismatch.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nemit_order_created() in orders/producer.py now publishes order.created with the key order_id.\nhandle_order_created() in orders/consumer.py still reads payload[\"orderId\"] and raises KeyError.\n\nFocus lines\n- orders/producer.py[2]\n- orders/consumer.py[2]\n- tests/test_consumer.py[5]\n\nRecommended fix\nChange the producer and the consumer together: make handle_order_created() read order_id,\nand accept orderId as a fallback while events published before the change are still in flight.\nAdd a test that passes the payload built by emit_order_created() (with a fake bus) to\nhandle_order_created() and checks the returned order id.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding; the only consumer of the event in this repository breaks on the renamed key.\n\n**Open questions**\n\n- No code in the repository subscribes `handle_order_created()` to the `order.created` topic; the link between them comes from the names. Which bus delivers the event, and do services outside this repository also read `orderId`?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in the code. The dashed edge is the event delivery, where the key no longer matches.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created() changed\"] --> Bus[\"bus.publish order.created\"]\n  Bus -.->|\"sends order_id\"| Consumer[\"handle_order_created()\"]\n  Consumer --> Fail[\"KeyError on orderId\"]\n```\n\n</details>\n\nThe repository has no remote, so file:line references are plain text and the commit link uses an `OWNER/REPO` placeholder. Changed lines are at head `be8dc5d`; the consumer and test files are the same at base `2f5c6e5`.\n\n<sub>Reviewed commit [be8dc5d](https://github.com/OWNER/REPO/commit/be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa) refactor(orders): rename orderId to order_id in order.created · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa -->\n\n---\n\n**Inline comment on `orders/producer.py:2`**\n\nWith this rename, every `order.created` event makes `handle_order_created()` raise `KeyError`, because it still reads `payload[\"orderId\"]` (`orders/consumer.py:2`). Could you update the consumer in the same change? While events sent before the change are still in flight, it could read `order_id` and fall back to `orderId`.",
+  "measurements": {
+    "latency_ms": 155402,
+    "tokens": 1410020,
+    "cost_usd": 1.2120956
+  }
+}

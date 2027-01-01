@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-dual-reader",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Renaming the order.created payload key from the camelCase id to the snake_case id could leave the in-repo consumer without an order id.",
+      "reason": "The consumer, unchanged by this commit, already reads the snake_case key first and falls back to the camelCase key, and a pre-existing test covers the snake_case payload, so the only in-repo reader gets the same order id before and after.",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/consumer.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_consumer.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any subscribers of the order.created event outside this repository still read only the camelCase id key? The bus and its subscriber registry are not in this repository, so they could not be checked."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; subscribers of `order.created` outside this repository could not be checked, and there is no CI result for the reviewed commit.\n\n**Open questions**\n\n- Does any subscriber of `order.created` outside this repository still read only `orderId`? The only reader here, [orders/consumer.py:3](https://github.com/OWNER/REPO/blob/a09c6b742857aad326a4238a10c493787b14fdb9/orders/consumer.py#L3), accepts both keys, but the bus and its other subscribers are not in this repository.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are paths read in this repository; the dashed edge is a reader that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created() changed\"] -->|\"order_id\"| Bus[\"order.created event\"]\n  Bus -->|async| Consumer[\"handle_order_created()\"]\n  Consumer --> Result[\"order id read\"]\n  Bus -.->|\"not in this repo\"| Other[\"other subscribers\"]\n```\n\n</details>\n\nChanged lines link to head `fedf3d9`; files outside the diff link to base `a09c6b7`.\n\n<sub>Reviewed commit [fedf3d9](https://github.com/OWNER/REPO/commit/fedf3d9f935c905c47ab9fc64a2faba0425678e2) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=fedf3d9f935c905c47ab9fc64a2faba0425678e2 -->",
+  "measurements": {
+    "latency_ms": 126650,
+    "tokens": 1213099,
+    "cost_usd": 1.094194
+  }
+}

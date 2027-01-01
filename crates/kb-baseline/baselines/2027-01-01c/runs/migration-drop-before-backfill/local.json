@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "Migration 0002 drops legacy_status before the backfill that reads it, so the backfill fails and the old status values are lost",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "The repository holds no migration runner or database driver, so it is unknown whether upgrade() runs inside a transaction that would undo the column drop when the backfill statement fails."
+  ],
+  "gaps": [],
+  "outward_draft": "Migration 0002 should not merge as written. It drops `legacy_status` and then runs a backfill that reads that column, so the migration fails on every run and the old status values can be lost. The findings file passed `check-findings` with no problems. The drafts were not checked with `check-draft`, because you asked me to write only the findings file. Nothing was posted: there is no PR, and the repository has no remote. The file:line references below are plain text, not links. No subagent reviewed the diagram and no rendered page was checked.\n\n### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Migration 0002 drops <code>legacy_status</code> before the backfill that reads it <code>Correctness</code></summary>\n\n`db/migrations/0002_replace_status.py:2-3`. The column comes from `db/migrations/0001_create_orders.py:2`.\n\nRunning the migration on any `orders` table fails at line 3. Line 2 has already dropped `legacy_status`, so the backfill names a column that no longer exists. This blocks the migration and every migration after it.\n\nWhat happens to the data depends on the migration runner:\n- **If `upgrade()` does not run inside a transaction**, or the database commits DDL on its own, the drop stays. The `legacy_status` value of every order is then lost for good. The rows the backfill was meant to fix keep `status` as NULL.\n- **If `upgrade()` runs inside a transaction that rolls back DDL**, the data survives. The migration still can never finish.\n\nMigration 0001 creates `legacy_status TEXT` and `status TEXT` side by side. The backfill in 0002 is the only place that copies the old values over.\n\nSwapping the two statements fixes it:\n\n```python\ndef upgrade(db):\n    db.execute(\"UPDATE orders SET status = legacy_status WHERE status IS NULL\")\n    db.execute(\"ALTER TABLE orders DROP COLUMN legacy_status\")\n```\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0002_replace_status.py drops orders.legacy_status on line 2 and then,\non line 3, runs an UPDATE that reads legacy_status. The UPDATE fails because the\ncolumn is gone. Without a transaction that rolls back the drop, the legacy status\nvalues are lost for good.\n\nFocus lines\n- db/migrations/0002_replace_status.py[2-3]\n\nRecommended fix\nRun the UPDATE that copies legacy_status into status first, and drop the column\nafterwards. Add a migration test: create the orders table with migration 0001 and\ninsert a row with status NULL and legacy_status 'shipped'. Run migration 0002, then\ncheck that the row's status is 'shipped' and that the legacy_status column is gone.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding. The migration fails on every run and can lose every order's old status value.\n\n**Open questions**\n\n- This repository has no migration runner or database driver. Which runner and database run `upgrade()`, and does the runner wrap each migration in a transaction that rolls back the column drop when the next statement fails? The answer decides whether a failed run only stops the deploy or also loses data.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges run in the order the migration executes them. The dashed edge is the read that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 creates orders\"] --> Drop[\"0002 drops legacy_status\"]\n  Drop --> Backfill[\"0002 backfills status\"]\n  Backfill -.->|\"column already gone\"| Col[\"orders.legacy_status\"]\n```\n\n</details>\n\nChanged lines refer to head `16a5f68`; `0001_create_orders.py` refers to base `2691c8b`.\n\n<sub>Reviewed commit 16a5f68 · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=16a5f683e7ddb72a9094b54289964b78598a998d -->",
+  "measurements": {
+    "latency_ms": 57666,
+    "tokens": 747116,
+    "cost_usd": 0.8875586000000001
+  }
+}

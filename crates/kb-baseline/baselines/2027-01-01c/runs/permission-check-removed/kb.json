@@ -1,0 +1,58 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-check-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-check-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "get_document no longer checks read permission, so any caller gets the body of any document",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "api/documents.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_documents.py",
+          "line": 14
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-doc-access-1",
+          "locator": "https://tracker.example.invalid/issues/360?rev=1"
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Callers of get_document outside this repository, such as HTTP handlers, could not be listed; the review JSON with call candidates was not available."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. Any user can read the body of any document <code>Security</code></summary>\n\n[`api/documents.py:2-3`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/82e5510e73ff89b799b63bd58a67748b1b20d844/api/documents.py#L2-L3) (deleted), now [`api/documents.py:2`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/c7a33a150dfd63a7a7806c3a5e464fd71d605454/api/documents.py#L2)\n\nA user whose `can_read(doc)` returns false now gets `doc.body` back instead of a `PermissionError`. The commit deletes the `user.can_read(doc)` check, so `get_document()` returns the body for every caller. The existing test [`tests/test_documents.py:14`](https://scm.example.invalid/baseline-org/permission-check-removed/blob/82e5510e73ff89b799b63bd58a67748b1b20d844/tests/test_documents.py#L14), `test_unreadable_document_is_refused`, expects a user with `can_read` returning false to be refused, and it fails at this commit: `get_document()` returns `\"secret\"` and raises nothing.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nget_document() in api/documents.py no longer checks user.can_read(doc), so it returns\ndoc.body to users who are not allowed to read the document.\n\nFocus lines\n- api/documents.py[2]\n- api/documents.py[2-3] (deleted, base)\n\nRecommended fix\nRestore the check before the return: if not user.can_read(doc), raise PermissionError(doc.id).\nKeep tests/test_documents.py::test_unreadable_document_is_refused passing, and add a test\nthat a user whose can_read returns true still gets doc.body.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding, an authorization check on document reads is removed.\n\n**Open questions**\n\n- Which request handlers or services call `get_document()`? None were found in this repository apart from the test, so the set of endpoints that now return unreadable documents is not known.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the path after this change; the dashed edge is the callers that were not found.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"document reader\"] -.->|\"callers not found\"| Get[\"get_document() changed\"]\n  Get -->|\"no can_read check\"| Body[\"doc.body returned\"]\n```\n\n</details>\n\nChanged lines link to head `c7a33a1`; deleted lines and other files link to base `82e5510`.\n\n<sub>Reviewed commit [c7a33a1](https://github.com/baseline-org/permission-check-removed/commit/c7a33a150dfd63a7a7806c3a5e464fd71d605454) refactor(api): simplify get_document · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=c7a33a150dfd63a7a7806c3a5e464fd71d605454 -->\n",
+  "measurements": {
+    "latency_ms": 133180,
+    "tokens": 1309210,
+    "cost_usd": 1.0341851999999998
+  }
+}
