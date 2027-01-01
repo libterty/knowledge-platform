@@ -1,0 +1,31 @@
+[package]
+name = "kb-graph-post"
+version = "0.1.0"
+description = "Posts the ingest-request/v1 batches that kb-graph wrote to /v1/ingest, as a connector client."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kb-graph-post"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+kb-contract = { path = "../kb-contract" }
+serde_json = "1.0.157"
+# O_NONBLOCK and O_NOFOLLOW for src/open.rs; already in the tree through tempfile.
+libc = "0.2"
+# default-features = false: the defaults pick aws-lc-rs (a C build that needs cmake) and add gzip.
+# The provider is ring, passed in explicitly (see src/client.rs). Roots come from webpki-roots, so a
+# run does not depend on the certificates of the machine it runs on.
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# ring only: rustls's own defaults would add aws-lc-rs again. deny.toml bans openssl and native-tls.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

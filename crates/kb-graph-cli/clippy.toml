@@ -5,11 +5,11 @@ allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 too-many-lines-threshold = 50
 
-# This slice only reads a local repository and writes files. It starts git and nothing else, so
-# there is no disallowed-methods list. The slice that posts to /v1/ingest lifts this ban for the
-# client it adds.
+# kb-graph-cli only reads a local repository and writes files. It starts git and nothing else, so
+# there is no disallowed-methods list. Posting to /v1/ingest is kb-graph-post, a separate crate, so
+# this ban never needs to be lifted.
 disallowed-types = [
-    { path = "std::net::TcpStream", reason = "kb-graph-cli does not post yet" },
-    { path = "std::net::UdpSocket", reason = "kb-graph-cli does not post yet" },
-    { path = "std::net::TcpListener", reason = "kb-graph-cli does not post yet" },
+    { path = "std::net::TcpStream", reason = "kb-graph-cli reads untrusted repositories and has no network; posting lives in kb-graph-post" },
+    { path = "std::net::UdpSocket", reason = "kb-graph-cli reads untrusted repositories and has no network; posting lives in kb-graph-post" },
+    { path = "std::net::TcpListener", reason = "kb-graph-cli reads untrusted repositories and has no network; posting lives in kb-graph-post" },
 ]

@@ -1,0 +1,150 @@
+//! Reads the batch directory `kb-graph` wrote: `batch-0001.json`, `batch-0002.json`, ...
+//!
+//! Everything is read and checked against the contract before the first byte is sent, so a bad
+//! directory fails without posting half of it. The directory may have been copied from anywhere,
+//! so nothing but regular files named like a batch is accepted (no symlinks, no stray files), and
+//! each file is read up to the size the service accepts.
+
+use std::io::Read;
+use std::path::Path;
+
+use kb_contract::IngestRequest;
+use kb_contract::schema_tag::decode;
+
+use crate::error::Error;
+
+/// The service refuses a request body over 8 MiB with 413.
+pub const MAX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct Batch {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub items: usize,
+}
+
+/// The number in `batch-<digits>.json`.
+fn number(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix("batch-")?.strip_suffix(".json")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The batches in the order of their numbers. An empty directory gives none: `kb-graph` found
+/// nothing to send.
+///
+/// # Errors
+/// The directory cannot be read, is a symlink, holds anything but batch files, or a file is over
+/// the size limit, is not a valid `ingest-request/v1`, or holds what the service rejects.
+pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
+    let fail = |why: &dyn std::fmt::Display| Error::new(dir.display(), why);
+    let meta = std::fs::symlink_metadata(dir).map_err(|err| fail(&err))?;
+    if !meta.is_dir() {
+        return Err(fail(&"is not a directory (a symlink is refused)"));
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|err| fail(&err))? {
+        let entry = entry.map_err(|err| fail(&err))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let numbered = number(&name).ok_or_else(|| {
+            fail(&format!(
+                "holds {name:?}, which is not a batch-<number>.json file; post the output directory of kb-graph as it is"
+            ))
+        })?;
+        names.push((numbered, name));
+    }
+    names.sort();
+    names
+        .into_iter()
+        .map(|(_, name)| read_one(&dir.join(&name), name))
+        .collect()
+}
+
+fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
+    let fail = |why: &dyn std::fmt::Display| Error::new(&name, why);
+    // Not followed if it is a symlink, and the type is checked on the handle.
+    let file = crate::open::regular_file(path, false)
+        .map_err(|err| fail(&format!("cannot be read as a regular file ({err})")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BATCH_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| fail(&err))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BATCH_BYTES) {
+        return Err(fail(&"is over 8 MiB, which the service refuses"));
+    }
+    // The error of serde or the contract can repeat content, so it is not shown.
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|err| fail(&format!("is not JSON ({})", json_kind(&err))))?;
+    let request =
+        decode::<IngestRequest>(&value).map_err(|_| fail(&"is not a valid ingest-request/v1"))?;
+    if let Some(why) = service_rejects(&value, &request) {
+        return Err(fail(&format!("would be rejected by the service ({why})")));
+    }
+    Ok(Batch {
+        name,
+        items: request.items.len(),
+        bytes,
+    })
+}
+
+/// What the service refuses although the contract allows it: PostgreSQL text cannot hold a NUL
+/// character, and a line number must fit an `integer` column. Checking here means a bad later
+/// batch is found before earlier ones are committed.
+fn service_rejects(value: &serde_json::Value, request: &IngestRequest) -> Option<&'static str> {
+    if has_nul(value) {
+        return Some("a string holds a NUL character");
+    }
+    let too_big = request
+        .items
+        .iter()
+        .flat_map(|item| item.relations.iter().flatten())
+        .filter_map(|claim| claim.location.as_ref())
+        .any(|l| l.line_start.get() > MAX_LINE || l.line_end.get() > MAX_LINE);
+    too_big.then_some("a line number is above 2147483647")
+}
+
+/// `i32::MAX`, the largest value of the service's line columns.
+const MAX_LINE: u32 = 2_147_483_647;
+
+fn has_nul(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+        _ => false,
+    }
+}
+
+/// A short description of a JSON error without the text around it.
+fn json_kind(err: &serde_json::Error) -> &'static str {
+    match err.classify() {
+        serde_json::error::Category::Io => "read error",
+        serde_json::error::Category::Syntax => "syntax error",
+        serde_json::error::Category::Data => "wrong data",
+        serde_json::error::Category::Eof => "ends early",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number;
+
+    #[test]
+    fn only_batch_names_have_a_number() {
+        assert_eq!(number("batch-0001.json"), Some(1));
+        assert_eq!(number("batch-10000.json"), Some(10000));
+        for bad in [
+            "batch-.json",
+            "batch-1.txt",
+            "batch-1a.json",
+            "xbatch-1.json",
+            ".kb-graph-x",
+            "batch--1.json",
+        ] {
+            assert_eq!(number(bad), None, "{bad}");
+        }
+    }
+}
