@@ -5,7 +5,7 @@
 //! The cache has no eviction yet; the caller decides how long one lives. Only successful parses
 //! are stored: a timeout depends on the machine, and a broken file is cheap to refuse again.
 
-use crate::rust::FileFacts;
+use crate::facts::FileFacts;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;

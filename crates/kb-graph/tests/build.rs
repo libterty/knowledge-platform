@@ -226,7 +226,7 @@ fn an_external_crate_is_unknown_and_constructors_are_not_calls() {
 
 #[test]
 fn monorepo_crates_resolve_inside_their_own_crate_and_ambiguous_paths_stay_unknown() {
-    let call = "fn run() { crate::billing::charge(); }\n";
+    let call = "mod billing;\nfn run() { crate::billing::charge(); }\n";
     let built = run(&[
         ("a/src/lib.rs", call),
         ("a/src/billing.rs", "pub fn charge() {}\n"),
@@ -234,7 +234,7 @@ fn monorepo_crates_resolve_inside_their_own_crate_and_ambiguous_paths_stay_unkno
         ("b/src/billing.rs", "pub fn charge() {}\n"),
         (
             "c/src/lib.rs",
-            "mod billing;\nfn run() { billing::charge(); }\n",
+            "mod billing;\nmod dup;\nfn run() { billing::charge(); }\n",
         ),
         ("c/src/billing.rs", "pub fn charge() {}\n"),
         ("c/src/billing/mod.rs", "pub fn charge() {}\n"),
@@ -246,17 +246,17 @@ fn monorepo_crates_resolve_inside_their_own_crate_and_ambiguous_paths_stay_unkno
     assert!(has(
         &built,
         "a/src/lib.rs",
-        "calls symbol:a/src/lib.rs::run -> symbol:a/src/billing.rs::charge Resolved 1-1"
+        "calls symbol:a/src/lib.rs::run -> symbol:a/src/billing.rs::charge Resolved 2-2"
     ));
     assert!(has(
         &built,
         "b/src/lib.rs",
-        "calls symbol:b/src/lib.rs::run -> symbol:b/src/billing.rs::charge Resolved 1-1"
+        "calls symbol:b/src/lib.rs::run -> symbol:b/src/billing.rs::charge Resolved 2-2"
     ));
     assert!(has(
         &built,
         "c/src/lib.rs",
-        "calls symbol:c/src/lib.rs::run -> name:billing::charge Unknown 2-2"
+        "calls symbol:c/src/lib.rs::run -> name:billing::charge Unknown 3-3"
     ));
     assert!(has(
         &built,
@@ -383,14 +383,15 @@ fn a_file_with_too_many_claims_is_an_overflow_gap_not_a_truncation() {
 }
 
 #[test]
-fn a_repeated_path_is_reported_and_not_built() {
-    let built = run(&[("src/x.rs", "fn a() {}\n"), ("src/x.rs", "fn b() {}\n")]);
-    assert_eq!(built.claims.len(), 1);
-    assert_eq!(built.report.parse_errors.len(), 1);
-    assert_eq!(
-        built.report.parse_errors[0].reason.as_str(),
-        "duplicate_path"
-    );
+fn every_copy_of_a_repeated_path_is_dropped_and_the_path_is_reported_once_in_either_order() {
+    let (a, b) = (("src/x.rs", "fn a() {}\n"), ("src/x.rs", "fn b() {}\n"));
+    let other = ("src/y.rs", "fn c() {}\n");
+    for files in [[a, other, b], [b, other, a], [other, a, b]] {
+        let built = run(&files);
+        assert_eq!(built.claims.keys().collect::<Vec<_>>(), ["src/y.rs"]);
+        assert!(failing(&built, "src/x.rs", "duplicate_path"));
+        assert_eq!(built.report.parse_errors.len(), 1);
+    }
 }
 
 const LIB1: &str = "mod billing;\nmod other;\nmod gone;\nmod old_place;\npub fn run() {\n    billing::charge();\n    other::ping();\n    gone::old();\n    old_place::helper();\n}\n";
@@ -438,7 +439,7 @@ fn assert_moved_added_and_broken_links(incremental: &Build) {
     assert!(has(
         incremental,
         "src/lib.rs",
-        "calls symbol:src/lib.rs::run -> external:billing::charge Unknown 6-6"
+        "calls symbol:src/lib.rs::run -> name:billing::charge Unknown 6-6"
     ));
     assert!(has(
         incremental,

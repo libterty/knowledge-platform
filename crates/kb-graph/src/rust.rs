@@ -5,60 +5,18 @@
 //! Not followed: calls inside macro invocations (their arguments are token trees), calls of
 //! tuple-struct and enum-variant constructors (a last segment that starts with a capital),
 //! functions nested in function bodies (their calls count for the enclosing function).
+//!
+//! Local bindings shadow module items. Every name a function binds anywhere in its body (`let`,
+//! parameters, closure parameters, `for`, `match` and `if let` patterns, nested `fn`, `const`
+//! and `static`) makes a single-segment call of that name unknown, wherever the binding sits
+//! in the body. A function-local `use` binds only inside that function.
 
+use crate::facts::{Call, Callee, Def, DefKind, FileFacts, Lines, Use};
 use crate::parse::{Limits, ParseFailure, parse_rust};
+use crate::use_tree::{expand_use, segments};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use tree_sitter::Node;
-
-/// 1-based, inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Lines {
-    pub start: NonZeroU32,
-    pub end: NonZeroU32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Def {
-    /// Inside the file: `Type::method`, `inner::f`. Inline modules prefix it.
-    pub qname: String,
-    pub lines: Lines,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Use {
-    /// The inline modules the declaration sits in.
-    pub scope: Vec<String>,
-    pub path: Vec<String>,
-    pub alias: Option<String>,
-    pub lines: Lines,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Callee {
-    Path(Vec<String>),
-    /// `x.name()`; `on_self` when the receiver is `self`.
-    Member {
-        on_self: bool,
-        name: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Call {
-    pub scope: Vec<String>,
-    pub impl_type: Option<String>,
-    /// The enclosing definition; `None` outside any function.
-    pub caller: Option<String>,
-    pub callee: Callee,
-    pub lines: Lines,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FileFacts {
-    pub defs: Vec<Def>,
-    pub uses: Vec<Use>,
-    pub calls: Vec<Call>,
-}
 
 /// # Errors
 /// A [`ParseFailure`] when the file has a syntax error, is too deep, or takes too long.
@@ -68,6 +26,8 @@ pub fn extract(source: &str, limits: &Limits) -> Result<FileFacts, ParseFailure>
         src: source.as_bytes(),
         facts: FileFacts::default(),
         ctxs: vec![Ctx::default()],
+        locals: BTreeMap::new(),
+        next_fn: 0,
     };
     let mut stack = vec![(tree.root_node(), 0_usize, 0_usize)];
     while let Some((node, ctx, depth)) = stack.pop() {
@@ -80,21 +40,36 @@ pub fn extract(source: &str, limits: &Limits) -> Result<FileFacts, ParseFailure>
             stack.extend(children.into_iter().rev().map(|c| (c, inner, depth + 1)));
         }
     }
-    Ok(walker.facts)
+    Ok(walker.finish())
+}
+
+#[derive(Clone, Default)]
+enum ImplKind {
+    #[default]
+    Outside,
+    /// `impl Foo`, `impl Tr for Foo<T>`: a plain local type name.
+    Named(String),
+    /// Default methods of a trait: `Self` is whatever implements it.
+    Trait(String),
+    /// `impl Tr for other::X`, `impl<T> Tr for T`, `impl Tr for &X`: no name to qualify by.
+    Opaque,
 }
 
 #[derive(Clone, Default)]
 struct Ctx {
     scope: Vec<String>,
-    impl_type: Option<String>,
+    impl_kind: ImplKind,
     caller: Option<String>,
-    in_fn: bool,
+    fn_id: Option<usize>,
 }
 
 struct Walker<'s> {
     src: &'s [u8],
     facts: FileFacts,
     ctxs: Vec<Ctx>,
+    /// Names bound per function (`None`: code outside any function).
+    locals: BTreeMap<Option<usize>, BTreeSet<String>>,
+    next_fn: usize,
 }
 
 fn line(row: usize) -> NonZeroU32 {
@@ -111,18 +86,48 @@ fn lines_of(node: Node) -> Lines {
     }
 }
 
-fn segments(text: &str) -> Vec<String> {
-    text.split("::")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
 fn is_ident(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 impl Walker<'_> {
+    /// Calls of a name the function binds itself are calls of that binding, not of a module item.
+    fn finish(mut self) -> FileFacts {
+        for call in &mut self.facts.calls {
+            let Callee::Path(segs) = &call.callee else {
+                continue;
+            };
+            let [name] = segs.as_slice() else {
+                continue;
+            };
+            let shadowed = self
+                .locals
+                .get(&call.fn_id)
+                .is_some_and(|names| names.contains(name));
+            if shadowed {
+                call.callee = Callee::Member {
+                    on_self: false,
+                    name: name.clone(),
+                };
+            }
+        }
+        self.facts
+    }
+
+    fn bind(&mut self, node: Option<Node>, ctx: usize) {
+        let key = self.ctxs.get(ctx).and_then(|c| c.fn_id);
+        let mut stack: Vec<Node> = node.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            if matches!(n.kind(), "identifier" | "shorthand_field_identifier") {
+                let name = self.text(n).to_owned();
+                self.locals.entry(key).or_default().insert(name);
+            } else {
+                let mut cursor = n.walk();
+                stack.extend(n.children(&mut cursor));
+            }
+        }
+    }
+
     fn text(&self, node: Node) -> &str {
         node.utf8_text(self.src).unwrap_or_default()
     }
@@ -138,12 +143,26 @@ impl Walker<'_> {
             "function_item" => Some(self.function(node, ctx)),
             "impl_item" => Some(self.impl_block(node, ctx)),
             "trait_item" => {
-                self.define(node, ctx);
+                self.define(node, ctx, DefKind::Trait);
                 Some(self.impl_block(node, ctx))
             }
             "mod_item" => Some(self.module(node, ctx)),
             "struct_item" | "enum_item" => {
-                self.define(node, ctx);
+                self.define(node, ctx, DefKind::Type);
+                Some(ctx)
+            }
+            "let_declaration" | "let_condition" | "for_expression" | "parameter" | "match_arm" => {
+                self.bind(node.child_by_field_name("pattern"), ctx);
+                Some(ctx)
+            }
+            "closure_parameters" => {
+                self.bind(Some(node), ctx);
+                Some(ctx)
+            }
+            "const_item" | "static_item" => {
+                if self.ctxs.get(ctx).is_some_and(|c| c.fn_id.is_some()) {
+                    self.bind(node.child_by_field_name("name"), ctx);
+                }
                 Some(ctx)
             }
             "use_declaration" => {
@@ -168,21 +187,30 @@ impl Walker<'_> {
         self.ctxs.len() - 1
     }
 
-    fn qualified(ctx: &Ctx, name: &str) -> String {
+    /// `None` when the item has no name a path could reach (inside an opaque `impl`).
+    fn qualified(ctx: &Ctx, name: &str) -> Option<String> {
         let mut parts: Vec<&str> = ctx.scope.iter().map(String::as_str).collect();
-        parts.extend(ctx.impl_type.as_deref());
+        match &ctx.impl_kind {
+            ImplKind::Outside => {}
+            ImplKind::Named(ty) | ImplKind::Trait(ty) => parts.push(ty),
+            ImplKind::Opaque => return None,
+        }
         parts.push(name);
-        parts.join("::")
+        Some(parts.join("::"))
     }
 
-    fn define(&mut self, node: Node, ctx: usize) {
+    fn define(&mut self, node: Node, ctx: usize, kind: DefKind) {
         let here = self.ctx(ctx);
-        if here.in_fn {
+        if here.fn_id.is_some() {
             return;
         }
-        if let Some(name) = self.field_text(node, "name") {
+        let qname = self
+            .field_text(node, "name")
+            .and_then(|name| Self::qualified(&here, &name));
+        if let Some(qname) = qname {
             self.facts.defs.push(Def {
-                qname: Self::qualified(&here, &name),
+                qname,
+                kind,
                 lines: lines_of(node),
             });
         }
@@ -190,48 +218,81 @@ impl Walker<'_> {
 
     fn function(&mut self, node: Node, ctx: usize) -> usize {
         let here = self.ctx(ctx);
-        if here.in_fn {
+        if here.fn_id.is_some() {
+            // Nested in a body: a local binding of the enclosing function.
+            self.bind(node.child_by_field_name("name"), ctx);
             return ctx;
         }
-        self.define(node, ctx);
+        self.define(node, ctx, DefKind::Function);
         let caller = self
             .field_text(node, "name")
-            .map(|name| Self::qualified(&here, &name));
+            .and_then(|name| Self::qualified(&here, &name));
+        self.next_fn += 1;
         self.push(Ctx {
             caller,
-            in_fn: true,
+            fn_id: Some(self.next_fn),
             ..here
         })
     }
 
     fn impl_block(&mut self, node: Node, ctx: usize) -> usize {
-        let name = if node.kind() == "impl_item" {
-            node.child_by_field_name("type").map(|t| self.type_name(t))
+        let impl_kind = if node.kind() == "impl_item" {
+            self.impl_kind(node)
         } else {
             self.field_text(node, "name")
+                .map_or(ImplKind::Opaque, ImplKind::Trait)
         };
         let here = self.ctx(ctx);
-        self.push(Ctx {
-            impl_type: name,
-            ..here
-        })
+        self.push(Ctx { impl_kind, ..here })
     }
 
-    fn type_name(&self, node: Node) -> String {
-        let named = match node.kind() {
-            "generic_type" => node.child_by_field_name("type").unwrap_or(node),
-            _ => node,
+    /// A name only when the implemented type is one plain identifier that is not a generic
+    /// parameter of the impl.
+    fn impl_kind(&self, node: Node) -> ImplKind {
+        let plain = node
+            .child_by_field_name("type")
+            .and_then(|t| match t.kind() {
+                "type_identifier" => Some(t),
+                "generic_type" => t
+                    .child_by_field_name("type")
+                    .filter(|inner| inner.kind() == "type_identifier"),
+                _ => None,
+            });
+        let Some(name) = plain.map(|t| self.text(t).to_owned()) else {
+            return ImplKind::Opaque;
         };
-        let text = self.text(named);
-        text.rsplit("::").next().unwrap_or(text).trim().to_owned()
+        if self.type_parameters(node).contains(&name) {
+            ImplKind::Opaque
+        } else {
+            ImplKind::Named(name)
+        }
+    }
+
+    fn type_parameters(&self, node: Node) -> Vec<String> {
+        let Some(list) = node.child_by_field_name("type_parameters") else {
+            return Vec::new();
+        };
+        let mut cursor = list.walk();
+        let mut names = Vec::new();
+        for param in list.named_children(&mut cursor) {
+            let mut inner = param.walk();
+            let first = param
+                .named_children(&mut inner)
+                .find(|c| matches!(c.kind(), "type_identifier" | "identifier"));
+            names.extend(first.map(|n| self.text(n).to_owned()));
+        }
+        names
     }
 
     fn module(&mut self, node: Node, ctx: usize) -> usize {
-        self.define(node, ctx);
-        let (Some(name), Some(_)) = (
-            self.field_text(node, "name"),
-            node.child_by_field_name("body"),
-        ) else {
+        let has_body = node.child_by_field_name("body").is_some();
+        let kind = if has_body {
+            DefKind::Module
+        } else {
+            DefKind::ModuleDecl
+        };
+        self.define(node, ctx, kind);
+        let (Some(name), true) = (self.field_text(node, "name"), has_body) else {
             return ctx;
         };
         let mut inner = self.ctx(ctx);
@@ -249,7 +310,11 @@ impl Walker<'_> {
         let here = self.ctx(ctx);
         self.facts.calls.push(Call {
             scope: here.scope,
-            impl_type: here.impl_type,
+            fn_id: here.fn_id,
+            impl_type: match here.impl_kind {
+                ImplKind::Named(ty) => Some(ty),
+                _ => None,
+            },
             caller: here.caller,
             callee,
             lines: lines_of(node),
@@ -276,7 +341,11 @@ impl Walker<'_> {
         if last.starts_with(char::is_uppercase) {
             return None;
         }
-        if segs.iter().all(|s| is_ident(s)) {
+        let plain = segs
+            .iter()
+            .enumerate()
+            .all(|(i, s)| (i == 0 && s.is_empty()) || is_ident(s));
+        if plain {
             Some(Callee::Path(segs))
         } else {
             // `<T as Trait>::f` and the like: only the name is known.
@@ -288,112 +357,18 @@ impl Walker<'_> {
     }
 
     fn uses(&mut self, node: Node, ctx: usize) {
-        let scope = self.ctx(ctx).scope;
-        let Some(argument) = node.child_by_field_name("argument") else {
-            return;
-        };
-        let mut stack = vec![(argument, Vec::<String>::new())];
-        while let Some((n, prefix)) = stack.pop() {
-            let with = |tail: Vec<String>| [prefix.clone(), tail].concat();
-            let (path, alias) = match n.kind() {
-                "use_list" => {
-                    let mut cursor = n.walk();
-                    stack.extend(n.named_children(&mut cursor).map(|c| (c, prefix.clone())));
-                    continue;
-                }
-                "scoped_use_list" => {
-                    let head = n
-                        .child_by_field_name("path")
-                        .map(|p| segments(self.text(p)))
-                        .unwrap_or_default();
-                    if let Some(list) = n.child_by_field_name("list") {
-                        stack.push((list, with(head)));
-                    }
-                    continue;
-                }
-                "use_as_clause" => (
-                    with(segments(&self.field_text(n, "path").unwrap_or_default())),
-                    self.field_text(n, "alias"),
-                ),
-                "use_wildcard" => (with(segments(self.text(n).trim_end_matches('*'))), None),
-                "self" => (prefix.clone(), None),
-                _ => (with(segments(self.text(n))), None),
-            };
-            self.push_use(&scope, path, alias, n);
-        }
-    }
-
-    fn push_use(
-        &mut self,
-        scope: &[String],
-        mut path: Vec<String>,
-        alias: Option<String>,
-        node: Node,
-    ) {
-        if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
-            path.pop();
-        }
-        // A glob has no name of its own, and `as _` binds none.
-        let alias = if node.kind() == "use_wildcard" {
-            None
-        } else {
-            alias.or_else(|| path.last().cloned()).filter(|a| a != "_")
-        };
-        if !path.is_empty() {
+        let here = self.ctx(ctx);
+        for (path, alias, at) in expand_use(node, self.src) {
             self.facts.uses.push(Use {
-                scope: scope.to_vec(),
+                scope: here.scope.clone(),
+                fn_id: here.fn_id,
                 path,
                 alias,
-                lines: lines_of(node),
+                lines: lines_of(at),
             });
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn facts(source: &str) -> FileFacts {
-        extract(source, &Limits::default()).unwrap()
-    }
-
-    fn uses(source: &str) -> Vec<(String, Option<String>)> {
-        let mut found: Vec<_> = facts(source)
-            .uses
-            .into_iter()
-            .map(|u| (u.path.join("::"), u.alias))
-            .collect();
-        found.sort();
-        found
-    }
-
-    #[test]
-    fn use_trees_expand_to_one_entry_per_name() {
-        let got = uses("use std::{fmt, io::{self, Read as R}, collections::*};\nuse a::b as _;\n");
-        let want = [
-            ("a::b", None),
-            ("std::collections", None),
-            ("std::fmt", Some("fmt")),
-            ("std::io", Some("io")),
-            ("std::io::Read", Some("R")),
-        ]
-        .map(|(p, a)| (p.to_owned(), a.map(str::to_owned)));
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn facts_do_not_depend_on_where_the_file_lives() {
-        let source = "mod m { fn f() { g(); } }\n";
-        assert_eq!(facts(source), facts(source));
-        assert_eq!(facts(source).defs.len(), 2);
-    }
-
-    #[test]
-    fn calls_in_macros_and_nested_fns_are_attributed_or_left_out() {
-        let found = facts("fn outer() { fn inner() { a(); } println!(\"{}\", b()); }\n");
-        assert_eq!(found.defs.len(), 1);
-        assert_eq!(found.calls.len(), 1);
-        assert_eq!(found.calls[0].caller.as_deref(), Some("outer"));
-    }
-}
+mod tests;

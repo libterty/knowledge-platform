@@ -5,21 +5,36 @@
 //! byte-identical JSON. Rust is the only language so far.
 //!
 //! Node ids in claims: `file` and `module` nodes are a path; a `symbol` is `<path>::<qualified
-//! name>`; `external` is a path outside the tree (`reqwest::get`); `name` is a bare name whose
-//! definition is unknown (`charge`, for `x.charge()`). Only `resolved` and `unknown` claims are
-//! made; nothing is guessed.
+//! name>`; `external` is a path that starts outside this crate (`reqwest::get`, `::log::info`);
+//! `name` is a name whose definition is unknown, including a path anchored in this crate that
+//! matches nothing (`charge` for `x.charge()`, `billing::charge` when `billing` exists but has
+//! no such function). Only `resolved` and `unknown` claims are made. The invariant: anything not
+//! provably resolved is unknown. A claim is resolved only for a function or method, when exactly
+//! one definition matches and no local binding, trait, generic or undeclared file is in the way.
 //!
-//! Only parsing is cached ([`ParseCache`], keyed by content). Linking reruns over the whole tree on
-//! every build, so a build with a warm cache equals one with an empty cache.
+//! Only parsing is cached ([`ParseCache`], keyed by content, language, grammar version, builder
+//! version and depth limit). Linking reruns over the whole tree on every build, so a build with a
+//! warm cache equals one with an empty cache. Only successful parses are cached. The parse
+//! timeout is not part of the key: it depends on the machine, so a file that times out is never
+//! stored, and a stored parse is the same whatever timeout it was made under.
+//!
+//! # Isolation
+//! A parse runs under a time limit, a depth limit and `catch_unwind`. `catch_unwind` does not
+//! catch an abort or a segfault inside the C parser, or a stack overflow. Hostile input must
+//! therefore be parsed in a process the caller can lose: the builder is a separate CLI process
+//! (owner decision on #7), never a thread of a service that holds credentials.
 
 mod cache;
+mod claim;
+mod facts;
 mod layout;
 mod link;
 mod parse;
 mod rust;
+mod use_tree;
 
 pub use cache::{CacheKey, ParseCache};
-pub use link::{CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
+pub use claim::{CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
 pub use parse::{Limits, MAX_AST_DEPTH, PARSE_TIMEOUT, ParseFailure};
 
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, MAX_RELATIONS_PER_ITEM, RelationClaim};
@@ -29,7 +44,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -95,7 +110,7 @@ fn facts_of(
     config: &Config,
     cache: &mut ParseCache,
     report: &mut Report,
-) -> Result<Arc<rust::FileFacts>, ParseFailure> {
+) -> Result<Arc<facts::FileFacts>, ParseFailure> {
     let key = CacheKey::new(
         &file.bytes,
         &config.grammar_version,
@@ -121,7 +136,11 @@ fn facts_of(
 pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
     let mut report = Report::default();
     let mut facts = link::Facts::new();
-    let mut seen = BTreeSet::new();
+    let mut copies: BTreeMap<&str, usize> = BTreeMap::new();
+    for file in tree.files.iter().filter(|f| f.path.ends_with(".rs")) {
+        *copies.entry(file.path.as_str()).or_default() += 1;
+    }
+    let mut reported = BTreeSet::new();
     for file in &tree.files {
         if !file.path.ends_with(".rs") {
             report.ignored += 1;
@@ -133,8 +152,11 @@ pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
                 reason,
             });
         };
-        if !seen.insert(file.path.as_str()) {
-            fail(&mut report, ParseFailure::DuplicatePath);
+        if copies.get(file.path.as_str()).is_some_and(|&n| n > 1) {
+            // Which copy is right is not ours to say: build none, report the path once.
+            if reported.insert(file.path.as_str()) {
+                fail(&mut report, ParseFailure::DuplicatePath);
+            }
         } else if file.bytes.len() > MAX_CONTENT_BYTES {
             report.skipped_too_large.push(file.path.clone());
         } else {
@@ -171,6 +193,6 @@ mod tests {
             .find(|l| l.starts_with("tree-sitter-rust"))
             .unwrap_or_default();
         let version = GRAMMAR_VERSION.rsplit(' ').next().unwrap_or_default();
-        assert!(line.contains(&format!("\"{version}\"")), "{line}");
+        assert!(line.contains(&format!("\"={version}\"")), "{line}");
     }
 }
