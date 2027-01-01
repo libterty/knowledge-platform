@@ -1,0 +1,94 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "same-name-real-caller",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-same-name-real-caller-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Text export raises TypeError: render() now requires theme, but export_text still calls it with two arguments",
+      "anchor": {
+        "path": "reports/render.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "reports/export.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "ui/panel.py calls a function named render with one argument and could look like a broken caller of the changed function",
+      "reason": "It imports render from ui.render, a separate function that the change does not touch, so it is not a caller of reports.render",
+      "anchor": {
+        "path": "ui/panel.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/panel.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "ui/render.py",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "concern": "A tracker document claims report callers already supply a theme, which would make the new required parameter safe",
+      "reason": "The code at the reviewed commit contradicts it: the only caller of reports.render passes doc and a width of 80 and no theme, so the document does not dismiss the finding",
+      "anchor": {
+        "path": "reports/export.py",
+        "rev": "step:head",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "reports/export.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Which theme should export_text pass, and should render reject an unknown theme name with a clearer error than KeyError?"
+  ],
+  "gaps": [],
+  "outward_draft": "Checked the code review draft: its one failure is the reviewed-commit link, because `check-draft` only accepts github.com links and this repository's remote is `scm.example.invalid`. I kept the real host instead of making up a GitHub URL, so this draft has not passed `check-draft`.\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Text export fails with a TypeError on every call <code>Correctness</code></summary>\n\n[reports/render.py:4](https://scm.example.invalid/baseline-org/same-name-real-caller/blob/1385ec04683519831f200a1122e8feb80ac759e1/reports/render.py#L4), used at [reports/export.py:5](https://scm.example.invalid/baseline-org/same-name-real-caller/blob/eba28650ea306ededc796c2d86e1846f66713d40/reports/export.py#L5)\n\nEvery call to `export_text(doc)` should now raise a TypeError for the missing `theme` argument, so no text export is produced. `render()` now requires a `theme` parameter. `export_text()` still calls `render(doc, 80)`, and this change does not update it. `ui/panel.py` also calls a function named `render`, but it imports it from `ui/render.py`, which this change does not touch, so the panel is not affected.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nrender() in reports/render.py now requires a third argument, theme.\nexport_text() in reports/export.py still calls render(doc, 80), so every text export raises TypeError.\n\nFocus lines\n- reports/render.py[4-6]\n- reports/export.py[5]\n\nRecommended fix\nGive theme a default that keeps the old output, such as def render(doc, width, theme=\"plain\"),\nor pass a theme from export_text(). Add a test that export_text() on a document with two lines\nreturns the same text as before the change.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding; the only caller of the changed function fails on every call.\n\n**Open questions**\n\n- Which theme should `export_text()` use? Should an unknown theme name give a clearer error than the lookup failure in `THEME_PREFIX`?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that still work; the dashed edge is the call that now fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Export[\"export_text()\"] -.->|\"no theme passed\"| Render[\"reports render() changed\"]\n  Render --> Prefix[\"THEME_PREFIX lookup\"]\n  Panel[\"ui panel show()\"] --> UIRender[\"ui render() unchanged\"]\n```\n\n</details>\n\nChanged lines link to head `1385ec0`; files outside the diff link to base `eba2865`.\n\n<sub>Reviewed commit [1385ec0](https://scm.example.invalid/baseline-org/same-name-real-caller/commit/1385ec04683519831f200a1122e8feb80ac759e1) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=1385ec04683519831f200a1122e8feb80ac759e1 -->",
+  "measurements": {
+    "latency_ms": 143155,
+    "tokens": 1341667,
+    "cost_usd": 1.1974182
+  }
+}

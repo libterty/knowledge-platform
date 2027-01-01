@@ -77,7 +77,7 @@ Quality checks for the crate itself: `cargo fmt --all -- --check`, `cargo clippy
 
 The report counts runs by source. A run directory with synthetic runs can never pass for a real baseline: read `Run sources` first.
 
-Published baselines, with their runs and report: [2026-12-29](baselines/2026-12-29/README.md) (`claude-opus-5-5`, PASS), [2026-12-31](baselines/2026-12-31/README.md) (repo-context-review skill as the reviewer, `claude-opus-5-5`; quality thresholds hold, budget thresholds fail).
+Published baselines, with their runs and report: [2026-12-29](baselines/2026-12-29/README.md) (`claude-opus-5-5`, PASS), [2026-12-31](baselines/2026-12-31/README.md) (repo-context-review skill as the reviewer, `claude-opus-5-5`; quality thresholds hold, budget thresholds fail), [2027-01-01](baselines/2027-01-01/README.md) (kb rerun against the budgets of #75; only p95 latency fails, still no evidence citations).
 
 Two cases changed after the 2026-12-29 baseline, so the next baseline is not comparable with it on them: `rollback-irreversible` (the `users` name columns are now `NOT NULL`, so the only issue is the irreversible downgrade) and `decision-recorded-later` (`LocalDisk` now writes files under a directory instead of keeping them in a dict, so the case tests only the later-recorded decision). Labels and anchors are unchanged; the step SHAs that depend on the changed files are new ([#59](https://github.com/libterty/knowledge-platform/issues/59)). The published baseline stays as scored. `decision-recorded-later` changed again after the 2026-12-31 baseline: `LocalDisk` now returns the stored path and refuses uploads over 10 MiB, so the only behaviour left to flag is the one the label suppresses ([#71](https://github.com/libterty/knowledge-platform/issues/71)).
 
@@ -232,7 +232,7 @@ make baseline RUNS=/path/to/runs      # 不給 RUNS 時用合成的執行結果�
 
 報告會依來源統計執行數量，合成的執行結果不可能冒充真實的基準線：先看 `Run sources` 這一行。
 
-已發布的基準線（含執行結果與報告）：[2026-12-29](baselines/2026-12-29/README.md)（`claude-opus-5-5`，PASS）、[2026-12-31](baselines/2026-12-31/README.md)（審查者是 repo-context-review skill，`claude-opus-5-5`；品質門檻通過，預算門檻沒過）。
+已發布的基準線（含執行結果與報告）：[2026-12-29](baselines/2026-12-29/README.md)（`claude-opus-5-5`，PASS）、[2026-12-31](baselines/2026-12-31/README.md)（審查者是 repo-context-review skill，`claude-opus-5-5`；品質門檻通過，預算門檻沒過）、[2027-01-01](baselines/2027-01-01/README.md)（用 #75 的預算重跑 kb；只有 p95 延遲沒過，仍然沒有證據引用）。
 
 2026-12-29 基準線之後有兩個案例改過，下一次基準線在這兩個案例上不能直接和它比較：`rollback-irreversible`（`users` 的姓名欄位改成 `NOT NULL`，所以唯一的問題是無法回復的 downgrade）和 `decision-recorded-later`（`LocalDisk` 改成把檔案寫到目錄下、檔名不會重複，不再放在 dict 裡，所以這個案例只測後來才記錄的決定）。標註與錨點沒變，這兩個案例裡受改動檔案影響的步驟 SHA 都換了（[#59](https://github.com/libterty/knowledge-platform/issues/59)）。已發布的基準線維持原本的評分。`decision-recorded-later` 在 2026-12-31 的基準線之後又改過一次：`LocalDisk` 現在會回傳存放的路徑，並拒絕超過 10 MiB 的上傳，所以剩下可以被標出來的行為只有標籤已經抑制的那一個（[#71](https://github.com/libterty/knowledge-platform/issues/71)）。
 

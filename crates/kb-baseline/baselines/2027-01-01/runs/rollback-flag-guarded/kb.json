@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-flag-guarded",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-rollback-flag-guarded-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "post() now routes entries to the new new_post() path, which could change what every caller of post() gets back",
+      "reason": "The branch runs only when FLAGS new_ledger is true; the flag is still False at head line 1 and unchanged from the merge base, and nothing in the repository sets it, so post() still reaches legacy_post() at line 6.",
+      "anchor": {
+        "path": "app/ledger.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 6
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No code in the repository turns FLAGS new_ledger on, and the flag is a single module-level value; how is it meant to be switched on for selected tenants, and which test covers post() with the flag on and off?",
+    "Callers of post() outside this repository and CI results for the reviewed commit could not be read."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI results for the reviewed commit could not be read, and callers outside this repository were not traced.\n\n**Open questions**\n\n- Nothing in the repository sets `FLAGS[\"new_ledger\"]` to true ([app/ledger.py:1](https://github.com/baseline-org/rollback-flag-guarded/blob/761d137424d051bb88eb5864bd8bc0f216fce2ef/app/ledger.py#L1)). Where is the flag turned on, and is there a test that runs `post()` with it on and off?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the path with the flag as committed; the dashed edge runs only when the flag is turned on.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Post[\"post() changed\"] --> Flag{\"new_ledger flag\"}\n  Flag -->|\"off, default\"| Legacy[\"legacy_post()\"]\n  Flag -.->|\"on\"| New[\"new_post() new\"]\n```\n\n</details>\n\nChanged lines link to head `761d137`.\n\n<sub>Reviewed commit [761d137](https://github.com/baseline-org/rollback-flag-guarded/commit/761d137424d051bb88eb5864bd8bc0f216fce2ef) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=761d137424d051bb88eb5864bd8bc0f216fce2ef -->\n\n---\n\n**Before you post:**\n- The knowledge base output wasn't saved to a file, because the findings file was the only file I could write. So this draft passed `check-draft` without `--kb` and was not checked against that output. For the same reason the findings file leaves out its knowledge base citation and passed `check-findings` without `--kb`. That check catches copied text, not paraphrase, so read this draft yourself and don't post it unchanged.\n- The links use `github.com/baseline-org/rollback-flag-guarded` because `check-draft` only accepts GitHub-style commit links. The repository's real remote is `scm.example.invalid`, so change the host before posting.\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 220322,
+    "tokens": 1939790,
+    "cost_usd": 1.4840484
+  }
+}

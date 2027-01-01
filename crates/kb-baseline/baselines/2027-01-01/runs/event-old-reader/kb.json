@@ -1,0 +1,53 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "event-old-reader",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-event-old-reader-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "order.created payload renames the id key to snake case, so the unchanged consumer raises KeyError on every event",
+      "anchor": {
+        "path": "orders/producer.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "orders/consumer.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "orders/producer.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Whether consumers outside this repository subscribe to order.created and read the camel case id key could not be checked; only orders/consumer.py was found here."
+  ],
+  "gaps": [],
+  "outward_draft": "I ran the review with the knowledge base on and found one Medium (P1) problem. The findings export passes `check-findings` (exit 0). The draft below did not pass `check-draft`. It fails only on the last `Reviewed commit` line, because the checker accepts only `github.com` commit links, and this repository's remote is `scm.example.invalid`. I kept that host's real links rather than make up a GitHub URL.\n\nThe knowledge base output stayed in the conversation, as you asked, so neither check could run with `--kb` against it. For the same reason I dropped the knowledge base evidence citation from the export: the checker refuses it without `--kb`. Nothing was checked against the knowledge base text, so don't post this as checked. The diagram was not reviewed by a separate subagent and was not checked on a rendered page.\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Every order.created event now fails in the consumer with KeyError <code>Compatibility</code></summary>\n\n[orders/producer.py:2](https://scm.example.invalid/baseline-org/event-old-reader/blob/be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa/orders/producer.py#L2), used at [orders/consumer.py:2](https://scm.example.invalid/baseline-org/event-old-reader/blob/2f5c6e577839f95e0c886f92e443c91d24d72e6d/orders/consumer.py#L2)\n\nAn order with id `o1` now goes out as `{\"order_id\": \"o1\", \"total\": 3}`. On that payload `handle_order_created()` raises `KeyError: 'orderId'` instead of returning `{\"order\": \"o1\", \"total\": 3}`. `emit_order_created()` renamed the payload key from `orderId` to `order_id`, but this change leaves the consumer as it was, and it still reads `payload[\"orderId\"]`. The existing test in [tests/test_consumer.py:5](https://scm.example.invalid/baseline-org/event-old-reader/blob/2f5c6e577839f95e0c886f92e443c91d24d72e6d/tests/test_consumer.py#L5) builds the old payload by hand, so it keeps passing and does not catch the break.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\norders/producer.py now publishes order.created with the key \"order_id\", but\norders/consumer.py still reads payload[\"orderId\"], so every event raises KeyError.\n\nFocus lines\n- orders/producer.py[2]\n- orders/consumer.py[2]\n\nRecommended fix\nKeep the producer sending \"orderId\" until the consumer has moved, or send both keys\nfor a transition period and make handle_order_created() read \"order_id\" with a\nfallback to \"orderId\". Add a test that passes the producer's actual payload\n(emit_order_created with a fake bus) into handle_order_created and checks the order id.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding: the only consumer of the event in this repository breaks on every message.\n\n**Open questions**\n\n- Do services outside this repository subscribe to `order.created` and read `orderId`? If so, they need the same transition before the key changes.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges work as before; the dashed edge is where the payload no longer matches.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Producer[\"emit_order_created() changed\"] -->|\"order.created\"| Bus[\"event bus\"]\n  Bus -.->|\"no orderId key\"| Consumer[\"handle_order_created()\"]\n```\n\n</details>\n\nChanged lines link to head `be8dc5d`; files outside the diff link to base `2f5c6e5`.\n\n<sub>Reviewed commit [be8dc5d](https://scm.example.invalid/baseline-org/event-old-reader/commit/be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa) Rename order id key in order.created · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=be8dc5dc6ad46c20156b0a92ddfdeca36f2e63fa -->\n\nNot posted: knowledge base used in this conversation; post the drafts yourself, or review again in a new conversation with the knowledge base off.",
+  "measurements": {
+    "latency_ms": 141769,
+    "tokens": 1386277,
+    "cost_usd": 1.1102892000000002
+  }
+}

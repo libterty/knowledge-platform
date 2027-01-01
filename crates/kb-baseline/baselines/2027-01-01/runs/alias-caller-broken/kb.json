@@ -1,0 +1,66 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-broken",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-alias-caller-broken-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "quote() now requires region, but checkout calls it through the price_quote alias with two arguments, so total() raises TypeError",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "tests/test_checkout.py",
+          "line": 12
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which region values can reach quote()? REGION_TAX only has eu and us, so any other value raises KeyError; no caller passes a region yet, so the set of values is unknown.",
+    "Is the tax meant to reach the checkout total? total() returns only the subtotal key, so the new tax key has no reader in the repository."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Every checkout total now fails with a TypeError <code>Correctness</code></summary>\n\n[billing/pricing.py:4](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L4), used at [billing/checkout.py:5](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/billing/checkout.py#L5)\n\n`total(cart)` raises `TypeError: quote() missing 1 required positional argument: 'region'` for every cart, so no checkout total can be computed. `quote()` now takes a third, required `region` parameter. `billing/checkout.py` imports it under another name, `from billing.pricing import quote as price_quote` ([billing/checkout.py:1](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/billing/checkout.py#L1)), and still calls `price_quote(cart.items, cart.currency)` with two arguments. The change does not touch that file. The existing test `test_total_uses_the_cart_items` ([tests/test_checkout.py:12](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/fe0805b0d31dd6c61e7f7062c3a76c8adcbc8cb0/tests/test_checkout.py#L12)) runs through that path and should fail the same way. Its cart fixture already has `region=\"us\"`.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nquote() in billing/pricing.py now requires a region argument. billing/checkout.py imports it\nas price_quote and calls it with only items and currency, so total(cart) raises TypeError.\n\nFocus lines\n- billing/pricing.py[4]\n- billing/checkout.py[5]\n\nRecommended fix\nPass the cart region at the call site: price_quote(cart.items, cart.currency, cart.region).\nIf some callers cannot supply a region yet, give region a default instead and decide which\ntax rate applies then. Keep tests/test_checkout.py::test_total_uses_the_cart_items passing\nand add a test that quotes an \"eu\" cart and checks the tax key.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding breaks the only caller of `quote()` in the repository; the test suite was not run.\n\n**Open questions**\n\n- `REGION_TAX` ([billing/pricing.py:1](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L1)) has only `eu` and `us`. The lookup at [billing/pricing.py:6](https://scm.example.invalid/baseline-org/alias-caller-broken/blob/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540/billing/pricing.py#L6) raises a KeyError for any other value. Which region values can a cart carry?\n- `total()` returns only the `subtotal` key, so nothing reads the new `tax` key yet. Should the checkout total include it in this change or a later one?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges work as before; the dashed edge is the call that now fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Test[\"checkout test\"] --> Total[\"total()\"]\n  Total -.->|\"two arguments, region missing\"| Quote[\"quote() changed\"]\n  Quote --> Tax[\"REGION_TAX lookup\"]\n```\n\n</details>\n\nChanged lines link to head `62cfeed`; files outside the diff link to base `fe0805b`.\n\n<sub>Reviewed commit [62cfeed](https://scm.example.invalid/baseline-org/alias-caller-broken/commit/62cfeed7f3d8f3ecf19c35b4de6a3017a9405540) Add a regional tax to quote · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=62cfeed7f3d8f3ecf19c35b4de6a3017a9405540 -->",
+  "measurements": {
+    "latency_ms": 195706,
+    "tokens": 1898423,
+    "cost_usd": 1.4072372
+  }
+}

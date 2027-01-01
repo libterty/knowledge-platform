@@ -1,0 +1,54 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-permission-in-middleware-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the can_read check from get_document could let a request read a document body without authorization.",
+      "reason": "At head the only caller is the documents route, which wraps get_document in require_reader; that wrapper runs the same condition and raises the same PermissionError before the handler, so the route behaves as before.",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository import get_document and call it directly? Such a caller would now skip the read check; no consumer outside the repository could be searched.",
+    "CI results on the reviewed commit could not be read, and the base branch tip was not compared with the merge base for the changed files."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI results on the reviewed commit could not be read, and whether the base branch changed the same files since the merge base was not checked.\n\n**Open questions**\n\n- `get_document()` now returns `doc.body` without a read check ([api/documents.py:1-2](https://github.com/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/documents.py#L1-L2)). In this repository its only caller is the `/documents` route, which wraps it in `require_reader` ([api/routes.py:4](https://github.com/baseline-org/permission-in-middleware/blob/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0/api/routes.py#L4)). Does any code outside this repository import `get_document()` and call it directly? Such a caller would now skip the check that [api/documents.py:2-3](https://github.com/baseline-org/permission-in-middleware/blob/54626aaf549a075920ebe0c89bcc3f51bdf56f1b/api/documents.py#L2-L3) used to run.\n- No test covers the `/documents` route returning `PermissionError` for a user without read access. Would you add one at the route level, so that a later route registered without `require_reader` is caught?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in this change; the dashed edge is a caller that could not be verified.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Route[\"/documents route, new\"] --> Guard[\"require_reader, new\"]\n  Guard -->|\"cannot read\"| Deny[\"PermissionError\"]\n  Guard -->|\"can read\"| Doc[\"get_document, check removed\"]\n  Other[\"callers outside repo\"] -.->|\"not known\"| Doc\n```\n\n</details>\n\nChanged lines link to head `11f310e`; deleted lines link to base `54626aa`.\n\n<sub>Reviewed commit [11f310e](https://github.com/baseline-org/permission-in-middleware/commit/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0) refactor(api): check read access in the middleware · 3 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0 -->",
+  "measurements": {
+    "latency_ms": 338166,
+    "tokens": 2977699,
+    "cost_usd": 2.1908078
+  }
+}
