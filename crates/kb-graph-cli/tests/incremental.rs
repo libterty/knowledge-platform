@@ -789,3 +789,54 @@ fn previous_without_a_cache_directory_is_not_called_incremental() {
     assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("cache-dir"));
 }
+
+/// Names and bytes of every file under `dir`, to show a run left a directory as it was.
+fn listing(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// #7, criterion 3: what a pull request head leaves in a cache must not be in the partition of the
+/// default branch. The partition is the binding, so a pull request build under a binding of its own
+/// (or a cache directory of its own) writes nothing into the partition of the main build.
+#[test]
+fn a_pull_request_build_under_its_own_binding_or_cache_leaves_the_main_partition_alone() {
+    let (fixture, main) = Fixture::first();
+    run(&fixture.cached(&main, "main-out", None)).expect("main build");
+    let main_partition = fixture.partition();
+    let before = listing(&main_partition);
+    let head = fixture.second();
+    let partitions = |dir: &str| std::fs::read_dir(fixture.root.join(dir)).unwrap().count();
+
+    // Own binding, shared cache directory: a second partition appears, the first is untouched.
+    let mut pr = fixture.cached(&head, "pr-out", Some(&main));
+    pr.meta.binding = NonEmpty::parse("git-pr-7").expect("binding");
+    let stats = run(&pr).expect("pr build").cache.expect("stats");
+    assert_eq!(stats.hits, 0, "{stats:?}");
+    assert!(stats.stored > 0, "{stats:?}");
+    assert_eq!(listing(&main_partition), before);
+    assert_eq!(partitions("cache"), 2);
+
+    // Own cache directory: the main cache directory is not opened at all.
+    let mut alone = fixture.cached(&head, "pr-out-2", None);
+    alone.cache = Some(CacheOptions {
+        dir: fixture.root.join("pr-cache"),
+        max_bytes: kb_graph_cli::DEFAULT_CACHE_MAX_BYTES,
+    });
+    run(&alone).expect("pr build, own cache");
+    assert_eq!(listing(&main_partition), before);
+    assert_eq!(partitions("cache"), 2);
+    assert_eq!(partitions("pr-cache"), 1);
+}

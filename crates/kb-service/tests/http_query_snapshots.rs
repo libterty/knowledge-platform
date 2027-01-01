@@ -761,6 +761,62 @@ async fn a_generation_that_can_not_answer_gives_a_gap_and_no_items() {
     w.db.finish().await;
 }
 
+/// #7, criterion 3: a pull request head the index has not caught up with is a gap. The snapshot
+/// of the default branch is ready, holds evidence at its own revision, and is never passed off as
+/// the head: not by revision, not with a stale generation pin, not while the head is building.
+#[tokio::test]
+async fn a_head_the_index_is_behind_is_a_gap_and_never_the_default_branch() {
+    let w = world().await;
+    ingest(&w, "a").await;
+    let mut code = ingest_item("src/lib.rs", "code on the default branch");
+    code["object"] = json!({"type": "file", "native_id": "src/lib.rs", "revision": SHA});
+    let code = serde_json::from_value(code).unwrap();
+    write_evidence(&w.scope, &w.db.api, w.binding, &code)
+        .await
+        .unwrap();
+    let main = ready(&w, SHA).await;
+    let head = OTHER_SHA;
+
+    // The control: the default branch answers for itself, by revision and by generation.
+    for extra in [
+        json!({"revision": SHA}),
+        json!({"snapshot": {"generation": main}}),
+    ] {
+        let r = ask(&w, &extra).await;
+        assert!(r.snapshot.is_some() && !r.items.is_empty(), "{extra}");
+    }
+
+    // The head has no snapshot: no item, no snapshot, no revision, and the gap says why.
+    for extra in [
+        json!({"revision": head}),
+        json!({"revision": head, "snapshot": {"generation": main}}),
+    ] {
+        let r = ask(&w, &extra).await;
+        assert!(
+            r.items.is_empty() && r.snapshot.is_none() && r.revision.is_none() && !r.complete,
+            "{extra}"
+        );
+        assert_eq!(gaps(&r), ["snapshot_unavailable"], "{extra}");
+    }
+
+    // A snapshot still being built for the head does not answer either.
+    building(&w, head).await;
+    let r = ask(&w, &json!({"revision": head})).await;
+    assert!(r.items.is_empty() && r.snapshot.is_none() && !r.complete);
+    assert_eq!(gaps(&r), ["snapshot_unavailable"]);
+
+    // Two heads at once: one caught up, one behind. Each gets only its own.
+    let behind = "cccccccccccccccccccccccccccccccccccccccc";
+    drain_worker(&w).await;
+    let r = ask(&w, &json!({"revision": head})).await;
+    assert_eq!(r.revision.as_ref().map(|x| x.as_str()), Some(head));
+    assert!(r.snapshot.is_some() && r.complete);
+    let r = ask(&w, &json!({"revision": behind})).await;
+    assert!(r.items.is_empty() && r.snapshot.is_none() && !r.complete);
+    assert_eq!(gaps(&r), ["snapshot_unavailable"]);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn the_generation_number_of_another_repository_is_a_missing_snapshot() {
     let w = world().await;
