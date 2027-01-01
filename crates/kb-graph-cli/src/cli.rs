@@ -9,7 +9,9 @@ use clap::{Parser, ValueEnum};
 use kb_contract::{NonEmpty, Sensitivity, Source, Timestamp};
 use serde_json::{Value, json};
 
-use crate::{BatchLimits, Error, Meta, Options, Summary};
+use kb_graph::TraceConfig;
+
+use crate::{BatchLimits, Error, Meta, Options, Summary, TraceOptions};
 
 /// Exit code for a usage error, the same one clap uses.
 const EXIT_USAGE: u8 = 2;
@@ -143,12 +145,90 @@ fn summary_json(summary: &Summary) -> Value {
     })
 }
 
-/// Exit codes: 0 success, 1 the run failed, 2 usage error.
+/// Traces the change between two commits of a local repository to the code that depends on it,
+/// and prints the result as one JSON document. It reads the repository the same way a build does
+/// (plumbing only, no repository code runs) and writes nothing. A repository whose directory is
+/// called `trace` must be given as `./trace`.
+#[derive(Debug, Parser)]
+#[command(name = "kb-graph trace", version, about)]
+struct TraceCli {
+    /// Local Git repository (a work tree or a bare repository).
+    repo: PathBuf,
+    /// Full commit SHA of the older side: 40 or 64 lowercase hex characters.
+    #[arg(long)]
+    base: String,
+    /// Full commit SHA of the newer side.
+    #[arg(long)]
+    head: String,
+    /// Most hops from a changed symbol or file to a consumer (at most 64).
+    #[arg(long, default_value_t = TraceConfig::default().max_depth, value_parser = clap::value_parser!(u32).range(..=i64::from(kb_graph::MAX_DEPTH)))]
+    max_depth: u32,
+    /// Most hops in the whole trace (consumers, tests, importers and possible consumers); the
+    /// trace says where it was cut.
+    #[arg(long, default_value_t = TraceConfig::default().max_hops)]
+    max_hops: usize,
+    /// Most bytes of Rust source to read into memory per commit; the run fails above it.
+    #[arg(long, default_value_t = crate::DEFAULT_MAX_TOTAL_BYTES)]
+    max_total_bytes: usize,
+    /// Most entries a commit's recursive tree listing may have; git is killed above it.
+    #[arg(long, default_value_t = crate::DEFAULT_MAX_TREE_ENTRIES)]
+    max_tree_entries: usize,
+    /// Time limit of each git call, in seconds; git is killed at it.
+    #[arg(long, default_value_t = crate::DEFAULT_GIT_TIMEOUT.as_secs())]
+    git_timeout_secs: u64,
+}
+
+fn parse_failure(err: &clap::Error) -> ExitCode {
+    // clap writes help and version to stdout and real errors to stderr.
+    let _ = err.print();
+    ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(EXIT_USAGE))
+}
+
+fn run_trace(args: &[OsString]) -> ExitCode {
+    let name = OsString::from("kb-graph trace");
+    let rest = args.get(2..).unwrap_or_default().iter().cloned();
+    let cli = match TraceCli::try_parse_from(std::iter::once(name).chain(rest)) {
+        Ok(cli) => cli,
+        Err(err) => return parse_failure(&err),
+    };
+    let options = TraceOptions {
+        repo: cli.repo,
+        base: cli.base,
+        head: cli.head,
+        config: TraceConfig {
+            max_depth: cli.max_depth,
+            max_hops: cli.max_hops,
+        },
+        max_total_bytes: cli.max_total_bytes,
+        max_tree_entries: cli.max_tree_entries,
+        git_timeout: std::time::Duration::from_secs(cli.git_timeout_secs),
+    };
+    let printed = crate::run_trace(&options)
+        .map_err(|err| err.to_string())
+        .and_then(|trace| serde_json::to_string(&trace).map_err(|err| err.to_string()));
+    match printed {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("kb-graph: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Exit codes: 0 success, 1 the run failed, 2 usage error. `kb-graph trace ...` is the tracing
+/// command (see [`TraceCli`]); anything else is a build.
 pub fn run<I, T>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    if args.get(1).is_some_and(|arg| arg == "trace") {
+        return run_trace(&args);
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(err) => {

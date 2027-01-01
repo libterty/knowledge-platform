@@ -7,12 +7,14 @@
 
 pub mod batch;
 pub mod cli;
+mod diff_trace;
 mod error;
 mod git;
 mod output;
 pub mod tree;
 
 pub use batch::{BatchLimits, Meta};
+pub use diff_trace::{TraceOptions, run_trace};
 pub use error::Error;
 
 use std::path::PathBuf;

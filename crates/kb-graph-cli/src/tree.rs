@@ -7,6 +7,8 @@
 //! A tree can list a huge number of entries from few objects (subtrees shared at each level), so
 //! the listing is read as a stream with an entry cap and a byte cap, and git is killed at either.
 
+use std::collections::BTreeMap;
+
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, Timestamp};
 use kb_graph::SourceFile;
 
@@ -57,7 +59,20 @@ pub struct Commit {
     pub time: Timestamp,
     /// Rust files by path, in git's order.
     pub files: Vec<SourceFile>,
+    /// Object id of every regular file by path, whatever its language or size. Lets a caller
+    /// tell which files differ between two commits without reading them.
+    pub blobs: BTreeMap<String, String>,
+    /// Symlinks, submodules and entries whose path is not UTF-8 (shown lossily), by path:
+    /// `<mode> <oid>`. None is read.
+    pub others: BTreeMap<String, String>,
     pub skipped: Skipped,
+}
+
+/// What the listing says about entries that are not read as source.
+#[derive(Default)]
+struct Index {
+    blobs: BTreeMap<String, String>,
+    others: BTreeMap<String, String>,
 }
 
 struct Entry {
@@ -98,7 +113,8 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         }
     };
     let mut skipped = Skipped::default();
-    let candidates = classify(&listing, &at, &mut skipped)?;
+    let mut index = Index::default();
+    let candidates = classify(&listing, &at, &mut skipped, &mut index)?;
     let wanted = check_sizes(git, candidates, caps.max_total_bytes, &at, &mut skipped)?;
     let (files, not_utf8) = load(git, &wanted, &at)?;
     skipped.not_utf8 = not_utf8;
@@ -106,6 +122,8 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         revision,
         time,
         files,
+        blobs: index.blobs,
+        others: index.others,
         skipped,
     })
 }
@@ -154,7 +172,12 @@ fn is_unsafe_path(path: &str) -> bool {
 
 /// Sorts every `ls-tree` entry into skipped or candidate (a regular Rust file). The line is
 /// `<mode> SP <type> SP <oid> TAB <path>`.
-fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry>, Error> {
+fn classify(
+    listing: &[u8],
+    at: &str,
+    skipped: &mut Skipped,
+    index: &mut Index,
+) -> Result<Vec<Entry>, Error> {
     let mut candidates = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for raw in listing
@@ -171,7 +194,10 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
             fields.next().ok_or_else(odd)?,
             fields.next().ok_or_else(odd)?,
         );
-        let Ok(path) = std::str::from_utf8(path.get(1..).unwrap_or_default()) else {
+        let raw = path.get(1..).unwrap_or_default();
+        let Ok(path) = std::str::from_utf8(raw) else {
+            let shown = String::from_utf8_lossy(raw).into_owned();
+            index.others.insert(shown, format!("{mode} {oid}"));
             skipped.path_not_utf8 += 1;
             continue;
         };
@@ -181,25 +207,49 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
         if !seen.insert(path) {
             return Err(Error::new(at, format!("{path}: the path is listed twice")));
         }
-        match (kind, mode) {
-            ("commit", _) => skipped.submodules.push(path.to_owned()),
-            ("blob", "120000") => skipped.symlinks.push(path.to_owned()),
-            ("blob", _) if mode.starts_with("100") && path.ends_with(".rs") => {
-                candidates.push(Entry {
-                    oid: oid.to_owned(),
-                    path: path.to_owned(),
-                });
-            }
-            ("blob", _) if mode.starts_with("100") => skipped.other_language += 1,
-            _ => {
-                return Err(Error::new(
-                    at,
-                    "the tree holds an entry this reader does not know",
-                ));
-            }
+        if kind == "blob" && mode.starts_with("100") {
+            index.blobs.insert(path.to_owned(), oid.to_owned());
+        }
+        let entry = (kind, mode, oid, path);
+        if let Some(candidate) = sort_entry(entry, at, skipped, index)? {
+            candidates.push(candidate);
         }
     }
     Ok(candidates)
+}
+
+/// Files an entry under skipped, or returns it when it is a regular Rust file to read.
+fn sort_entry(
+    (kind, mode, oid, path): (&str, &str, &str, &str),
+    at: &str,
+    skipped: &mut Skipped,
+    index: &mut Index,
+) -> Result<Option<Entry>, Error> {
+    let link = format!("{mode} {oid}");
+    match (kind, mode) {
+        ("commit", _) => {
+            index.others.insert(path.to_owned(), link);
+            skipped.submodules.push(path.to_owned());
+        }
+        ("blob", "120000") => {
+            index.others.insert(path.to_owned(), link);
+            skipped.symlinks.push(path.to_owned());
+        }
+        ("blob", _) if mode.starts_with("100") && path.ends_with(".rs") => {
+            return Ok(Some(Entry {
+                oid: oid.to_owned(),
+                path: path.to_owned(),
+            }));
+        }
+        ("blob", _) if mode.starts_with("100") => skipped.other_language += 1,
+        _ => {
+            return Err(Error::new(
+                at,
+                "the tree holds an entry this reader does not know",
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// Asks for the size of each candidate (`cat-file --batch-check`), moves the ones over the

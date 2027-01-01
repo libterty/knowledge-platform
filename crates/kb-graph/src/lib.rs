@@ -35,16 +35,25 @@
 mod bindings;
 mod cache;
 mod claim;
+mod diff;
 mod facts;
 mod layout;
 mod link;
 mod parse;
 mod rust;
+mod shape;
+mod trace;
 mod use_tree;
 
 pub use cache::{CacheKey, ParseCache};
 pub use claim::{CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
+pub use diff::{FileChange, LineRange, changed_lines, changes_between};
 pub use parse::{Limits, MAX_AST_DEPTH, PARSE_TIMEOUT, ParseFailure};
+pub use shape::{Extent, ImplSpan, Shape};
+pub use trace::{
+    Change, ChangedFile, ChangedSymbol, Gap, Hop, MAX_DEPTH, Node, Possible, Side, TRACE_FORMAT,
+    Trace, TraceConfig, TraceInput, Unattributed, trace,
+};
 
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, MAX_RELATIONS_PER_ITEM, RelationClaim};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +62,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 7;
+pub const CONFIG_VERSION: u32 = 9;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -108,9 +117,14 @@ pub struct Report {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Build {
+    /// The revision every claim of this build carries.
+    pub revision: CodeRevision,
     /// By path. A file that failed, was skipped or overflowed has no entry; a file without
     /// relations has an empty one.
     pub claims: BTreeMap<String, Vec<RelationClaim>>,
+    /// Where definitions, `impl` blocks and test code sit, by path, for the paths that have
+    /// claims.
+    pub shapes: BTreeMap<String, Shape>,
     pub report: Report,
 }
 
@@ -138,6 +152,18 @@ fn facts_of(
     report.parsed += 1;
     cache.insert(key, Arc::clone(&facts));
     Ok(facts)
+}
+
+/// The shapes of the files that have claims.
+fn shapes_of(
+    facts: &link::Facts,
+    claims: &BTreeMap<String, Vec<RelationClaim>>,
+) -> BTreeMap<String, Shape> {
+    facts
+        .iter()
+        .filter(|(path, _)| claims.contains_key(*path))
+        .map(|(path, found)| (path.clone(), shape::shape_of(path, found)))
+        .collect()
 }
 
 /// Builds the claims of `tree`. `cache` only saves parsing; it never changes the result.
@@ -187,7 +213,12 @@ pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
         }
         fits
     });
-    Build { claims, report }
+    Build {
+        revision: tree.revision.clone(),
+        shapes: shapes_of(&facts, &claims),
+        claims,
+        report,
+    }
 }
 
 #[cfg(test)]
