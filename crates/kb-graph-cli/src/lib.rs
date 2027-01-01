@@ -190,11 +190,27 @@ fn build_reusing(
     };
     let mut session = Session::new(DiskCache::open(
         &cache.dir,
-        options.meta.binding.as_str(),
+        &partition_label(&options.meta),
         cache.max_bytes,
     )?);
     let read = update.mode == Mode::Incremental;
     session.preload(&source.files, &config, &mut parses, read);
     let build = kb_graph::build(source, &config, &mut parses);
     Ok((build, Some(session.finish(&parses))))
+}
+
+/// What a cache partition belongs to. A binding name is unique only within one repository, so the
+/// partition also names the provider, the instance and the locator base (which names the
+/// repository). Each part is length-prefixed so two different tuples never give the same label.
+fn partition_label(meta: &batch::Meta) -> String {
+    [
+        meta.source.provider.as_str(),
+        meta.source.instance.as_str(),
+        meta.locator_base.as_str(),
+        meta.binding.as_str(),
+    ]
+    .iter()
+    .map(|part| format!("{}:{part}", part.len()))
+    .collect::<Vec<_>>()
+    .join("\n")
 }

@@ -1,6 +1,6 @@
 //! The parse cache on disk (`--cache-dir`): one file per [`CacheKey`], named by the key's hash.
 //!
-//! **Partitioned by binding.** Entries live in `<cache-dir>/<sha256 of the binding>/`. A cache
+//! **Partitioned by binding.** Entries live in `<cache-dir>/<sha256 of the partition label>/`, where the label names the provider, instance, locator base (the repository) and binding, since a binding name is unique only within one repository. A cache
 //! shared by content alone would let one repository's run hit an entry another repository made
 //! (and so learn that the other repository has that file), and would keep derived data after a
 //! binding is revoked. Each binding is a partition of its own: a hit needs the same binding, and

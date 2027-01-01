@@ -635,6 +635,20 @@ fn a_cache_written_under_one_binding_is_not_hit_under_another() {
 }
 
 #[test]
+fn the_same_binding_name_in_another_repository_gets_its_own_partition() {
+    let (fixture, first) = Fixture::first();
+    run(&fixture.cached(&first, "one", None)).expect("repo A");
+    let mut other = fixture.cached(&first, "two", Some(&first));
+    other.meta.locator_base = "https://git.example.invalid/org/other/blob".to_owned();
+    let stats = run(&other).expect("repo B").cache.expect("stats");
+    assert_eq!((stats.hits, stats.misses), (0, 4), "{stats:?}");
+    let mut instance = fixture.cached(&first, "three", Some(&first));
+    instance.meta.source.instance = NonEmpty::parse("git.other.invalid").expect("instance");
+    let stats = run(&instance).expect("instance B").cache.expect("stats");
+    assert_eq!((stats.hits, stats.misses), (0, 4), "{stats:?}");
+}
+
+#[test]
 fn a_cache_directory_inside_the_repository_or_the_output_is_refused() {
     let (fixture, first) = Fixture::first();
     for (cache, out) in [
