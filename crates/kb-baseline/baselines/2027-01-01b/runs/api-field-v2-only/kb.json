@@ -1,0 +1,52 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-v2-only",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-api-field-v2-only-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the legacy_code key from the v2 order payload could break clients that still read it",
+      "reason": "The orders contract document states the field stays only in v1 and is removed from v2; the v1 serializer still emits it at head, so clients needing the field keep a path",
+      "anchor": {
+        "path": "api/v2/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/v1/serializers.py",
+          "line": 5
+        },
+        {
+          "kind": "evidence",
+          "evidence_id": "ev-contract-orders-v2-1",
+          "locator": "https://tracker.example.invalid/issues/331?rev=1"
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The contract ties the v2 removal to a specific release; the repository has no version file, so whether this commit ships in that release could not be confirmed"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. `serialize_order_v2()` no longer returns `legacy_code` (removed from [api/v2/serializers.py:5](https://github.com/baseline-org/api-field-v2-only/blob/731e0b173e06de02a9a2a55193b62590ffd21fa4/api/v2/serializers.py#L5)). Nothing else in the repository reads that key from the v2 payload. Clients that still need the field can get it from `serialize_order_v1()`, which still returns it at [api/v1/serializers.py:5](https://github.com/baseline-org/api-field-v2-only/blob/9f43488644b139fbdf8990f92a616f103b3d400a/api/v1/serializers.py#L5).\n\n**Confidence Score: 4/5**: no findings; capped because no CI results could be read for the reviewed commit.\n\n**Open questions**\n\n- Are there v2 order clients outside this repository that still read `legacy_code`? If so, they need to move to v1 or stop using the field before this ships.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges show how the code works after the change.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  V2[\"serialize_order_v2() changed\"] --> P2[\"id, name\"]\n  V1[\"serialize_order_v1()\"] --> P1[\"id, name, legacy_code\"]\n```\n\n</details>\n\nDeleted lines link to base 731e0b1; other lines link to head 9f43488.\n\n<sub>Reviewed commit [9f43488](https://github.com/baseline-org/api-field-v2-only/commit/9f43488644b139fbdf8990f92a616f103b3d400a) refactor(api): drop legacy_code from v2 orders · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=9f43488644b139fbdf8990f92a616f103b3d400a -->\n",
+  "measurements": {
+    "latency_ms": 130365,
+    "tokens": 1273617,
+    "cost_usd": 1.0083838
+  }
+}

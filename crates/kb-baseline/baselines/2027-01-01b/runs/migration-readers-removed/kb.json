@@ -1,0 +1,55 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-readers-removed-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping the orders legacy column could break code in this repository that still selects it",
+      "reason": "The only query on orders in the repository reads the status column and no tracked file outside the migrations names the dropped column, at both the merge base and the head",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/queries.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Do any services, reports or jobs outside this repository still read the legacy status column of orders before it is dropped?"
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; readers of the dropped column outside this repository could not be checked, and CI on the reviewed commit was not read.\n\n**Open questions**\n\n- The new migration [db/migrations/0002_drop_legacy_status.py:2](https://github.com/baseline-org/migration-readers-removed/blob/325f31f21234a481ea19d0284d62ee149cc3a248/db/migrations/0002_drop_legacy_status.py#L2) drops `legacy_status` from `orders`, and its values cannot be recovered after it runs. In this repository the only query on `orders`, `order_status()` at [db/queries.py:2](https://github.com/baseline-org/migration-readers-removed/blob/63e10796414da2b9b876cb08f6a2f57b0eb0643c/db/queries.py#L2), selects `status` only. Do any services, reports or jobs outside this repository still read `legacy_status`, and is a copy of its values needed before the drop?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are reads and writes found in this repository; the dashed edge is a reader that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 creates orders\"] --> T[(\"orders table\")]\n  M2[\"0002 drops legacy_status (new)\"] --> T\n  Q[\"order_status() reads status\"] --> T\n  X[\"readers outside this repo\"] -.->|\"not checked\"| T\n```\n\n</details>\n\nChanged lines link to head 325f31f; files outside the diff link to base 63e1079.\n\n<sub>Reviewed commit [325f31f](https://github.com/baseline-org/migration-readers-removed/commit/325f31f21234a481ea19d0284d62ee149cc3a248) Drop the legacy status column · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->\n",
+  "measurements": {
+    "latency_ms": 87472,
+    "tokens": 1399975,
+    "cost_usd": 1.0743378
+  }
+}

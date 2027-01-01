@@ -1,0 +1,71 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "superseded-decision",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the module-level db object, the Database class and its insert method could break callers that import them",
+      "reason": "At the base commit the only tracked file is sessions/store.py, and its only uses of db are inside save and the module-level assignment; no other file in the repository imports these names",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:init",
+        "line": 11
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "concern": "Moving sessions from a database to a cache could lose sessions that used to be kept durably",
+      "reason": "The base Database also kept rows in a process-local dictionary, so both versions keep the same data in memory with the same lifetime; durability does not change in this repository",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 6
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository import db, Database or insert from sessions.store, or read sessions from the sessions table? Nothing in the repository does, and no deployment or consumer list was available.",
+    "Is there a recorded decision that session storage must stay in the database rather than a cache? The repository has no ADR, design note or issue to check against."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; no CI result exists for the reviewed commit, and the repository holds no record of how session storage was meant to work.\n\n**Open questions**\n\n- `save()` no longer writes through `db` and `insert()`, and `db`, `Database` and `insert()` are gone from `sessions/store.py`. Nothing in this repository imports them. Does any service or script outside it import `db` from `sessions/store.py` or read the `\"sessions\"` table? A list of consumers or the deployment that loads this module would settle it.\n- Was there an earlier decision that sessions must be stored in the database? The repository has no ADR, design note or linked issue, so this change cannot be checked against one. If such a decision exists, please link it and say whether this commit replaces it.\n\n**Decision questions**\n\n- **Sessions are now written to `SharedCache` under keys `\"session:\" + session.id`.** `sessions/store.py:2` (head `82032ef`) calls `cache.set()`; `SharedCache` at `sessions/store.py:4-9` keeps them in a plain dictionary, as `Database` did before (base `71b9b8f`, `sessions/store.py:6`), so behavior is the same today. The name says cache, and caches are usually allowed to evict or lose entries. Is it acceptable for a logged-in user to lose their session when this store evicts or restarts, or should sessions stay in a store that is meant to keep them?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that exist at the reviewed commit; the dashed edge is the old write path this commit removes.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Save[\"save() changed\"] --> Set[\"cache.set() changed\"]\n  Set --> Items[\"SharedCache items\"]\n  Save -.->|\"removed\"| Insert[\"db.insert() removed\"]\n```\n\n</details>\n\nThe repository has no hosted remote, so locations are plain file:line (changed lines at head `82032ef`, removed lines at base `71b9b8f`), and `OWNER/REPO` in the commit link below needs to be set to the real repository.\n\n<sub>Reviewed commit [82032ef](https://github.com/OWNER/REPO/commit/82032ef4e37e3051e610da84b8b2820340ced456) perf(sessions): keep sessions in the shared cache · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=82032ef4e37e3051e610da84b8b2820340ced456 -->",
+  "measurements": {
+    "latency_ms": 155862,
+    "tokens": 1646147,
+    "cost_usd": 1.3735932000000002
+  }
+}

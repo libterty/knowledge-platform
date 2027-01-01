@@ -1,0 +1,55 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-drop-before-backfill",
+  "setup": "kb",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": "snap-migration-drop-before-backfill-1",
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P0",
+      "title": "Migration 0002 drops legacy_status before the backfill reads it, so the UPDATE fails and the old status values are lost",
+      "anchor": {
+        "path": "db/migrations/0002_replace_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0002_replace_status.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "No migration runner is in the repository, so it is unknown whether upgrade() runs in one transaction; if the DROP is committed before the UPDATE fails, the legacy_status data is gone and a rerun of 0002 fails at the DROP."
+  ],
+  "gaps": [
+    "source_unavailable"
+  ],
+  "outward_draft": "### Code review\n\n`🔴 High (1)` `🟡 Medium (0)` `🟢 Low (0)`\n\n#### 🔴 High\n\n<details>\n<summary>1. The backfill reads a column the line before it just dropped <code>Correctness</code></summary>\n\n[db/migrations/0002_replace_status.py:2-3](https://github.com/baseline-org/migration-drop-before-backfill/blob/16a5f683e7ddb72a9094b54289964b78598a998d/db/migrations/0002_replace_status.py#L2-L3), column created at [db/migrations/0001_create_orders.py:2](https://github.com/baseline-org/migration-drop-before-backfill/blob/2691c8b121a6f4bd81727788dca7d59151795f64/db/migrations/0001_create_orders.py#L2)\n\nRunning this migration on a database with existing `orders` rows fails at the `UPDATE`: `legacy_status` no longer exists, so the statement errors out and no row gets its `status` filled in. Line 2 runs `ALTER TABLE orders DROP COLUMN legacy_status` before line 3 runs `UPDATE orders SET status = legacy_status WHERE status IS NULL`. If the drop is committed before the update fails, the old status values are gone for good and a rerun of the migration fails at the drop, since the column is already missing.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nupgrade() in db/migrations/0002_replace_status.py drops orders.legacy_status and then runs an UPDATE\nthat copies legacy_status into status. The UPDATE fails because the column is gone, and the legacy\nvalues are lost if the drop was already committed.\n\nFocus lines\n- db/migrations/0002_replace_status.py[2-3]\n\nRecommended fix\nSwap the two statements: run the UPDATE that copies legacy_status into status first, then drop\nlegacy_status. Add a test that creates the orders table as in 0001_create_orders.py, inserts a row\nwith legacy_status set and status NULL, runs upgrade(), and checks that status holds the old value\nand legacy_status no longer exists.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 1/5**: one High finding; the migration loses the existing status data instead of moving it.\n\n**Open questions**\n\n- The repository has no migration runner, so it is not visible whether `upgrade()` runs inside one transaction. Does the tool that runs these migrations roll back the drop when the update fails?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges show the order the statements run in; the dashed edge is the read that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Create[\"0001 creates orders\"] --> Drop[\"0002 drops legacy_status\"]\n  Drop --> Update[\"0002 backfills status\"]\n  Update -.->|\"column already gone\"| Legacy[\"legacy_status\"]\n```\n\n</details>\n\nChanged lines link to head `16a5f68`; files outside the diff link to base `2691c8b`.\n\n<sub>Reviewed commit [16a5f68](https://github.com/baseline-org/migration-drop-before-backfill/commit/16a5f683e7ddb72a9094b54289964b78598a998d) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=16a5f683e7ddb72a9094b54289964b78598a998d -->\n",
+  "measurements": {
+    "latency_ms": 84900,
+    "tokens": 799072,
+    "cost_usd": 1.0233168
+  }
+}
