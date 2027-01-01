@@ -14,7 +14,9 @@
 //! without objects. The data is synthetic.
 //!
 //! What the queries must not show is looked for in the whole response body, not only in the items:
-//! a title, a locator, a count or a gap that names the revoked object would be found there.
+//! a title, a locator, a count or a gap that names the revoked object would be found there. That
+//! means its native ID and also its evidence ID (which a live item could carry, for example in a
+//! derivation basis).
 
 mod common;
 use axum::Router;
@@ -276,13 +278,20 @@ fn queries(generation: i64) -> Vec<(&'static str, Value)> {
 
 /// No shape of query shows anything of the revoked object: no item, no excerpt, no locator, no gap.
 /// A `complete` answer with no gap means nothing was left out because of it either.
-async fn assert_nothing_of_it(w: &World, generation: i64, context: &str) {
+/// `hidden` are the evidence IDs of what was revoked: they must not appear either.
+async fn assert_nothing_of_it(w: &World, generation: i64, context: &str, hidden: &[&str]) {
     for (name, extra) in queries(generation) {
         let (response, text) = ask(w, &extra).await;
         assert!(
             !text.contains(SECRET),
             "{context}, {name}: the answer names the revoked object: {text}"
         );
+        for id in hidden {
+            assert!(
+                !text.contains(id),
+                "{context}, {name}: the answer holds the evidence ID {id}: {text}"
+            );
+        }
         assert!(
             response.complete && response.gaps.is_empty(),
             "{context}, {name}: the answer has a gap: {:?}",
@@ -354,6 +363,14 @@ async fn assert_visible_before(w: &World, generation: i64) {
     assert_eq!(native_ids(&response), ["live", SECRET, "target"]);
     let (response, _) = ask(w, &json!({"objects": [object("target")]})).await;
     assert_eq!(native_ids(&response), ["live", SECRET, "target"]);
+    assert_text_finds_secret(w).await;
+}
+
+/// Positive control for the text shapes: the search index holds the secret before the revocation
+/// (the index jobs must have run), so an empty answer afterwards means something.
+async fn assert_text_finds_secret(w: &World) {
+    let (response, _) = ask(w, &json!({"text": "content"})).await;
+    assert!(native_ids(&response).contains(&SECRET.to_owned()));
 }
 
 /// Revoke, rebuild, look; then the connector sends the object again, rebuild, look again. `binding`
@@ -367,7 +384,7 @@ async fn revoke_then_rebuild(binding: &str, revoke_body: Value, binding_is_revok
 
     revoke(&w, &revoke_body).await;
     // The generation built before the revocation no longer shows it, even before its purge ran.
-    assert_nothing_of_it(&w, before, "old generation, before the purge").await;
+    assert_nothing_of_it(&w, before, "old generation, before the purge", &[&secret]).await;
 
     let after = rebuild(&w).await;
     assert!(after > before);
@@ -375,8 +392,8 @@ async fn revoke_then_rebuild(binding: &str, revoke_body: Value, binding_is_revok
     assert_eq!(relations_of(&w, &secret, before).await, 0, "purged");
     // Only the live edge is left in the new generation.
     assert_eq!(relations_in(&w, after).await, 1);
-    assert_nothing_of_it(&w, after, "new generation").await;
-    assert_nothing_of_it(&w, before, "old generation").await;
+    assert_nothing_of_it(&w, after, "new generation", &[&secret]).await;
+    assert_nothing_of_it(&w, before, "old generation", &[&secret]).await;
     // What is not revoked is still answered, so the test does not pass on an empty answer.
     let (response, _) = ask(&w, &json!({"objects": [object("target")]})).await;
     assert_eq!(native_ids(&response), ["live", "target"]);
@@ -418,8 +435,14 @@ async fn revoke_then_rebuild(binding: &str, revoke_body: Value, binding_is_revok
         revoked_rows, 0,
         "no generation holds a relation of revoked evidence"
     );
-    assert_nothing_of_it(&w, third, "rebuilt after the resend").await;
-    assert_nothing_of_it(&w, after, "the earlier generation after the resend").await;
+    assert_nothing_of_it(&w, third, "rebuilt after the resend", &[&secret]).await;
+    assert_nothing_of_it(
+        &w,
+        after,
+        "the earlier generation after the resend",
+        &[&secret],
+    )
+    .await;
     w.db.finish().await;
 }
 
@@ -467,6 +490,7 @@ async fn evidence_derived_from_a_revoked_object_is_not_in_the_rebuilt_generation
     )
     .await;
     let before = rebuild(&w).await;
+    assert_text_finds_secret(&w).await;
     assert_eq!(relations_in(&w, before).await, 4);
     let (response, _) = ask(
         &w,
@@ -480,9 +504,11 @@ async fn evidence_derived_from_a_revoked_object_is_not_in_the_rebuilt_generation
 
     revoke(&w, &revoke_object_body("tracker-east", SECRET)).await;
     let after = rebuild(&w).await;
-    for derived in [&summary, &evidence_id(&w, "brief", "3").await] {
+    let brief = evidence_id(&w, "brief", "3").await;
+    for derived in [&summary, &brief] {
         assert_eq!(relations_of(&w, derived, after).await, 0);
     }
+    let hidden = [secret.as_str(), summary.as_str(), brief.as_str()];
     assert_eq!(
         relations_in(&w, after).await,
         1,
@@ -498,6 +524,12 @@ async fn evidence_derived_from_a_revoked_object_is_not_in_the_rebuilt_generation
                 !text.contains("rollup") && !text.contains("brief"),
                 "{text}"
             );
+            for id in hidden {
+                assert!(
+                    !text.contains(id),
+                    "the answer holds the evidence ID {id}: {text}"
+                );
+            }
             assert!(
                 response.complete && response.gaps.is_empty(),
                 "{:?}",
@@ -537,6 +569,8 @@ async fn evidence_derived_from_a_revoked_object_is_not_in_the_rebuilt_generation
 async fn a_revocation_that_lands_between_the_read_and_the_publish_never_reaches_a_reader() {
     let w = world().await;
     let secret = seed(&w, "tracker-east").await;
+    drain_worker(&w).await; // the index jobs, so the text shapes mean something
+    assert_text_finds_secret(&w).await;
     let generation = request_rebuild(&w).await;
     let scope = TenantScope::for_tests("tenant-a");
     let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
@@ -552,7 +586,13 @@ async fn a_revocation_that_lands_between_the_read_and_the_publish_never_reaches_
         2,
         "both edges were read, the secret's too"
     );
-    revoke(&w, &revoke_object_body("tracker-east", SECRET)).await;
+    // A lock change that made this wait for the open build would hang here: fail instead.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        revoke(&w, &revoke_object_body("tracker-east", SECRET)),
+    )
+    .await
+    .expect("the revocation does not wait for a build that is only reading");
     assert!(
         publish(&scope, &mut tx, repository, generation)
             .await
@@ -565,9 +605,9 @@ async fn a_revocation_that_lands_between_the_read_and_the_publish_never_reaches_
         0,
         "the publish purged what the revocation made stale"
     );
-    assert_nothing_of_it(&w, generation, "published after the revocation").await;
+    assert_nothing_of_it(&w, generation, "published after the revocation", &[&secret]).await;
     drain_worker(&w).await;
-    assert_nothing_of_it(&w, generation, "after the queue ran dry").await;
+    assert_nothing_of_it(&w, generation, "after the queue ran dry", &[&secret]).await;
     let (response, _) = ask(&w, &json!({"objects": [object("target")]})).await;
     assert_eq!(native_ids(&response), ["live", "target"]);
     w.db.finish().await;
@@ -581,6 +621,8 @@ async fn a_revocation_that_starts_during_the_publish_waits_and_its_purge_cleans_
 {
     let w = world().await;
     let secret = seed(&w, "tracker-east").await;
+    drain_worker(&w).await; // the index jobs, so the text shapes mean something
+    assert_text_finds_secret(&w).await;
     let generation = request_rebuild(&w).await;
     let scope = TenantScope::for_tests("tenant-a");
     let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
@@ -600,23 +642,46 @@ async fn a_revocation_that_starts_during_the_publish_waits_and_its_purge_cleans_
     let router = w.router.clone();
     let policy = w.policy.clone();
     let body = revoke_object_body("tracker-east", SECRET);
-    let mut revoking =
+    let revoking =
         tokio::spawn(async move { post_json(&router, "/v1/revoke", Some(&policy), &body).await });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(500), &mut revoking)
-            .await
-            .is_err(),
-        "the revocation waits for the publish"
-    );
+    // Not merely slow: the revocation's backend is waiting for the exclusive repository lock.
+    // (pg_stat_activity is per database, so another test's revocation could also match; that only
+    // makes this check weaker, never a failure.)
+    let mut waiting = false;
+    for _ in 0..1500 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'advisory' AND NOT l.granted AND l.mode = 'ExclusiveLock' \
+               AND a.datname = current_database() AND a.wait_event_type = 'Lock')",
+        )
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if !waiting {
+        let seen: Vec<(String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT l.mode, l.granted, a.wait_event_type FROM pg_locks l \
+             JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory'",
+        )
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+        panic!("the revocation does not wait for the publish; advisory locks: {seen:?}");
+    }
+    assert!(!revoking.is_finished(), "and it has not finished");
     tx.commit().await.unwrap();
     let (status, body) = revoking.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
 
     // The generation committed with the relation in it; readers do not see it at once.
     assert_eq!(relations_of(&w, &secret, generation).await, 1);
-    assert_nothing_of_it(&w, generation, "before the purge").await;
+    assert_nothing_of_it(&w, generation, "before the purge", &[&secret]).await;
     drain_worker(&w).await;
     assert_eq!(relations_of(&w, &secret, generation).await, 0);
-    assert_nothing_of_it(&w, generation, "after the purge").await;
+    assert_nothing_of_it(&w, generation, "after the purge", &[&secret]).await;
     w.db.finish().await;
 }
