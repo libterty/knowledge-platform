@@ -43,6 +43,9 @@ pub struct Def {
     pub qname: String,
     pub kind: DefKind,
     pub origin: Origin,
+    /// Under `#[cfg(..)]` or `#[cfg_attr(..)]` (its own, or an enclosing item's): it may not
+    /// exist, or may be another item, in a given build.
+    pub cfg: bool,
     pub lines: Lines,
 }
 
@@ -55,15 +58,18 @@ pub struct Use {
     /// A leading `::` is an empty first segment.
     pub path: Vec<String>,
     pub alias: Option<String>,
+    /// Not followed: inside a function-local module, or the path may name something the
+    /// function binds itself. The import is unknown and binds no alias.
+    pub opaque: bool,
     pub lines: Lines,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Callee {
     Path(Vec<String>),
-    /// `x.name()`; `on_self` when the receiver is `self`.
+    /// A method call `x.name()`, or any call whose target we do not follow: only the text is
+    /// known, and the claim is unknown.
     Member {
-        on_self: bool,
         name: String,
     },
 }
@@ -82,6 +88,9 @@ pub struct Call {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileFacts {
+    /// The inline module scope of each macro invocation outside a function: a macro may define
+    /// items there.
+    pub macro_scopes: Vec<Vec<String>>,
     pub defs: Vec<Def>,
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,

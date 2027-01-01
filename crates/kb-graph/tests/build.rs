@@ -190,11 +190,11 @@ fn an_unknown_receiver_is_an_unknown_name() {
 }
 
 #[test]
-fn self_method_and_self_path_inside_an_impl_resolve() {
+fn self_path_resolves_inside_an_impl_and_a_self_receiver_never_does() {
     let source = "struct S;\nimpl S {\n    fn m(&self) {}\n    fn f() {}\n    fn run(&self) {\n        self.m();\n        Self::f();\n        self.missing();\n    }\n}\n";
     let built = run(&[("src/lib.rs", source)]);
     for want in [
-        "calls symbol:src/lib.rs::S::run -> symbol:src/lib.rs::S::m Resolved 6-6",
+        "calls symbol:src/lib.rs::S::run -> name:m Unknown 6-6",
         "calls symbol:src/lib.rs::S::run -> symbol:src/lib.rs::S::f Resolved 7-7",
         "calls symbol:src/lib.rs::S::run -> name:missing Unknown 8-8",
     ] {

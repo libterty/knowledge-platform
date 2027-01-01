@@ -17,6 +17,8 @@ pub(super) struct FileInfo<'a> {
     /// different `cfg`): nothing below them is followed.
     pub(super) conflicted: BTreeSet<&'a str>,
     /// (inline scope, function of a function-local `use`, alias) -> the distinct paths it binds.
+    /// The inline scopes that have a macro invocation outside a function.
+    pub(super) macro_scopes: BTreeSet<&'a [String]>,
     pub(super) aliases: BTreeMap<AliasKey<'a>, Vec<&'a [String]>>,
 }
 
@@ -32,8 +34,9 @@ pub(super) fn file_info<'a>(
     let mut modules: BTreeMap<&str, usize> = BTreeMap::new();
     let mut decls = BTreeSet::new();
     for def in &facts.defs {
-        let callable =
-            def.kind == DefKind::Function && matches!(def.origin, Origin::Free | Origin::Inherent);
+        let callable = def.kind == DefKind::Function
+            && !def.cfg
+            && matches!(def.origin, Origin::Free | Origin::Inherent);
         defs.entry(def.qname.as_str()).or_insert((0, callable)).0 += 1;
         if matches!(
             def.kind,
@@ -69,6 +72,7 @@ pub(super) fn file_info<'a>(
         defs,
         decls,
         conflicted,
+        macro_scopes: facts.macro_scopes.iter().map(Vec::as_slice).collect(),
         aliases,
     }
 }

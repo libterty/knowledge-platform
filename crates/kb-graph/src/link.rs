@@ -233,23 +233,8 @@ impl<'a> Index<'a> {
 
     fn call_target(&self, site: &Site, callee: &Callee) -> Target {
         match callee {
-            Callee::Member {
-                on_self: true,
-                name,
-            } => self.self_method(site, name),
-            Callee::Member { name, .. } => Target::unknown("name", name.clone()),
+            Callee::Member { name } => Target::unknown("name", name.clone()),
             Callee::Path(segs) => self.path_call(site, segs),
-        }
-    }
-
-    fn self_method(&self, site: &Site, name: &str) -> Target {
-        let found = site
-            .impl_type
-            .filter(|_| !self.trait_methods.contains(name))
-            .map(|ty| self.resolve(site, &[ty.to_owned(), name.to_owned()]));
-        match found {
-            Some(Ok(Found::Def(file, qname, true))) => Target::symbol(file, &qname),
-            _ => Target::unknown("name", name.to_owned()),
         }
     }
 
@@ -280,6 +265,7 @@ impl<'a> Index<'a> {
         let unknown = || Target::unknown("name", text.clone());
         let mut full = segs.to_vec();
         let head = segs.first().map_or("", String::as_str);
+        let mut relative = !matches!(head, "crate" | "self" | "super");
         if head == "Self" {
             let method = segs.last().map_or("", String::as_str);
             match (site.impl_type, full.first_mut()) {
@@ -296,8 +282,17 @@ impl<'a> Index<'a> {
                 return unknown();
             }
             full.splice(..1, path.iter().cloned());
+            relative = false;
         }
         match self.resolve(site, &full) {
+            // A macro in this scope may define items that hide or replace the one found.
+            Ok(Found::Def(file, _, _))
+                if relative
+                    && file == site.info.path
+                    && site.info.macro_scopes.contains(site.scope) =>
+            {
+                unknown()
+            }
             Ok(Found::Def(file, qname, true)) => Target::symbol(file, &qname),
             Err(Miss::Foreign) if full.len() > 1 => Target::unknown("external", full.join("::")),
             _ => unknown(),
@@ -325,7 +320,11 @@ impl<'a> Index<'a> {
                 fn_id: used.fn_id,
                 impl_type: None,
             };
-            let target = self.import_target(&site, &used.path);
+            let target = if used.opaque {
+                Target::unknown("name", used.path.join("::"))
+            } else {
+                self.import_target(&site, &used.path)
+            };
             out.extend(emit("imports", file(), &target, used.lines));
         }
         for call in &info.facts.calls {

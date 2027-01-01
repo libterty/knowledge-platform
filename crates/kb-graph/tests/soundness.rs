@@ -414,7 +414,6 @@ impl S {
     fn inh(&self) {}
     fn n(&self) {}
     fn t(&self) {
-        self.inh();
         Self::inh(self);
         self.m();
         self.n();
@@ -432,7 +431,6 @@ fn run(s: S) {
     assert_eq!(
         resolved,
         [
-            "src/lib.rs::S::t -> symbol:src/lib.rs::S::inh Resolved",
             "src/lib.rs::S::t -> symbol:src/lib.rs::S::inh Resolved",
             "src/lib.rs::run -> symbol:src/lib.rs::S::inh Resolved",
         ]
@@ -536,4 +534,202 @@ fn by_mod() { mod S {} S::new(); }
 ";
     let built = run(&[("src/lib.rs", source)]);
     none_resolved(&built, "src/lib.rs");
+}
+
+fn no_resolved(built: &Build, path: &str, relation: &str, needle: &str) {
+    let found = edges(built, path, relation);
+    assert!(
+        found
+            .iter()
+            .all(|e| !(e.contains(needle) && e.ends_with("Resolved"))),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_impl_inside_a_function_is_no_target_and_self_receivers_are_unknown() {
+    // Probe a: the inner `Foo` is not the outer one.
+    let source = "struct Foo;
+impl Foo {
+    fn q(&self) {}
+}
+fn run() {
+    struct Foo;
+    impl Foo {
+        fn go(&self) {
+            self.q();
+            Self::q(self);
+        }
+        fn q(&self) {}
+    }
+    Foo.go();
+}
+";
+    let built = run(&[("src/main.rs", source)]);
+    no_resolved(&built, "src/main.rs", "calls", "Foo::q");
+    assert!(
+        edges(&built, "src/main.rs", "defines")
+            .iter()
+            .all(|d| !d.contains("Foo::go"))
+    );
+}
+
+#[test]
+fn a_self_receiver_may_be_a_method_of_a_trait_outside_the_tree() {
+    // Probe b: `Display::to_string` versus an inherent `to_string`.
+    let source = "use std::fmt;
+struct Foo;
+impl fmt::Display for Foo {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(\"\") }
+}
+impl Foo {
+    fn to_string(self) -> String { String::new() }
+    fn go(&self) -> String { self.to_string() }
+}
+";
+    let built = run(&[("src/main.rs", source)]);
+    assert!(has(
+        &built,
+        "src/main.rs",
+        "calls",
+        "src/main.rs::Foo::go -> name:to_string Unknown"
+    ));
+}
+
+#[test]
+fn a_module_inside_a_function_anchors_nothing() {
+    // Probe c: `self::h()` in the local `m` is the local `h`.
+    let source = "mod m { pub fn h() {} }
+fn run() {
+    mod m {
+        pub fn g() { self::h(); }
+        pub fn h() {}
+    }
+    m::g();
+}
+fn main() { run(); m::h(); }
+";
+    let built = run(&[("src/main.rs", source)]);
+    assert_eq!(
+        edges(&built, "src/main.rs", "calls"),
+        [
+            "src/main.rs::main -> symbol:src/main.rs::m::h Resolved",
+            "src/main.rs::main -> symbol:src/main.rs::run Resolved",
+            "src/main.rs::run -> name:m::g Unknown",
+            "src/main.rs::run -> name:self::h Unknown",
+        ]
+    );
+}
+
+#[test]
+fn a_function_local_import_of_a_local_module_is_unknown_as_an_edge_and_as_a_call() {
+    // Probe d: `use a::b` in `run` names the local module `a`, not the file.
+    let built = run(&[
+        (
+            "src/main.rs",
+            "mod a;\nfn run() {\n    mod a { pub fn b() {} }\n    use a::b;\n    b();\n}\nfn main() { run(); a::b(); }\n",
+        ),
+        ("src/a.rs", "pub fn b() {}\n"),
+    ]);
+    assert_eq!(
+        edges(&built, "src/main.rs", "imports"),
+        ["src/main.rs -> name:a::b Unknown"]
+    );
+    assert!(has(
+        &built,
+        "src/main.rs",
+        "calls",
+        "src/main.rs::run -> name:b Unknown"
+    ));
+    assert!(has(
+        &built,
+        "src/main.rs",
+        "calls",
+        "src/main.rs::main -> symbol:src/a.rs::b Resolved"
+    ));
+}
+
+#[test]
+fn a_macro_may_define_items_in_its_module_scope() {
+    // Probe e: `mk!()` declares a trait whose `q` competes with the inherent one.
+    let source = "macro_rules! mk { () => {
+    trait Tr { fn q(self); }
+    impl Tr for &Foo { fn q(self) {} }
+} }
+mk!();
+struct Foo;
+impl Foo {
+    fn q(self) {}
+    fn go(&self) { Self::q(*self); helper(); }
+}
+fn helper() {}
+";
+    let built = run(&[("src/main.rs", source)]);
+    let calls = edges(&built, "src/main.rs", "calls");
+    assert!(calls.iter().all(|c| c.ends_with("Unknown")), "{calls:?}");
+    // The same file without the macro call resolves, and an explicit crate path still does.
+    let quiet = source.replace("mk!();\n", "");
+    let built = run(&[("src/main.rs", &quiet)]);
+    assert!(has(
+        &built,
+        "src/main.rs",
+        "calls",
+        "src/main.rs::Foo::go -> symbol:src/main.rs::helper Resolved"
+    ));
+    let with_path = source.replace("helper();", "crate::helper();");
+    let built = run(&[("src/main.rs", &with_path)]);
+    assert!(has(
+        &built,
+        "src/main.rs",
+        "calls",
+        "src/main.rs::Foo::go -> symbol:src/main.rs::helper Resolved"
+    ));
+}
+
+#[test]
+fn a_definition_under_cfg_is_never_a_call_target() {
+    // Probe f: the local `f` may not exist; the glob would then supply `other::f`.
+    let source = "mod other { pub fn f() {} }
+use other::*;
+#[cfg(any())]
+fn f() {}
+#[cfg_attr(unix, inline)]
+fn g() {}
+#[cfg(unix)]
+mod m { pub fn h() {} }
+#[cfg(unix)]
+impl S { fn k() {} }
+struct S;
+fn main() {
+    f();
+    g();
+    m::h();
+    S::k();
+}
+";
+    let built = run(&[("src/main.rs", source)]);
+    assert!(
+        edges(&built, "src/main.rs", "calls")
+            .iter()
+            .all(|c| c.ends_with("Unknown")),
+        "{:?}",
+        edges(&built, "src/main.rs", "calls")
+    );
+}
+
+#[test]
+fn a_trait_and_impl_inside_a_function_do_not_change_what_self_means_outside() {
+    // Probe g: `Foo.q()` outside `run` is the inherent method; the trait is local to `run`.
+    let source = "struct Foo;
+impl Foo {
+    fn q(self) {}
+}
+fn run() {
+    trait Tr { fn q(self); }
+    impl Tr for &Foo { fn q(self) {} }
+    impl Foo { fn go(&self) { self.q(); } }
+}
+";
+    let built = run(&[("src/main.rs", source)]);
+    no_resolved(&built, "src/main.rs", "calls", "Foo::q");
 }

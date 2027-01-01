@@ -68,6 +68,10 @@ struct Ctx {
     body: Option<usize>,
     /// Generic parameters of the enclosing items.
     generics: Vec<String>,
+    /// Inside `mod m { .. }` written in a function body.
+    local_mod: bool,
+    /// Inside an item that carries `#[cfg(..)]` or `#[cfg_attr(..)]`.
+    cfg: bool,
 }
 
 struct Walker<'s> {
@@ -104,9 +108,16 @@ impl Walker<'_> {
                 && self.bindings.shadows(call.fn_id, segs)
             {
                 call.callee = Callee::Member {
-                    on_self: false,
                     name: segs.join("::"),
                 };
+            }
+        }
+        for used in &mut self.facts.uses {
+            if used.fn_id.is_some() && self.bindings.shadows(used.fn_id, &used.path) {
+                used.opaque = true;
+            }
+            if used.opaque {
+                used.alias = None;
             }
         }
         self.facts
@@ -138,6 +149,18 @@ impl Walker<'_> {
     fn field_text(&self, node: Node, field: &str) -> Option<String> {
         node.child_by_field_name(field)
             .map(|n| self.text(n).to_owned())
+    }
+
+    /// The arguments of a macro are token trees: any identifier in them may bind or use a name,
+    /// and outside a function the macro may define items in this scope.
+    fn macro_call(&mut self, node: Node, ctx: usize) {
+        let key = self.fn_key(ctx);
+        if key.is_none() {
+            self.facts.macro_scopes.push(self.ctx(ctx).scope);
+        }
+        for name in identifiers(node, self.src) {
+            self.bindings.both(key, name);
+        }
     }
 
     /// The context the children are walked in, or `None` to skip them.
@@ -184,11 +207,7 @@ impl Walker<'_> {
                 Some(ctx)
             }
             "macro_invocation" => {
-                // Its arguments are token trees: any identifier in them may bind or use a name.
-                let key = self.fn_key(ctx);
-                for name in identifiers(node, self.src) {
-                    self.bindings.both(key, name);
-                }
+                self.macro_call(node, ctx);
                 None
             }
             _ => Some(ctx),
@@ -212,6 +231,12 @@ impl Walker<'_> {
             return;
         };
         let here = self.ctx(ctx);
+        let callee = match callee {
+            Callee::Path(segs) if here.local_mod => Callee::Member {
+                name: segs.join("::"),
+            },
+            other => other,
+        };
         self.facts.calls.push(Call {
             scope: here.scope,
             fn_id: here.fn_id,
@@ -229,9 +254,6 @@ impl Walker<'_> {
         match func.kind() {
             "generic_function" => self.callee(func.child_by_field_name("function")?),
             "field_expression" => Some(Callee::Member {
-                on_self: func
-                    .child_by_field_name("value")
-                    .is_some_and(|v| v.kind() == "self"),
                 name: self.field_text(func, "field")?,
             }),
             "identifier" | "scoped_identifier" => self.path_callee(self.text(func)),
@@ -253,10 +275,7 @@ impl Walker<'_> {
             Some(Callee::Path(segs))
         } else {
             // `<T as Trait>::f` and the like: only the name is known.
-            is_ident(last).then(|| Callee::Member {
-                on_self: false,
-                name: last.clone(),
-            })
+            is_ident(last).then(|| Callee::Member { name: last.clone() })
         }
     }
 
@@ -276,7 +295,8 @@ impl Walker<'_> {
                 scope: here.scope.clone(),
                 fn_id: here.fn_id,
                 path,
-                alias: alias.filter(|_| follow),
+                alias: alias.filter(|_| follow && !here.local_mod),
+                opaque: here.local_mod,
                 lines: lines_of(at),
             });
         }

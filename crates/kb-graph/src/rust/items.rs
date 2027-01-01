@@ -39,6 +39,7 @@ impl Walker<'_> {
                 qname,
                 kind,
                 origin: Self::origin(&here),
+                cfg: here.cfg || has_cfg_attribute(node, self.src),
                 lines: lines_of(node),
             });
         }
@@ -91,17 +92,22 @@ impl Walker<'_> {
     }
 
     pub(super) fn impl_block(&mut self, node: Node, ctx: usize) -> usize {
-        let impl_kind = if node.kind() == "impl_item" {
+        let here = self.ctx(ctx);
+        let impl_kind = if here.fn_id.is_some() {
+            // Defined inside a function: never a target, and it anchors nothing.
+            ImplKind::Opaque
+        } else if node.kind() == "impl_item" {
             self.impl_kind(node)
         } else {
             self.field_text(node, "name")
                 .map_or(ImplKind::Opaque, ImplKind::Trait)
         };
-        let here = self.ctx(ctx);
         let generics = [here.generics.clone(), self.type_parameters(node)].concat();
+        let cfg = here.cfg || has_cfg_attribute(node, self.src);
         self.push(Ctx {
             impl_kind,
             generics,
+            cfg,
             ..here
         })
     }
@@ -163,32 +169,44 @@ impl Walker<'_> {
         };
         let mut inner = self.ctx(ctx);
         inner.scope.push(name);
+        inner.local_mod |= inner.fn_id.is_some();
+        inner.cfg |= has_cfg_attribute(node, self.src);
         self.push(inner)
     }
 }
 
-/// Whether an attribute right before `node` sets a `path`, alone or inside `cfg_attr`.
-pub(super) fn has_path_attribute(node: Node, src: &[u8]) -> bool {
+/// The attributes right before `node`, without whitespace.
+fn attributes(node: Node, src: &[u8]) -> Vec<String> {
+    let mut found = Vec::new();
     let mut prev = node.prev_sibling();
     while let Some(p) = prev {
         match p.kind() {
-            "attribute_item" => {
-                let text: String = p
-                    .utf8_text(src)
+            "attribute_item" => found.push(
+                p.utf8_text(src)
                     .unwrap_or_default()
                     .split_whitespace()
-                    .collect();
-                if ["[path=", "(path=", ",path="]
-                    .iter()
-                    .any(|needle| text.contains(needle))
-                {
-                    return true;
-                }
-            }
+                    .collect(),
+            ),
             "line_comment" | "block_comment" => {}
             _ => break,
         }
         prev = p.prev_sibling();
     }
-    false
+    found
+}
+
+/// Whether an attribute right before `node` sets a `path`, alone or inside `cfg_attr`.
+pub(super) fn has_path_attribute(node: Node, src: &[u8]) -> bool {
+    attributes(node, src).iter().any(|text| {
+        ["[path=", "(path=", ",path="]
+            .iter()
+            .any(|needle| text.contains(needle))
+    })
+}
+
+/// Whether `node` carries `#[cfg(..)]` or `#[cfg_attr(..)]`.
+pub(super) fn has_cfg_attribute(node: Node, src: &[u8]) -> bool {
+    attributes(node, src)
+        .iter()
+        .any(|text| text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
 }
