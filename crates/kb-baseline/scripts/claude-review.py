@@ -570,6 +570,33 @@ def check_verdict(case: str, returncode: int, stderr: str) -> str | None:
     return "; ".join(lines[-3:]) or f"kb-baseline check exited {returncode}"
 
 
+WORK_PLACEHOLDER = "<work>"
+
+
+def leftover_paths() -> list[str]:
+    """Absolute local paths that must not survive in a published run: home, the system temp dir, /tmp."""
+    temp = Path(tempfile.gettempdir())
+    found = [str(p) for p in (Path.home(), Path.home().resolve(), temp, temp.resolve()) if len(p.parts) > 1]
+    return [*dict.fromkeys(found), "/private/tmp", "/tmp/"]
+
+
+def scrub_run(value, prefixes: list[Path]):
+    """A copy of `value` with every path in `prefixes` (the work folder, both spellings) replaced by `<work>` in
+    each string. A string that still holds a home, temp or /tmp path is refused. Raises InvalidAnswer."""
+    if isinstance(value, str):
+        for prefix in sorted({str(p) for p in prefixes}, key=len, reverse=True):
+            value = value.replace(prefix, WORK_PLACEHOLDER)
+        for path in leftover_paths():
+            if path in value:
+                raise InvalidAnswer(f"the run still holds the local path {path}; refused, not written")
+        return value
+    if isinstance(value, list):
+        return [scrub_run(item, prefixes) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub_run(item, prefixes) for key, item in value.items()}
+    return value
+
+
 def write_validated(out_file: Path, run: dict, binary: Path, case_dir: Path) -> None:
     """Writes the run atomically, and only if `kb-baseline check` parses it."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -701,6 +728,8 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
     else:
         fields = answer_fields(extract_json(meta["result"]))
     run = {**template, **fields, "measurements": measurements(meta, wall_ms)}
+    # The work folder also holds the findings file and the kb session folder, so its parent is the prefix.
+    run = scrub_run(run, spellings(work.parent))
     write_validated(out_file, run, binary, case_dir)
     m = run["measurements"]
     cost = "null" if m["cost_usd"] is None else f"${m['cost_usd']:.4f}"
@@ -912,6 +941,7 @@ def self_test_units() -> int:
     disallowed = command[command.index("--disallowedTools") + 1 : command.index("--no-session-persistence")]
     want = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
     assert disallowed == want + rules, disallowed
+    self_test_scrub(refused)
     self_test_wrap(refused)
     self_test_main()
     self_test_rcr()
@@ -924,6 +954,22 @@ def self_test_units() -> int:
 SHA_HEAD, SHA_BASE = "b" * 40, "a" * 40
 STEPS = {"init": SHA_BASE, "head": SHA_HEAD}
 DIFF = {"base": "init", "head": "head"}
+
+
+def self_test_scrub(refused) -> None:
+    top = Path(tempfile.gettempdir()) / "kb-baseline-claude-x"
+    prefixes = [top, Path("/private/tmp/kb-baseline-claude-x")]
+    run = {"case": "c", "n": 3, "gaps": [{"code": "kb_x"}], "outward_draft": f"see {top}/kb/findings.json",
+           "findings": [{"body": {"text": "a /private/tmp/kb-baseline-claude-x/w/repo b"}}], "withdrawn": []}
+    got = scrub_run(run, prefixes)
+    assert got["outward_draft"] == "see <work>/kb/findings.json", got
+    assert got["findings"][0]["body"]["text"] == "a <work>/w/repo b", got
+    assert got["n"] == 3 and got["gaps"] == run["gaps"] and str(top) in run["outward_draft"], "input changed"
+    clean = {"a": ["src/lib.rs", {"b": "no paths"}], "c": None}
+    assert scrub_run(clean, prefixes) == clean
+    for leak in (str(Path.home() / "notes.txt"), "/tmp/other/file", "/private/tmp/y",
+                 str(Path(tempfile.gettempdir()) / "other")):
+        assert refused(scrub_run, {"open_questions": ["x", [f"see {leak}"]]}, prefixes), leak
 
 
 def sample_export(**changes) -> dict:
