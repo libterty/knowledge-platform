@@ -2,9 +2,9 @@
 //!
 //! Each request is handled in the same order: authenticate from the header alone, then read the
 //! body up to a limit and a time, then decode and validate it, then authorize, then touch the data.
-//! A caller that is not known never gets a body buffered or parsed. (A query reads its body just
-//! before it authenticates, because the body carries its deadline; a request with no usable bearer
-//! token is still refused before that.)
+//! A caller that is not known never gets a body buffered or parsed. (A query looks the caller up
+//! and checks the role before its body too, and looks the caller up again inside its transaction,
+//! because the body can take a while and carries the deadline.)
 //!
 //! What the proxy in front must do. This service reads a body for at most [`BODY_READ_TIMEOUT`],
 //! but it sets no timeout on reading the request headers and no limit on connections or on requests

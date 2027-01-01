@@ -17,6 +17,12 @@
 //! `503` with `Retry-After: 1`. The body counts too: it is read for at most the shorter of
 //! `BODY_READ_TIMEOUT` and the service's query cap (a slower client gets `408`), and a body that
 //! arrives after the request's own `deadline_ms` is the same `503`, before any database work.
+//!
+//! The caller is looked up before the body is read, and that lookup is only a gate: the request's
+//! own deadline is unknown until the body is here, so it is bounded by [`AUTH_LOOKUP_MAX`] (and by
+//! the service's query cap). The query transaction looks the caller up again as its first
+//! statement and uses that result, so a client deleted or narrowed while a slow body arrived is
+//! not served from the old lookup.
 
 use super::error::internal;
 use super::{ApiError, AppState, QUERY_BODY_LIMIT, authorization, decode_request, read_body};
@@ -45,6 +51,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const DEFAULT_LIMIT: u32 = 50;
+/// The longest the lookup of the caller may take before the body is read, when the service's own
+/// query cap is longer. The request's `deadline_ms` is not known at that point.
+const AUTH_LOOKUP_MAX: Duration = Duration::from_secs(1);
 /// SQLSTATE `query_canceled`, what the database answers when `statement_timeout` ends a statement.
 const STATEMENT_TIMEOUT_SQLSTATE: &str = "57014";
 /// How much later than the deadline the outer timer fires, so the database's cancellation wins.
@@ -154,17 +163,24 @@ fn deadline_of(body: &[u8], cap_ms: u64) -> Duration {
 async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let started = Instant::now();
     // The body is read within the shortest time the service ever gives a query, counted from the
-    // first byte: a client that is too slow gets a 408 and holds nothing. The request's own
-    // deadline is only known once the body is here, so the same time bounds the lookup of the
-    // caller below.
+    // first byte: a client that is too slow gets a 408 and holds nothing.
     let body_time = state
         .body_read_timeout
         .min(Duration::from_millis(state.query_max_ms));
     // Who is asking, and may that role query at all, before a byte of the body is read: a missing
     // or unknown token (the same 401 for both) and a connector, policy or operator token (403)
     // never make the service buffer or decode a body.
-    let principal = reader(state, headers, started, body_time).await?;
-    let bytes = read_body(headers, body, QUERY_BODY_LIMIT, body_time).await?;
+    // The request's own deadline is only known once the body is here, so a constant bounds this.
+    let lookup_time = AUTH_LOOKUP_MAX.min(Duration::from_millis(state.query_max_ms));
+    reader(state, headers, started, lookup_time).await?;
+    // What is left of the body time, so the lookup and the read together never take twice of it.
+    let bytes = read_body(
+        headers,
+        body,
+        QUERY_BODY_LIMIT,
+        body_time.saturating_sub(started.elapsed()),
+    )
+    .await?;
     let budget = Budget {
         started,
         deadline: deadline_of(&bytes, state.query_max_ms),
@@ -177,7 +193,7 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     // Set once authentication and authorization have succeeded. The outer timer drops the work
     // from outside, so the work reports its progress through this cell.
     let authorized = AtomicBool::new(false);
-    let work = answer(state, &principal, &bytes, budget, &authorized);
+    let work = answer(state, headers, &bytes, budget, &authorized);
     let outcome = tokio::time::timeout(budget.remaining() + OUTER_GRACE, work).await;
     let response = match outcome {
         Ok(Ok(response)) => response,
@@ -190,8 +206,8 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     serde_json::to_vec(&response).map_err(|_| internal("encode_error"))
 }
 
-/// The principal behind the bearer token, if it is a reader. A missing, malformed or unknown token
-/// is one `Unauthorized`, and any other role is `Forbidden`. It runs in its own short transaction,
+/// The gate before the body: the bearer token must belong to a reader. A missing, malformed or
+/// unknown token is one `Unauthorized`, and any other role is `Forbidden`. It runs in its own short transaction,
 /// bounded by `limit` from `started`, and gives the connection back before the body is read. A
 /// full pool or a slow database is the same 503 as any other deadline before authorization.
 async fn reader(
@@ -199,7 +215,7 @@ async fn reader(
     headers: &HeaderMap,
     started: Instant,
     limit: Duration,
-) -> Result<Principal, ApiError> {
+) -> Result<(), ApiError> {
     // No token in a form that could be looked up: nothing to query the database with.
     if authorization(headers).and_then(bearer_token).is_none() {
         return Err(ApiError::Unauthorized);
@@ -223,18 +239,18 @@ async fn reader(
     };
     let principal = found.ok_or(ApiError::Unauthorized)?;
     if matches!(principal.role, Role::Reader { .. }) {
-        Ok(principal)
+        Ok(())
     } else {
         Err(ApiError::Forbidden)
     }
 }
 
-/// Everything from the first connection to the shared answer, in one transaction. The outer timer
+/// Everything from the first connection to the shared answer, in one transaction, starting with the caller. The outer timer
 /// of [`run`] is only the bound if the database's own limit does not fire first. Dropping this
 /// future alone would leave a statement running on a connection nobody can use.
 async fn answer(
     state: &AppState,
-    principal: &Principal,
+    headers: &HeaderMap,
     bytes: &[u8],
     budget: Budget,
     authorized: &AtomicBool,
@@ -243,6 +259,12 @@ async fn answer(
         .await
         .map_err(|_| Stop::Deadline)??;
     budget.arm(&mut tx).await?;
+    // The caller again, as the first statement: the body may have taken a while, and a client
+    // deleted or narrowed since the gate is judged as it is now.
+    let principal = authenticate(&mut *tx, authorization(headers))
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let principal = &principal;
     let request: QueryRequest = decode_request(bytes)?;
     let repository = authorize(&mut tx, budget, principal, &request).await?;
     authorized.store(true, Ordering::Relaxed);

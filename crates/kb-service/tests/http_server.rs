@@ -122,9 +122,17 @@ async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_not_an
     let token = db
         .reader("tenant-a", repository, &["review"], &["self"])
         .await;
-    // The caller is looked up before the body is read, so the database is used once. Had the query
-    // gone on after the late body, the answer would be a 200 with a `deadline_exceeded` gap.
+    // The caller is looked up before the body is read. The pool is closed after that lookup and
+    // before the body is complete, so any query after the late body fails as a 500; the 503 shows
+    // none was issued.
     let pool = db.api_pool(1);
+    let closer = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            pool.close().await;
+        })
+    };
     let request = common::http::query_request("repo-17", &serde_json::json!({"deadline_ms": 200}));
     let (answer, elapsed) = slow_query(
         AppState::new(pool.clone(), 5000),
@@ -143,7 +151,7 @@ async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_not_an
         elapsed >= Duration::from_millis(550),
         "answered before the body was complete: {elapsed:?}"
     );
-    pool.close().await;
+    closer.await.unwrap();
     db.finish().await;
 }
 

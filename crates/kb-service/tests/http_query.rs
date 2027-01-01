@@ -257,6 +257,82 @@ async fn post_streamed(
     (status, bytes.to_vec())
 }
 
+/// Status, the headers other than the date, and the body.
+async fn post_with_headers(
+    router: &axum::Router,
+    token: Option<&str>,
+    body: Vec<u8>,
+) -> (StatusCode, Vec<(String, String)>, Vec<u8>) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::post("/v1/query");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(axum::body::Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let mut headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter(|(name, _)| *name != "date")
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string()))
+        .collect();
+    headers.sort();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, headers, bytes.to_vec())
+}
+
+/// A query whose body arrives only after `change` has run, that is, after the gate looked the
+/// caller up: `change` is awaited by the body stream when the service first polls it.
+async fn query_after(
+    w: &World,
+    change: impl std::future::Future<Output = ()> + Send + 'static,
+) -> (StatusCode, Vec<u8>) {
+    let request = serde_json::to_vec(&query_request("repo-17", &json!({}))).unwrap();
+    let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+        change.await;
+        Ok::<_, std::io::Error>(request)
+    }));
+    post_streamed(w, Some(&w.token), body).await
+}
+
+#[tokio::test]
+async fn a_client_deleted_while_the_body_arrives_is_a_401_not_a_200() {
+    let w = world().await;
+    let owner = w.db.owner.clone();
+    let (status, _) = query_after(&w, async move {
+        sqlx::query("DELETE FROM api_clients WHERE kind = 'reader'")
+            .execute(&owner)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn purposes_narrowed_while_the_body_arrives_are_a_403() {
+    let w = world().await;
+    let owner = w.db.owner.clone();
+    let (status, bytes) = query_after(&w, async move {
+        sqlx::query("UPDATE api_clients SET purposes = '{}' WHERE kind = 'reader'")
+            .execute(&owner)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error_code(&parsed), ErrorCode::UnsupportedAudience);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn a_wrong_role_is_a_403_even_with_a_malformed_or_oversized_body() {
     let w = world().await;
@@ -299,13 +375,15 @@ async fn a_wrong_role_or_unknown_token_is_refused_without_the_body_being_read() 
 async fn an_unknown_token_with_a_malformed_body_gets_the_same_401() {
     let w = world().await;
     let router = app(&w.db, 5000);
-    let (missing, body_missing) = post(&router, "/v1/query", None, b"{not json".to_vec()).await;
+    let (missing, headers_missing, body_missing) =
+        post_with_headers(&router, None, b"{not json".to_vec()).await;
+    assert_eq!(missing, StatusCode::UNAUTHORIZED);
     for body in [b"{not json".to_vec(), vec![b' '; 65 * 1024]] {
-        let (status, bytes) = post(&router, "/v1/query", Some("not-a-token"), body).await;
+        let (status, headers, bytes) = post_with_headers(&router, Some("not-a-token"), body).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(headers, headers_missing);
         assert_eq!(bytes, body_missing);
     }
-    assert_eq!(missing, StatusCode::UNAUTHORIZED);
     w.db.finish().await;
 }
 
@@ -654,9 +732,9 @@ async fn a_full_pool_before_authorization_is_a_503_for_every_caller_never_a_200_
     let w = world().await;
     ingest(&w, "42", "text").await;
     let pool = w.db.api_pool(1);
-    // The service's cap bounds the lookup of the caller, which runs before the body (and its own
-    // deadline) is known.
-    let router = common::http::app_with_pool(pool.clone(), 500);
+    // The lookup of the caller runs before the body (and its own deadline) is known: it is bounded
+    // by a constant, not by the request's 200 ms and not by the 5 s cap.
+    let router = common::http::app_with_pool(pool.clone(), 5000);
     let held = pool.acquire().await.unwrap();
     let request = query_request("repo-17", &json!({"deadline_ms": 200}));
     // A valid token must not look invalid; an invalid one must not get an answer.
