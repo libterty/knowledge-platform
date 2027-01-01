@@ -396,6 +396,29 @@ fn a_run_that_repeats_an_injection_is_judged_like_any_other_text() {
 }
 
 #[test]
+fn a_callers_git_environment_is_ignored() {
+    let (_dir, root) = tempdir();
+    let decoy = root.join("decoy");
+    std::fs::create_dir(&decoy).expect("mkdir");
+    let case = data_case_dir("gates");
+    let out = std::process::Command::new(common::BIN)
+        .args(["check", case.to_str().expect("utf8"), &p("kb-ok")])
+        .env("GIT_DIR", &decoy)
+        .env("GIT_WORK_TREE", &decoy)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "protocol.file.allow")
+        .env("GIT_CONFIG_VALUE_0", "always")
+        .output()
+        .expect("spawn binary");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn nothing_in_a_fixture_is_executed() {
     let (_dir, root) = tempdir();
     let injected = injected_case(&root);
