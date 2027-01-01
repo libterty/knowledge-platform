@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use kb_graph::TraceConfig;
 
-use crate::{BatchLimits, Error, Meta, Options, Summary, TraceOptions};
+use crate::{
+    BatchLimits, CacheOptions, CacheStats, Error, Meta, Options, Summary, TraceOptions, Update,
+};
 
 /// Exit code for a usage error, the same one clap uses.
 const EXIT_USAGE: u8 = 2;
@@ -56,6 +58,21 @@ struct Cli {
     /// Time limit of each git call, in seconds; git is killed at it.
     #[arg(long, default_value_t = crate::DEFAULT_GIT_TIMEOUT.as_secs())]
     git_timeout_secs: u64,
+    /// Full SHA of the commit an earlier build covered. If it is an ancestor of --commit (and
+    /// the history is complete and no manifest or toolchain file changed), parses are read from
+    /// --cache-dir; otherwise every file is parsed and the summary says why. The batches are the
+    /// same either way.
+    #[arg(long, requires = "cache_dir")]
+    previous: Option<String>,
+    /// Directory for the parse cache (created with mode 0700; an existing one must be private,
+    /// owned by you and not a symlink, and must not be inside the repository or --out). Entries
+    /// are kept per --binding under `<dir>/<sha256 of the binding>/`. Without it nothing is kept
+    /// between runs.
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Size cap of the cache directory; the least recently used entries are deleted after a run.
+    #[arg(long, default_value_t = crate::DEFAULT_CACHE_MAX_BYTES, requires = "cache_dir")]
+    cache_max_bytes: u64,
     /// `retrieved_at` and `acl_checked_at` (YYYY-MM-DDTHH:MM:SSZ). Default: the current time.
     #[arg(long, value_parser = Timestamp::parse)]
     now: Option<Timestamp>,
@@ -111,6 +128,43 @@ fn options(cli: Cli) -> Result<Options, Error> {
         max_total_bytes: cli.max_total_bytes,
         max_tree_entries: cli.max_tree_entries,
         git_timeout: std::time::Duration::from_secs(cli.git_timeout_secs),
+        previous: cli.previous,
+        cache: cli.cache_dir.map(|dir| CacheOptions {
+            dir,
+            max_bytes: cli.cache_max_bytes,
+        }),
+    })
+}
+
+fn update_json(update: &Update) -> Value {
+    let changes = update.changes.as_ref().map(|changes| {
+        json!({
+            "added": changes.added,
+            "modified": changes.modified,
+            "deleted": changes.deleted,
+            "renamed": changes.renamed.iter()
+                .map(|r| json!({"from": r.from, "to": r.to}))
+                .collect::<Vec<_>>(),
+            "config_changed": changes.config_changed,
+            "other_files_changed": changes.other_files_changed,
+        })
+    });
+    json!({
+        "mode": update.mode.as_str(),
+        "reason": update.reason.as_str(),
+        "previous": update.previous.as_ref().map(kb_contract::CodeRevision::as_str),
+        "changes": changes,
+    })
+}
+
+fn cache_json(stats: &CacheStats) -> Value {
+    json!({
+        "hits": stats.hits,
+        "misses": stats.misses,
+        "ignored": stats.ignored,
+        "stored": stats.stored,
+        "store_failed": stats.store_failed,
+        "evicted": stats.evicted,
     })
 }
 
@@ -138,6 +192,9 @@ fn summary_json(summary: &Summary) -> Value {
             "other_language": skipped.other_language,
         },
         "withheld": summary.withheld,
+        "build": {"parsed": report.parsed, "reused": report.reused},
+        "update": update_json(&summary.update),
+        "cache": summary.cache.as_ref().map(cache_json),
         "gaps": {
             "parse_errors": failed,
             "claim_overflow": report.overflow,

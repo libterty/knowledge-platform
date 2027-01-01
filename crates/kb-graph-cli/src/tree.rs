@@ -62,6 +62,9 @@ pub struct Commit {
     /// Object id of every regular file by path, whatever its language or size. Lets a caller
     /// tell which files differ between two commits without reading them.
     pub blobs: BTreeMap<String, String>,
+    /// Every entry with a UTF-8 path (regular file, symlink or submodule) by path: `<mode> <oid>`.
+    /// Unlike `blobs` it shows a change of mode or of type.
+    pub entries: BTreeMap<String, String>,
     /// Symlinks, submodules and entries whose path is not UTF-8 (shown lossily), by path:
     /// `<mode> <oid>`. None is read.
     pub others: BTreeMap<String, String>,
@@ -71,13 +74,40 @@ pub struct Commit {
 /// What the listing says about entries that are not read as source.
 #[derive(Default)]
 struct Index {
+    entries: BTreeMap<String, String>,
     blobs: BTreeMap<String, String>,
     others: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 struct Entry {
     oid: String,
     path: String,
+}
+
+/// A commit's tree as listed: every regular file's object id, and nothing read.
+#[derive(Debug)]
+pub struct Listing {
+    pub revision: CodeRevision,
+    pub time: Timestamp,
+    /// Object id of every regular file by path, whatever its language or size.
+    pub blobs: BTreeMap<String, String>,
+    /// Every entry with a UTF-8 path by path: `<mode> <oid>`.
+    pub entries: BTreeMap<String, String>,
+    /// Symlinks, submodules and entries whose path is not UTF-8, by path: `<mode> <oid>`.
+    pub others: BTreeMap<String, String>,
+    pub skipped: Skipped,
+    /// Regular Rust files, not yet sized or read.
+    candidates: Vec<Entry>,
+}
+
+/// Whether the repository has `revision` as a commit. Any failure counts as no.
+pub fn exists(git: &Git, revision: &CodeRevision) -> bool {
+    let sha = revision.as_str();
+    // `sha` is 40 or 64 lowercase hex, so it cannot be read as an option.
+    let peeled = format!("{sha}^{{commit}}");
+    git.run(&["rev-parse", "--verify", "--quiet", &peeled])
+        .is_ok_and(|found| String::from_utf8_lossy(&found).trim_end() == sha)
 }
 
 /// # Errors
@@ -85,15 +115,43 @@ struct Entry {
 /// lists more than `caps.max_entries` entries, the Rust files add up to more than
 /// `caps.max_total_bytes`, or git gives output this reader does not understand.
 pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Error> {
+    let listed = list(git, revision, caps)?;
+    let at = format!("commit {}", listed.revision.as_str());
+    let mut skipped = listed.skipped;
+    let wanted = check_sizes(
+        git,
+        listed.candidates,
+        caps.max_total_bytes,
+        &at,
+        &mut skipped,
+    )?;
+    let (files, not_utf8) = load(git, &wanted, &at)?;
+    skipped.not_utf8 = not_utf8;
+    Ok(Commit {
+        revision: listed.revision,
+        time: listed.time,
+        files,
+        blobs: listed.blobs,
+        entries: listed.entries,
+        others: listed.others,
+        skipped,
+    })
+}
+
+/// Lists the tree of `revision` without reading any blob.
+///
+/// # Errors
+/// The commit is missing or not a commit, a path in the tree is unsafe or listed twice, the tree
+/// lists more than `caps.max_entries` entries, or git gives output this reader does not
+/// understand.
+pub fn list(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Listing, Error> {
     let sha = revision.as_str();
     let at = format!("commit {sha}");
-    // `sha` is 40 or 64 lowercase hex, so it cannot be read as an option.
-    let peeled = format!("{sha}^{{commit}}");
-    let found = git
-        .run(&["rev-parse", "--verify", "--quiet", &peeled])
-        .map_err(|_| Error::new(&at, "not found in the repository (or not a commit)"))?;
-    if String::from_utf8_lossy(&found).trim_end() != sha {
-        return Err(Error::new(&at, "not found in the repository"));
+    if !exists(git, &revision) {
+        return Err(Error::new(
+            &at,
+            "not found in the repository (or not a commit)",
+        ));
     }
     let time = commit_time(git, sha, &at)?;
     let cap = Cap {
@@ -115,16 +173,14 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
     let mut skipped = Skipped::default();
     let mut index = Index::default();
     let candidates = classify(&listing, &at, &mut skipped, &mut index)?;
-    let wanted = check_sizes(git, candidates, caps.max_total_bytes, &at, &mut skipped)?;
-    let (files, not_utf8) = load(git, &wanted, &at)?;
-    skipped.not_utf8 = not_utf8;
-    Ok(Commit {
+    Ok(Listing {
         revision,
         time,
-        files,
         blobs: index.blobs,
+        entries: index.entries,
         others: index.others,
         skipped,
+        candidates,
     })
 }
 
@@ -207,6 +263,9 @@ fn classify(
         if !seen.insert(path) {
             return Err(Error::new(at, format!("{path}: the path is listed twice")));
         }
+        index
+            .entries
+            .insert(path.to_owned(), format!("{mode} {oid}"));
         if kind == "blob" && mode.starts_with("100") {
             index.blobs.insert(path.to_owned(), oid.to_owned());
         }

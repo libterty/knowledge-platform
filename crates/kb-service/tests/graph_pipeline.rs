@@ -96,6 +96,8 @@ fn build_options(repo: &Path, sha: &str, out: PathBuf) -> Options {
         max_total_bytes: kb_graph_cli::DEFAULT_MAX_TOTAL_BYTES,
         max_tree_entries: kb_graph_cli::DEFAULT_MAX_TREE_ENTRIES,
         git_timeout: kb_graph_cli::DEFAULT_GIT_TIMEOUT,
+        previous: None,
+        cache: None,
     }
 }
 

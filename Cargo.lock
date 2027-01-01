@@ -1027,6 +1027,7 @@ dependencies = [
  "jsonschema",
  "kb-contract",
  "kb-graph",
+ "libc",
  "serde_json",
  "sha2",
  "tempfile",

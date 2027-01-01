@@ -186,7 +186,7 @@ impl Git {
             )
         };
         for dir in [gitdir, common] {
-            for file in ["config", "HEAD", "packed-refs"] {
+            for file in ["config", "HEAD", "packed-refs", "shallow"] {
                 match std::fs::symlink_metadata(dir.join(file)) {
                     Ok(meta) if meta.file_type().is_symlink() => {
                         return Err(refuse(&dir.join(file)));
@@ -242,13 +242,13 @@ impl Git {
     }
 
     /// Exit 0 is yes, exit 1 is no, anything else is an error.
-    fn succeeds(&self, args: &[&str]) -> Result<bool, Error> {
+    pub fn succeeds(&self, args: &[&str]) -> Result<bool, Error> {
         match self.exec(args, &[], Cap::bytes(SMALL_OUTPUT))?.0 {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
             _ => Err(Error::new(
-                "git config",
-                "cannot read the repository config",
+                format!("git {}", name(args)),
+                "unexpected exit status",
             )),
         }
     }
