@@ -1001,6 +1001,7 @@ name = "kb-graph"
 version = "0.1.0"
 dependencies = [
  "kb-contract",
+ "serde",
  "serde_json",
  "sha2",
  "tree-sitter",

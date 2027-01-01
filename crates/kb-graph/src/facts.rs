@@ -100,6 +100,9 @@ pub struct FileFacts {
     /// items there.
     pub macro_scopes: Vec<Vec<String>>,
     pub defs: Vec<Def>,
+    /// Lines of the items marked `#[test]` or `#[cfg(test)]` (an item, a module or an impl): code
+    /// that only a test build runs.
+    pub test_spans: Vec<Lines>,
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,
 }

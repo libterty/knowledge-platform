@@ -45,7 +45,15 @@ impl Walker<'_> {
         }
     }
 
+    /// Records the lines of an item marked as test code. Not inside a function body.
+    fn mark_test(&mut self, node: Node, ctx: usize) {
+        if self.ctx(ctx).fn_id.is_none() && has_test_attribute(node, self.src) {
+            self.facts.test_spans.push(lines_of(node));
+        }
+    }
+
     pub(super) fn function(&mut self, node: Node, ctx: usize) -> usize {
+        self.mark_test(node, ctx);
         let here = self.ctx(ctx);
         let own_generics = self.type_parameters(node);
         if let Some(outer) = here.fn_id {
@@ -92,6 +100,7 @@ impl Walker<'_> {
     }
 
     pub(super) fn impl_block(&mut self, node: Node, ctx: usize) -> usize {
+        self.mark_test(node, ctx);
         let here = self.ctx(ctx);
         let impl_kind = if here.fn_id.is_some() {
             // Defined inside a function: never a target, and it anchors nothing.
@@ -168,6 +177,7 @@ impl Walker<'_> {
     }
 
     pub(super) fn module(&mut self, node: Node, ctx: usize) -> usize {
+        self.mark_test(node, ctx);
         let has_body = node.child_by_field_name("body").is_some();
         let here_path_mod = self.ctx(ctx).path_mod;
         let path_attr = has_path_attribute(node, self.src);
@@ -224,4 +234,17 @@ pub(super) fn has_cfg_attribute(node: Node, src: &[u8]) -> bool {
     attributes(node, src)
         .iter()
         .any(|text| text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
+}
+
+/// Whether `node` is marked `#[test]` (or a runner's `#[tokio::test(..)]`) or is exactly
+/// `#[cfg(test)]`. `#[cfg(all(test, ..))]` and `#[cfg(not(test))]` do not count: the first is
+/// not certainly test-only here, the second is the opposite.
+pub(super) fn has_test_attribute(node: Node, src: &[u8]) -> bool {
+    attributes(node, src).iter().any(|text| {
+        let name = text
+            .strip_prefix("#[")
+            .and_then(|rest| rest.split(['(', ']', '=']).next())
+            .unwrap_or_default();
+        name == "test" || name.ends_with("::test") || text == "#[cfg(test)]"
+    })
 }

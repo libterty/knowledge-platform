@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 kb-contract = { path = "../kb-contract" }
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 # Exact versions: GRAMMAR_VERSION names the grammar, and the cache is keyed by it.
 tree-sitter = "=0.27.3"

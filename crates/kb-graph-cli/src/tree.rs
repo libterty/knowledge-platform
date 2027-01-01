@@ -7,6 +7,8 @@
 //! A tree can list a huge number of entries from few objects (subtrees shared at each level), so
 //! the listing is read as a stream with an entry cap and a byte cap, and git is killed at either.
 
+use std::collections::BTreeMap;
+
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, Timestamp};
 use kb_graph::SourceFile;
 
@@ -57,6 +59,9 @@ pub struct Commit {
     pub time: Timestamp,
     /// Rust files by path, in git's order.
     pub files: Vec<SourceFile>,
+    /// Object id of every regular file by path, whatever its language or size. Lets a caller
+    /// tell which files differ between two commits without reading them.
+    pub blobs: BTreeMap<String, String>,
     pub skipped: Skipped,
 }
 
@@ -98,7 +103,8 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         }
     };
     let mut skipped = Skipped::default();
-    let candidates = classify(&listing, &at, &mut skipped)?;
+    let mut blobs = BTreeMap::new();
+    let candidates = classify(&listing, &at, &mut skipped, &mut blobs)?;
     let wanted = check_sizes(git, candidates, caps.max_total_bytes, &at, &mut skipped)?;
     let (files, not_utf8) = load(git, &wanted, &at)?;
     skipped.not_utf8 = not_utf8;
@@ -106,6 +112,7 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         revision,
         time,
         files,
+        blobs,
         skipped,
     })
 }
@@ -154,7 +161,12 @@ fn is_unsafe_path(path: &str) -> bool {
 
 /// Sorts every `ls-tree` entry into skipped or candidate (a regular Rust file). The line is
 /// `<mode> SP <type> SP <oid> TAB <path>`.
-fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry>, Error> {
+fn classify(
+    listing: &[u8],
+    at: &str,
+    skipped: &mut Skipped,
+    blobs: &mut BTreeMap<String, String>,
+) -> Result<Vec<Entry>, Error> {
     let mut candidates = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for raw in listing
@@ -180,6 +192,9 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
         }
         if !seen.insert(path) {
             return Err(Error::new(at, format!("{path}: the path is listed twice")));
+        }
+        if kind == "blob" && mode.starts_with("100") {
+            blobs.insert(path.to_owned(), oid.to_owned());
         }
         match (kind, mode) {
             ("commit", _) => skipped.submodules.push(path.to_owned()),

@@ -1,0 +1,402 @@
+//! Behaviour of `kb_graph::trace` on synthetic trees. Every source text here is made up.
+
+// Test code: see tests/build.rs for why the lints are relaxed here.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use kb_contract::CodeRevision;
+use kb_graph::{
+    Build, Change, Config, ParseCache, Side, SourceFile, Trace, TraceConfig, TraceInput, Tree,
+    build, changes_between, trace,
+};
+
+const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+fn tree(revision: &str, files: Files) -> Tree {
+    Tree {
+        revision: CodeRevision::parse(revision).unwrap(),
+        files: files
+            .iter()
+            .map(|(path, text)| SourceFile {
+                path: (*path).to_owned(),
+                bytes: text.as_bytes().to_vec(),
+            })
+            .collect(),
+    }
+}
+
+fn built(tree: &Tree) -> Build {
+    build(tree, &Config::default(), &mut ParseCache::default())
+}
+
+fn run_with(base: Files, head: Files, config: &TraceConfig) -> Trace {
+    let (base, head) = (tree(BASE, base), tree(HEAD, head));
+    let changes = changes_between(&base, &head);
+    let input = TraceInput {
+        base: &built(&base),
+        head: &built(&head),
+        changes: &changes,
+        gaps: Vec::new(),
+    };
+    trace(&input, config)
+}
+
+fn run(base: Files, head: Files) -> Trace {
+    run_with(base, head, &TraceConfig::default())
+}
+
+fn symbol<'a>(trace: &'a Trace, id: &str) -> &'a kb_graph::ChangedSymbol {
+    trace
+        .changed_symbols
+        .iter()
+        .find(|s| s.symbol == id)
+        .unwrap_or_else(|| panic!("{id} is not a changed symbol: {:?}", names(trace)))
+}
+
+fn names(trace: &Trace) -> Vec<&str> {
+    trace
+        .changed_symbols
+        .iter()
+        .map(|s| s.symbol.as_str())
+        .collect()
+}
+
+/// `depth consumer path:line`
+fn hops(list: &[kb_graph::Hop]) -> Vec<String> {
+    list.iter()
+        .map(|h| format!("{} {} {}:{}", h.depth, h.consumer.id, h.path, h.line_start))
+        .collect()
+}
+
+const LIB: &str = "mod a;\nmod b;\nmod c;\n";
+const A: &str = "pub fn leaf() {\n    let x = 1;\n}\n";
+const A_CHANGED: &str = "pub fn leaf() {\n    let x = 2;\n}\n";
+const B: &str = "pub fn mid() {\n    crate::a::leaf();\n}\n";
+const C: &str = "pub fn top() {\n    crate::b::mid();\n}\n";
+
+fn chain(a: &str) -> [(&str, &str); 4] {
+    [
+        ("src/lib.rs", LIB),
+        ("src/a.rs", a),
+        ("src/b.rs", B),
+        ("src/c.rs", C),
+    ]
+}
+
+#[test]
+fn a_changed_function_is_traced_to_an_unmodified_caller_two_hops_away() {
+    let got = run(&chain(A), &chain(A_CHANGED));
+    assert_eq!(names(&got), ["src/a.rs::leaf"]);
+    let leaf = symbol(&got, "src/a.rs::leaf");
+    assert_eq!(leaf.change, Change::Modified);
+    assert_eq!(leaf.traced_in, Side::Head);
+    assert_eq!(
+        hops(&leaf.consumers),
+        ["1 src/b.rs::mid src/b.rs:2", "2 src/c.rs::top src/c.rs:2"]
+    );
+    let second = &leaf.consumers[1];
+    assert_eq!(second.consumes.id, "src/b.rs::mid");
+    assert_eq!(second.relation, "calls");
+    assert_eq!(second.revision, HEAD);
+    assert_eq!(second.resolution, "resolved");
+    assert!(
+        second
+            .method
+            .as_deref()
+            .unwrap()
+            .starts_with("tree-sitter/rust@")
+    );
+    assert!(leaf.consumers.iter().all(|h| !h.touched_by_diff));
+    assert!(!leaf.depth_limited && !leaf.truncated);
+    assert!(leaf.tests.is_empty() && leaf.possible.is_empty());
+}
+
+#[test]
+fn a_consumer_the_diff_also_edited_is_marked() {
+    let mut head = chain(A_CHANGED);
+    head[2].1 = "pub fn mid() {\n    crate::a::leaf(); // now checked\n}\n";
+    let got = run(&chain(A), &head);
+    let leaf = symbol(&got, "src/a.rs::leaf");
+    assert!(leaf.consumers[0].touched_by_diff);
+    assert!(!leaf.consumers[1].touched_by_diff);
+    assert!(names(&got).contains(&"src/b.rs::mid"));
+}
+
+#[test]
+fn a_unit_test_and_a_tests_file_are_listed_under_tests() {
+    let lib = "mod a;\nmod tests;\n";
+    let tests_rs = "#[test]\nfn from_file() {\n    crate::a::leaf();\n}\n";
+    let a_base = "pub fn leaf() {\n    let x = 1;\n}\npub fn other() {\n    leaf();\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn inline() {\n        super::leaf();\n    }\n}\n";
+    let a_head = a_base.replace("let x = 1;", "let x = 2;");
+    let base = [
+        ("src/lib.rs", lib),
+        ("src/a.rs", a_base),
+        ("src/tests.rs", tests_rs),
+    ];
+    let head = [
+        ("src/lib.rs", lib),
+        ("src/a.rs", a_head.as_str()),
+        ("src/tests.rs", tests_rs),
+    ];
+    let got = run(&base, &head);
+    let leaf = symbol(&got, "src/a.rs::leaf");
+    assert_eq!(hops(&leaf.consumers), ["1 src/a.rs::other src/a.rs:5"]);
+    assert_eq!(
+        hops(&leaf.tests),
+        [
+            "1 src/a.rs::tests::inline src/a.rs:11",
+            "1 src/tests.rs::from_file src/tests.rs:3"
+        ]
+    );
+}
+
+#[test]
+fn a_call_by_name_that_may_reach_the_symbol_is_unknown_and_never_a_consumer() {
+    let x = "pub fn run(x: Thing) {\n    x.leaf();\n}\n";
+    let lib = "mod a;\nmod x;\n";
+    let base = [("src/lib.rs", lib), ("src/a.rs", A), ("src/x.rs", x)];
+    let head = [
+        ("src/lib.rs", lib),
+        ("src/a.rs", A_CHANGED),
+        ("src/x.rs", x),
+    ];
+    let got = run(&base, &head);
+    let leaf = symbol(&got, "src/a.rs::leaf");
+    assert!(leaf.consumers.is_empty());
+    assert_eq!(leaf.possible.len(), 1);
+    let only = &leaf.possible[0];
+    assert_eq!(only.resolution, "unknown");
+    assert_eq!(
+        (only.target.as_str(), only.path.as_str()),
+        ("leaf", "src/x.rs")
+    );
+    assert_eq!(only.from.id, "src/x.rs::run");
+    assert_eq!(only.line_start, 2);
+}
+
+#[test]
+fn an_unresolved_call_to_another_name_is_not_listed() {
+    let x = "pub fn run(x: Thing) {\n    x.other();\n}\n";
+    let lib = "mod a;\nmod x;\n";
+    let base = [("src/lib.rs", lib), ("src/a.rs", A), ("src/x.rs", x)];
+    let head = [
+        ("src/lib.rs", lib),
+        ("src/a.rs", A_CHANGED),
+        ("src/x.rs", x),
+    ];
+    assert!(
+        symbol(&run(&base, &head), "src/a.rs::leaf")
+            .possible
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_deleted_function_is_traced_through_its_callers_in_the_base_build() {
+    let a_head = "pub fn kept() {}\n";
+    let base = chain(A);
+    let head = [
+        ("src/lib.rs", LIB),
+        ("src/a.rs", a_head),
+        ("src/b.rs", B),
+        ("src/c.rs", C),
+    ];
+    let got = run(&base, &head);
+    let leaf = symbol(&got, "src/a.rs::leaf");
+    assert_eq!(leaf.change, Change::Removed);
+    assert_eq!(leaf.traced_in, Side::Base);
+    assert_eq!(
+        hops(&leaf.consumers),
+        ["1 src/b.rs::mid src/b.rs:2", "2 src/c.rs::top src/c.rs:2"]
+    );
+    assert!(leaf.consumers.iter().all(|h| h.revision == BASE));
+    assert_eq!(symbol(&got, "src/a.rs::kept").change, Change::Added);
+}
+
+#[test]
+fn a_renamed_function_and_a_deleted_file_are_removed_symbols_with_base_callers() {
+    let renamed = "pub fn leaf2() {\n    let x = 1;\n}\n";
+    let head = [
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", renamed),
+        ("src/b.rs", B),
+    ];
+    let got = run(&chain(A), &head);
+    assert_eq!(symbol(&got, "src/a.rs::leaf").change, Change::Removed);
+    assert_eq!(symbol(&got, "src/a.rs::leaf2").change, Change::Added);
+    // c.rs is deleted: its symbol is removed, and nothing else calls it.
+    assert_eq!(symbol(&got, "src/c.rs::top").change, Change::Removed);
+    let file = got
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/c.rs")
+        .unwrap();
+    assert_eq!((file.change, file.traced_in), (Change::Removed, Side::Base));
+}
+
+#[test]
+fn a_cycle_ends() {
+    let src = "pub fn f() {\n    g();\n    let a = 1;\n}\npub fn g() {\n    f();\n}\n";
+    let head = src.replace("let a = 1;", "let a = 2;");
+    let got = run(&[("src/lib.rs", src)], &[("src/lib.rs", head.as_str())]);
+    let f = symbol(&got, "src/lib.rs::f");
+    assert_eq!(
+        hops(&f.consumers),
+        [
+            "1 src/lib.rs::g src/lib.rs:6",
+            "2 src/lib.rs::f src/lib.rs:2"
+        ]
+    );
+    let again = run_with(
+        &[("src/lib.rs", src)],
+        &[("src/lib.rs", head.as_str())],
+        &TraceConfig {
+            max_depth: 50,
+            max_hops: 1000,
+        },
+    );
+    assert_eq!(symbol(&again, "src/lib.rs::f").consumers.len(), 2);
+}
+
+fn long_chain(body: &str) -> String {
+    let mut text = format!("pub fn f0() {{\n    {body}\n}}\n");
+    for i in 1..=5 {
+        text.push_str(&format!("pub fn f{i}() {{\n    f{}();\n}}\n", i - 1));
+    }
+    text
+}
+
+#[test]
+fn the_depth_is_capped_and_the_cap_is_reported() {
+    let (base, head) = (long_chain("let a = 1;"), long_chain("let a = 2;"));
+    let at = |depth: u32| {
+        let config = TraceConfig {
+            max_depth: depth,
+            max_hops: 1000,
+        };
+        let got = run_with(
+            &[("src/lib.rs", base.as_str())],
+            &[("src/lib.rs", head.as_str())],
+            &config,
+        );
+        symbol(&got, "src/lib.rs::f0").clone()
+    };
+    let default = run(
+        &[("src/lib.rs", base.as_str())],
+        &[("src/lib.rs", head.as_str())],
+    );
+    let f0 = symbol(&default, "src/lib.rs::f0");
+    assert_eq!(f0.consumers.len(), 3, "the default depth is 3");
+    assert!(f0.depth_limited);
+    assert_eq!(at(2).consumers.len(), 2);
+    let all = at(9);
+    assert_eq!(all.consumers.len(), 5);
+    assert!(!all.depth_limited);
+}
+
+#[test]
+fn the_total_number_of_hops_is_capped_and_the_cap_is_reported() {
+    let (base, head) = (long_chain("let a = 1;"), long_chain("let a = 2;"));
+    let got = run_with(
+        &[("src/lib.rs", base.as_str())],
+        &[("src/lib.rs", head.as_str())],
+        &TraceConfig {
+            max_depth: 9,
+            max_hops: 2,
+        },
+    );
+    let f0 = symbol(&got, "src/lib.rs::f0");
+    assert_eq!(f0.consumers.len(), 2);
+    assert!(f0.truncated);
+}
+
+#[test]
+fn a_changed_file_lists_the_files_that_import_it() {
+    let b = "use crate::a::leaf;\npub fn mid() {\n    leaf();\n}\n";
+    let base = [
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", A),
+        ("src/b.rs", b),
+    ];
+    let head = [
+        ("src/lib.rs", "mod a;\nmod b;\n"),
+        ("src/a.rs", A_CHANGED),
+        ("src/b.rs", b),
+    ];
+    let got = run(&base, &head);
+    assert_eq!(got.changed_files.len(), 1);
+    let file = &got.changed_files[0];
+    assert_eq!(
+        (file.path.as_str(), file.change),
+        ("src/a.rs", Change::Modified)
+    );
+    assert_eq!(hops(&file.importers), ["1 src/b.rs src/b.rs:1"]);
+    assert_eq!(file.importers[0].relation, "imports");
+    assert_eq!(file.importers[0].consumes.id, "src/a.rs");
+}
+
+#[test]
+fn a_change_is_attributed_to_the_innermost_symbol_only() {
+    let src = "pub struct T;\nimpl T {\n    pub fn m(&self) {\n        let a = 1;\n    }\n    pub fn n(&self) {}\n}\npub mod inner {\n    pub fn f() {\n        let a = 1;\n    }\n}\n";
+    let head = src.replace("let a = 1;", "let a = 2;");
+    let got = run(&[("src/lib.rs", src)], &[("src/lib.rs", head.as_str())]);
+    assert_eq!(names(&got), ["src/lib.rs::T::m", "src/lib.rs::inner::f"]);
+}
+
+#[test]
+fn a_changed_file_that_does_not_parse_is_reported_as_unanalyzed() {
+    let head = [("src/lib.rs", "mod a;\n"), ("src/a.rs", "pub fn leaf( {\n")];
+    let base = [("src/lib.rs", "mod a;\n"), ("src/a.rs", A)];
+    let got = run(&base, &head);
+    assert!(got.changed_symbols.is_empty());
+    assert_eq!(got.unanalyzed.len(), 1);
+    assert_eq!(got.unanalyzed[0].path, "src/a.rs");
+    assert_eq!(got.unanalyzed[0].side, Some(Side::Head));
+    assert!(got.unanalyzed[0].reason.contains("did not parse"));
+}
+
+#[test]
+fn an_unchanged_tree_has_an_empty_trace() {
+    let got = run(&chain(A), &chain(A));
+    assert!(got.changed_symbols.is_empty() && got.changed_files.is_empty());
+    assert!(got.unanalyzed.is_empty());
+    assert_eq!((got.base.as_str(), got.head.as_str()), (BASE, HEAD));
+}
+
+#[test]
+fn the_output_is_the_same_whatever_the_order_of_files_and_the_state_of_the_cache() {
+    let json = |base: Files, head: Files, warm: bool| {
+        let (base, head) = (tree(BASE, base), tree(HEAD, head));
+        let changes = changes_between(&base, &head);
+        let mut cache = ParseCache::default();
+        if warm {
+            built_with(&base, &mut cache);
+        }
+        let (b, h) = (built_with(&base, &mut cache), built_with(&head, &mut cache));
+        let input = TraceInput {
+            base: &b,
+            head: &h,
+            changes: &changes,
+            gaps: Vec::new(),
+        };
+        serde_json::to_string(&trace(&input, &TraceConfig::default())).unwrap()
+    };
+    let (base, head) = (chain(A), chain(A_CHANGED));
+    let mut reversed = head;
+    reversed.reverse();
+    let one = json(&base, &head, false);
+    assert_eq!(one, json(&base, &head, true));
+    assert_eq!(one, json(&base, &reversed, false));
+    assert!(one.contains("\"format\":\"kb-graph-trace/v1\""));
+}
+
+fn built_with(tree: &Tree, cache: &mut ParseCache) -> Build {
+    build(tree, &Config::default(), cache)
+}

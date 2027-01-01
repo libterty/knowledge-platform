@@ -35,6 +35,20 @@ fn facts_do_not_depend_on_where_the_file_lives() {
     assert_eq!(facts(source).defs.len(), 2);
 }
 
+fn test_lines(source: &str) -> Vec<(u32, u32)> {
+    facts(source)
+        .test_spans
+        .iter()
+        .map(|s| (s.start.get(), s.end.get()))
+        .collect()
+}
+
+#[test]
+fn test_code_is_marked_by_test_attributes_and_cfg_test_only() {
+    let source = "#[test]\nfn a() {}\n#[tokio::test(flavor = \"x\")]\nasync fn b() {}\n#[cfg(test)]\nmod t {\n    fn c() {}\n}\n#[cfg(not(test))]\nfn d() {}\n#[cfg(all(test, unix))]\nfn e() {}\nfn f() {}\n";
+    assert_eq!(test_lines(source), [(2, 2), (4, 4), (6, 8)]);
+}
+
 #[test]
 fn calls_in_macros_and_nested_fns_are_attributed_or_left_out() {
     let found = facts("fn outer() { fn inner() { a(); } println!(\"{}\", b()); }\n");
