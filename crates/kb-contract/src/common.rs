@@ -360,14 +360,21 @@ impl Object {
         CODE_OBJECT_TYPES.contains(&self.object_type.as_str())
     }
 
-    /// Code objects need a commit-style revision. Other objects keep the provider's own revision.
+    /// Code objects need a commit-style revision, and a `commit` object's revision is its own
+    /// `native_id` (compared exactly). Other objects keep the provider's own revision.
     /// Empty text never gets this far: every part is [`NonEmpty`], and so is a present `fragment`.
     ///
     /// # Errors
-    /// Returns [`ContractError::Invalid`] for a code object with a malformed revision.
+    /// Returns [`ContractError::Invalid`] for a code object with a malformed revision, or a
+    /// `commit` object whose revision is not its `native_id`.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.is_code() {
             CodeRevision::parse(self.revision.as_str())?;
+        }
+        if self.object_type.as_str() == "commit" && self.native_id != self.revision {
+            return Err(ContractError::Invalid(
+                "a commit object's revision must equal its native_id".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -502,6 +509,23 @@ mod tests {
         assert!(object("file", &SHA[..39]).validate().is_err());
         assert!(object("file", &SHA.to_uppercase()).validate().is_err());
         assert!(object("symbol", "main").validate().is_err());
+    }
+
+    #[test]
+    fn a_commit_object_s_revision_is_its_own_id() {
+        let commit = |id: &str, revision: &str| -> Object {
+            serde_json::from_value(json!({"type": "commit", "native_id": id, "revision": revision}))
+                .unwrap()
+        };
+        let other = "b".repeat(40);
+        assert!(commit(SHA, SHA).validate().is_ok());
+        assert!(commit(&other, SHA).validate().is_err());
+        assert!(commit("main", SHA).validate().is_err());
+        // Compared exactly: an uppercase id is not the lowercase revision.
+        assert!(commit(&SHA.to_uppercase(), SHA).validate().is_err());
+        // Files and symbols are at a revision but are not that revision.
+        assert!(object("file", SHA).validate().is_ok());
+        assert!(object("symbol", SHA).validate().is_ok());
     }
 
     #[test]

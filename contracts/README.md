@@ -40,7 +40,7 @@ Both fields are open strings with `minLength: 1`. An empty string is not a value
 ## Field rules
 
 - **Scope** is `{tenant, org, provider_instance, repository}`. It is how records are isolated. Records of different scopes never mix.
-- **Object** is `{type, native_id, revision, fragment?}`. For `commit`, `file` and `symbol` the revision is 40 or 64 lowercase hex characters. Other objects keep the provider's own revision. A fragment, when present, is not empty.
+- **Object** is `{type, native_id, revision, fragment?}`. For `commit`, `file` and `symbol` the revision is 40 or 64 lowercase hex characters, and a `commit` object's revision must equal its `native_id` (compared exactly). JSON Schema cannot compare two fields, so only the Rust contract enforces this; a schema-only validator accepts a mismatch and the service refuses it as `invalid_request`. Other objects keep the provider's own revision. A fragment, when present, is not empty.
 - **Strings** are at least one character (`minLength: 1`), except ingest `content` and query `excerpt`, which may be empty. In Rust, every such field is a `NonEmpty` or a type built on it.
 - **Integers** are written without a fraction or exponent: `5`, never `5.0`, and stay within the range below. See [Known differences](#known-differences-between-the-schemas-and-the-rust-types).
 - **Timestamps** are UTC to the second: `YYYY-MM-DDTHH:MM:SSZ`. Offsets, fractions and leap seconds (`:60`) are not accepted.
