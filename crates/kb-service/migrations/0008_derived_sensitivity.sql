@@ -42,7 +42,9 @@
 --     least the pushed level, every derivative committed before is at least as strict as it, and a
 --     derivative being added reads it FOR SHARE and takes a level that is at least as strict.
 -- This relies on READ COMMITTED, the default: a REPEATABLE READ or SERIALIZABLE writer keeps one
--- snapshot for all its statements and could miss an edge.
+-- snapshot for all its statements and could miss an edge, so the push raises an error under them.
+-- "A row is updated at most four times" below assumes the levels the contract allows (public,
+-- internal, confidential, restricted, unknown); the table only requires a non-empty text.
 --
 -- Two writers can wait for each other's row locks (a batch that folds a derivative share-locks its
 -- bases before its own row, a push locks descendants it did not name): PostgreSQL then ends one of
@@ -58,6 +60,12 @@
 -- push run with their owner's rights: kb_api cannot write acl_state.
 DO $migration$
 BEGIN
+    -- A writer still running the old fold (no push) could raise a basis while the backfill below
+    -- reads it, and its derivatives would keep the old level. Wait for writes in progress, and make
+    -- later ones wait for this migration, whose fold pushes.
+    EXECUTE format('LOCK TABLE %1$I.acl_checks, %1$I.evidence_basis IN SHARE ROW EXCLUSIVE MODE',
+                   current_schema());
+
     EXECUTE format($fn$
         CREATE FUNCTION %1$I.acl_sensitivity_rank(p_level text) RETURNS integer
         LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $body$
@@ -90,6 +98,12 @@ BEGIN
             v_level text;
             v_frontier text[] := ARRAY[p_evidence_id];
         BEGIN
+            -- The walk needs a snapshot per statement (see Concurrency above). Refuse to run under
+            -- another isolation level rather than miss an edge without a trace.
+            IF current_setting('transaction_isolation') <> 'read committed' THEN
+                RAISE EXCEPTION 'acl_push_sensitivity_down needs READ COMMITTED, not %%',
+                    current_setting('transaction_isolation');
+            END IF;
             SELECT s.sensitivity INTO v_level FROM %1$I.acl_state s WHERE s.evidence_id = p_evidence_id;
             IF NOT FOUND THEN
                 RETURN;
