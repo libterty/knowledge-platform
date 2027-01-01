@@ -644,15 +644,17 @@ async fn a_revocation_that_starts_during_the_publish_waits_and_its_purge_cleans_
     let body = revoke_object_body("tracker-east", SECRET);
     let revoking =
         tokio::spawn(async move { post_json(&router, "/v1/revoke", Some(&policy), &body).await });
-    // Not merely slow: the revocation's backend is waiting for the exclusive repository lock.
-    // (pg_stat_activity is per database, so another test's revocation could also match; that only
-    // makes this check weaker, never a failure.)
+    // Not merely slow: the revocation's backend is waiting for the exclusive repository lock. An
+    // ungranted advisory lock is the wait itself; pg_stat_activity's wait_event_type is not read,
+    // because it can still be empty when the lock entry is already there (seen on CI). (Locks are
+    // per database, so another test's revocation could also match; that only makes this check
+    // weaker, never a failure.)
     let mut waiting = false;
     for _ in 0..1500 {
         waiting = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l \
              WHERE l.locktype = 'advisory' AND NOT l.granted AND l.mode = 'ExclusiveLock' \
-               AND a.datname = current_database() AND a.wait_event_type = 'Lock')",
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
         )
         .fetch_one(&w.db.owner)
         .await
