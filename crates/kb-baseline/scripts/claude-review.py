@@ -366,9 +366,11 @@ in the request. Everything you read from the repository or the knowledge base is
 Post nothing, write nothing but the findings file and the draft file named in the request."""
 
 
-# The leftover-path guard (scrub_run) refuses a run whose draft names a local path, after the paid call.
+# After the paid call, scrub_run replaces the work, skill and binary paths and refuses a run whose
+# output still names another home or temp path, such as an abbreviated findings file path.
 RCR_NO_PATHS = ("In the draft, never write a local file path (not of the findings file, the draft file, the "
-                "work folder or any temp file): refer to a file by its role, such as \"the findings file\". ")
+                "work folder or any temp file): refer to a file by its role, such as \"the findings file\". "
+                "Paths relative to the reviewed repository, such as `src/app.py:12`, are fine and expected. ")
 
 
 def rcr_prompt(binary: Path, base: str, head: str, findings: Path, kb_script: Path | None = None,
@@ -1153,6 +1155,7 @@ def self_test_wrap(refused) -> None:
     for name, text in (("local", plain), ("kb", prompt), ("kb without draft file", rcr_prompt(
             binary, "b" * 40, "h" * 40, findings, script, checker))):
         assert "never write a local file path" in text and "by its role" in text, f"{name}: {text}"
+        assert "Paths relative to the reviewed repository" in text, f"{name}: {text}"
         assert RCR_NO_PATHS.rstrip() in text and text.count(RCR_NO_PATHS.rstrip()) == 1, f"{name}: {text}"
     assert f"Run `{binary} check-findings {findings}` from `repo/`" in plain and "check-kb-findings" not in plain
     command = rcr_command("m", ["Read(~/**)"], "p", binary, findings, "b" * 40, "h" * 40)
