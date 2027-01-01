@@ -114,8 +114,10 @@ impl Label {
     /// Whether `text` holds a keyword of this label, ignoring letter case. A label without
     /// keywords names nothing.
     pub fn names(&self, text: &str) -> bool {
-        let text = text.to_lowercase();
-        (self.keywords.iter().flatten()).any(|word| text.contains(&word.to_lowercase()))
+        // Keywords are ASCII, so only ASCII letters are folded, the same way on both sides: a
+        // Unicode lowercase mapping can depend on context and would treat the two differently.
+        let text = text.to_ascii_lowercase();
+        (self.keywords.iter().flatten()).any(|word| text.contains(&word.to_ascii_lowercase()))
     }
 }
 
