@@ -11,11 +11,11 @@ use crate::facts::Lines;
 use serde::Serialize;
 use similar::{Algorithm, DiffTag};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
 
-/// Myers' diff is O(ND). A file near the size limit with nothing in common would take too long,
-/// so the diff has a time limit; at it the crate returns a coarser, still valid, diff.
-const DIFF_DEADLINE: Duration = Duration::from_secs(5);
+/// Myers' diff is O(ND). Past this many lines on either side the diff could take too long, so
+/// the whole file counts as changed: an over-approximation that is the same on every machine,
+/// unlike a time limit.
+pub const MAX_DIFF_LINES: usize = 20_000;
 
 /// 1-based, inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -79,14 +79,17 @@ fn mark(flags: &mut [bool], range: std::ops::Range<usize>) {
 pub fn changed_lines(base: &str, head: &str) -> FileChange {
     let a: Vec<&str> = base.lines().collect();
     let b: Vec<&str> = head.lines().collect();
-    let deadline = Instant::now().checked_add(DIFF_DEADLINE);
-    let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &a, &b, deadline);
     let (mut in_a, mut in_b) = (vec![false; a.len()], vec![false; b.len()]);
-    for op in ops {
-        let (tag, old, new) = op.as_tag_tuple();
-        if tag != DiffTag::Equal {
-            mark(&mut in_a, old);
-            mark(&mut in_b, new);
+    if a.len() > MAX_DIFF_LINES || b.len() > MAX_DIFF_LINES {
+        in_a.fill(true);
+        in_b.fill(true);
+    } else {
+        for op in similar::capture_diff_slices(Algorithm::Myers, &a, &b) {
+            let (tag, old, new) = op.as_tag_tuple();
+            if tag != DiffTag::Equal {
+                mark(&mut in_a, old);
+                mark(&mut in_b, new);
+            }
         }
     }
     FileChange {
@@ -219,5 +222,20 @@ mod tests {
         let head: String = (0..2100).map(|i| format!("b{i}\n")).collect();
         let got = changed_lines(&base, &head);
         assert_eq!((got.base, got.head), (vec![r(1, 2100)], vec![r(1, 2100)]));
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_over_the_line_cap_counts_as_wholly_changed() {
+        let base: String = (0..=MAX_DIFF_LINES).map(|i| format!("l{i}\n")).collect();
+        let head = base.replacen("l0\n", "x\n", 1);
+        let change = changed_lines(&base, &head);
+        assert_eq!(change.head.len(), 1);
+        assert_eq!(change.head[0].start, 1);
+        assert_eq!(change.head[0].end as usize, MAX_DIFF_LINES + 1);
     }
 }
