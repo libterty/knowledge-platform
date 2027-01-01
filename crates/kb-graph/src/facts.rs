@@ -53,6 +53,17 @@ pub struct Def {
     /// exist, or may be another item, in a given build.
     pub cfg: bool,
     pub lines: Lines,
+    /// First line of the item with the attributes and doc comments right above it.
+    pub lead: NonZeroU32,
+}
+
+/// An `impl` block outside functions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplSpan {
+    /// From the first attribute or the `impl` keyword to the line of the opening brace.
+    pub header: Lines,
+    /// The whole block, attributes included.
+    pub whole: Lines,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +114,8 @@ pub struct FileFacts {
     /// Lines of the items marked `#[test]` or `#[cfg(test)]` (an item, a module or an impl): code
     /// that only a test build runs.
     pub test_spans: Vec<Lines>,
+    /// `impl` blocks outside functions: a change to a header changes every method in the block.
+    pub impls: Vec<ImplSpan>,
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,
 }

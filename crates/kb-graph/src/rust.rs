@@ -84,7 +84,7 @@ struct Walker<'s> {
     next_fn: usize,
 }
 
-fn line(row: usize) -> NonZeroU32 {
+pub(super) fn line(row: usize) -> NonZeroU32 {
     u32::try_from(row.saturating_add(1))
         .ok()
         .and_then(NonZeroU32::new)

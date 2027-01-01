@@ -449,4 +449,27 @@ fn a_changed_rust_file_over_the_content_limit_is_a_gap_not_silence() {
         .find(|g| g.path == "src/a.rs")
         .expect("a gap for the big file");
     assert_eq!(gap.side, Some(kb_graph::Side::Head));
+    // Unread is not deleted: the symbols of the file at base are not reported as removed.
+    assert!(
+        trace.changed_symbols.is_empty(),
+        "{:?}",
+        trace.changed_symbols
+    );
+}
+
+#[test]
+fn a_changed_symlink_and_an_oversized_depth_are_not_silent() {
+    let fixture = Fixture::new();
+    let base = fixture.chain(A);
+    std::os::unix::fs::symlink("a.rs", fixture.repo.join("src/link.rs")).expect("link");
+    let head = fixture.commit();
+    let trace = run_trace(&fixture.options(&base, &head)).expect("trace");
+    let gap = trace.unanalyzed.iter().find(|g| g.path == "src/link.rs");
+    assert!(gap.is_some(), "{:?}", trace.unanalyzed);
+    let out = fixture
+        .binary(&base, &head)
+        .args(["--max-depth", "65"])
+        .output()
+        .expect("kb-graph");
+    assert_eq!(out.status.code(), Some(2));
 }

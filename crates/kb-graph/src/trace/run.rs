@@ -1,73 +1,15 @@
-//! The trace itself: pick the changed symbols and files, walk backwards from each.
+//! The trace itself: pick the changed symbols and files, walk backwards from each, then fill in
+//! the unknown calls from what is left of the budget.
 
 use super::view::{Def, View, last_segment};
+use super::walk::{Edges, walk};
 use super::{
-    Budget, Change, ChangedFile, ChangedSymbol, Gap, Possible, Side, TRACE_FORMAT, Trace,
-    TraceConfig, TraceInput, Walked,
+    Budget, Change, ChangedFile, ChangedSymbol, Gap, MAX_DEPTH, Side, TRACE_FORMAT, Trace,
+    TraceConfig, TraceInput, Unattributed,
 };
 use crate::Build;
 use crate::diff::LineRange;
-use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Copy)]
-enum Edges {
-    Calls,
-    Imports,
-}
-
-/// Follows incoming edges from `seed` (a symbol id for calls, a path for imports), breadth
-/// first, each node once. Hops into a node already reached are still listed (another call site)
-/// but the node is not walked again, so a cycle ends.
-fn walk(
-    view: &View,
-    seed: &str,
-    edges: Edges,
-    config: &TraceConfig,
-    budget: &mut Budget,
-) -> Walked {
-    let incoming = |id: &str| match edges {
-        Edges::Calls => view.calls_into(id),
-        Edges::Imports => view.imports_of(id),
-    };
-    let followed = match edges {
-        Edges::Calls => "symbol",
-        Edges::Imports => "file",
-    };
-    let mut out = Walked::default();
-    let mut seen = BTreeSet::from([seed.to_owned()]);
-    let mut frontier = vec![seed.to_owned()];
-    for depth in 1..=config.max_depth {
-        let mut next = BTreeSet::new();
-        for node in &frontier {
-            for claim in incoming(node) {
-                let Some(hop) = view.hop(claim, depth) else {
-                    continue;
-                };
-                if !budget.take() {
-                    out.truncated = true;
-                    return out;
-                }
-                if seen.insert(hop.consumer.id.clone()) && hop.consumer.kind == followed {
-                    next.insert(hop.consumer.id.clone());
-                }
-                let range = LineRange {
-                    start: hop.line_start,
-                    end: hop.line_end,
-                };
-                if view.is_test(&hop.path, range) {
-                    out.tests.push(hop);
-                } else {
-                    out.consumers.push(hop);
-                }
-            }
-        }
-        frontier = next.into_iter().collect();
-    }
-    out.depth_limited = frontier.iter().any(|node| !incoming(node).is_empty());
-    out.consumers.sort();
-    out.tests.sort();
-    out
-}
+use std::collections::BTreeMap;
 
 /// A symbol to trace, and where.
 struct Seed<'a> {
@@ -76,7 +18,10 @@ struct Seed<'a> {
     range: LineRange,
     side: Side,
     change: Change,
+    module_decl: bool,
 }
+
+type Views<'a, 'b> = (&'b View<'a>, &'b View<'a>);
 
 /// Whether `build` has a definition `id` in `path`.
 fn find<'a, 'b>(view: &'b View<'a>, path: &str, id: &str) -> Option<&'b Def<'a>> {
@@ -97,6 +42,7 @@ fn head_seed<'a>(base: &View, path: &'a str, def: &Def<'a>) -> Seed<'a> {
         range: def.range,
         side: Side::Head,
         change,
+        module_decl: def.module_decl,
     }
 }
 
@@ -117,6 +63,7 @@ fn base_seed<'a>(head: &View, path: &'a str, def: &Def<'a>) -> Option<Seed<'a>> 
         range,
         side,
         change,
+        module_decl: def.module_decl,
     })
 }
 
@@ -137,28 +84,21 @@ fn seeds<'a>(base: &'a View, head: &'a View) -> BTreeMap<&'a str, Seed<'a>> {
     seeds
 }
 
+fn pick<'a, 'b>(views: Views<'a, 'b>, side: Side) -> &'b View<'a> {
+    match side {
+        Side::Base => views.0,
+        Side::Head => views.1,
+    }
+}
+
 fn symbol_entry(
     seed: &Seed,
-    views: (&View, &View),
+    views: Views,
     config: &TraceConfig,
     budget: &mut Budget,
 ) -> ChangedSymbol {
-    let view = match seed.side {
-        Side::Head => views.1,
-        Side::Base => views.0,
-    };
+    let view = pick(views, seed.side);
     let walked = walk(view, seed.id, Edges::Calls, config, budget);
-    let mut truncated = walked.truncated;
-    let mut possible: Vec<Possible> = Vec::new();
-    for found in view.possible(last_segment(seed.id)) {
-        if budget.take() {
-            possible.push(found);
-        } else {
-            truncated = true;
-            break;
-        }
-    }
-    possible.sort();
     ChangedSymbol {
         symbol: seed.id.to_owned(),
         name: last_segment(seed.id).to_owned(),
@@ -170,39 +110,113 @@ fn symbol_entry(
         line_end: seed.range.end,
         consumers: walked.consumers,
         tests: walked.tests,
-        possible,
+        possible: Vec::new(),
         depth_limited: walked.depth_limited,
-        truncated,
+        truncated: walked.truncated,
     }
+}
+
+/// Lists the unresolved calls that may reach the symbol, as far as the budget goes.
+fn fill_possible(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
+    let view = pick(views, entry.traced_in);
+    for claim in view.possible_calls(&entry.name) {
+        if !budget.take() {
+            entry.truncated = true;
+            break;
+        }
+        entry.possible.extend(view.possible_of(claim));
+    }
+    entry.possible.sort();
+}
+
+/// A file to trace importers of, and why.
+struct FileSeed {
+    side: Side,
+    change: Change,
+    /// The `mod x;` declaration that named it, for a file that is not itself in the diff.
+    declared_by: Option<String>,
+}
+
+/// Which build a changed file is traced in, and how it changed.
+fn classify(path: &str, views: Views) -> Option<(Side, Change)> {
+    let (base, head) = views;
+    let in_base = base.build.claims.contains_key(path);
+    match (head.build.claims.contains_key(path), in_base) {
+        (true, true) => Some((Side::Head, Change::Modified)),
+        (true, false) if base.ranges(path).is_empty() => Some((Side::Head, Change::Added)),
+        (true, false) => Some((Side::Head, Change::Modified)),
+        (false, true) if head.ranges(path).is_empty() => Some((Side::Base, Change::Removed)),
+        (false, _) => None,
+    }
+}
+
+/// The changed files, and the files that changed `mod x;` declarations name.
+fn file_seeds(
+    views: Views,
+    changes: &BTreeMap<String, crate::FileChange>,
+    seeds: &BTreeMap<&str, Seed>,
+) -> BTreeMap<String, FileSeed> {
+    let mut targets = BTreeMap::new();
+    for path in changes.keys() {
+        if let Some((side, change)) = classify(path, views) {
+            let seed = FileSeed {
+                side,
+                change,
+                declared_by: None,
+            };
+            targets.insert(path.clone(), seed);
+        }
+    }
+    for seed in seeds.values().filter(|s| s.module_decl) {
+        let declared = pick(views, seed.side).module_file(seed.path, seed.id);
+        if let Some(file) = declared {
+            targets.entry(file).or_insert(FileSeed {
+                side: seed.side,
+                change: seed.change,
+                declared_by: Some(seed.id.to_owned()),
+            });
+        }
+    }
+    targets
+}
+
+/// Changed lines that sit in no definition, on each side that was built.
+fn unattributed(path: &str, views: Views) -> Vec<Unattributed> {
+    let mut found = Vec::new();
+    for (side, view) in [(Side::Base, views.0), (Side::Head, views.1)] {
+        if !view.build.claims.contains_key(path) {
+            continue;
+        }
+        found.extend(view.unattributed(path).into_iter().map(|r| Unattributed {
+            side,
+            line_start: r.start,
+            line_end: r.end,
+        }));
+    }
+    found
 }
 
 fn file_entry(
     path: &str,
-    views: (&View, &View),
+    target: &FileSeed,
+    views: Views,
     config: &TraceConfig,
     budget: &mut Budget,
-) -> Option<ChangedFile> {
-    let (base, head) = views;
-    let in_base = base.build.claims.contains_key(path);
-    let (side, change) = match (head.build.claims.contains_key(path), in_base) {
-        (true, true) => (Side::Head, Change::Modified),
-        (true, false) if base.ranges(path).is_empty() => (Side::Head, Change::Added),
-        (true, false) => (Side::Head, Change::Modified),
-        (false, true) if head.ranges(path).is_empty() => (Side::Base, Change::Removed),
-        (false, _) => return None,
-    };
-    let view = if side == Side::Head { head } else { base };
+) -> ChangedFile {
+    let view = pick(views, target.side);
     let walked = walk(view, path, Edges::Imports, config, budget);
-    Some(ChangedFile {
+    ChangedFile {
         path: path.to_owned(),
-        change,
-        traced_in: side,
+        change: target.change,
+        traced_in: target.side,
         revision: view.build.revision.as_str().to_owned(),
+        declared_by: target.declared_by.clone(),
+        unattributed: unattributed(path, views),
         importers: walked.consumers,
         tests: walked.tests,
         depth_limited: walked.depth_limited,
         truncated: walked.truncated,
-    })
+    }
 }
 
 /// Why `build` has no claims for `path`.
@@ -241,21 +255,30 @@ fn gaps(input: &TraceInput) -> Vec<Gap> {
 }
 
 /// Traces `input.changes` to their consumers. See the module documentation of [`crate::trace`].
+/// `config.max_depth` is clamped to [`MAX_DEPTH`].
 #[must_use]
 pub fn trace(input: &TraceInput, config: &TraceConfig) -> Trace {
+    let config = TraceConfig {
+        max_depth: config.max_depth.min(MAX_DEPTH),
+        ..*config
+    };
     let base = View::new(Side::Base, input.base, input.changes);
     let head = View::new(Side::Head, input.head, input.changes);
     let mut budget = Budget(config.max_hops);
     let views = (&base, &head);
-    let changed_symbols = seeds(&base, &head)
+    let seeds = seeds(&base, &head);
+    // Resolved edges first: the unknown ones get what is left.
+    let mut changed_symbols: Vec<ChangedSymbol> = seeds
         .values()
-        .map(|seed| symbol_entry(seed, views, config, &mut budget))
+        .map(|seed| symbol_entry(seed, views, &config, &mut budget))
         .collect();
-    let changed_files = input
-        .changes
-        .keys()
-        .filter_map(|path| file_entry(path, views, config, &mut budget))
+    let changed_files = file_seeds(views, input.changes, &seeds)
+        .iter()
+        .map(|(path, target)| file_entry(path, target, views, &config, &mut budget))
         .collect();
+    for entry in &mut changed_symbols {
+        fill_possible(entry, views, &mut budget);
+    }
     Trace {
         format: TRACE_FORMAT,
         base: input.base.revision.as_str().to_owned(),

@@ -50,6 +50,23 @@ fn test_code_is_marked_by_test_attributes_and_cfg_test_only() {
 }
 
 #[test]
+fn a_cfg_test_const_or_static_is_test_code() {
+    let source = "#[cfg(test)]\nconst A: u32 = helper();\n#[cfg(test)]\nstatic B: u32 = 2;\nconst C: u32 = 3;\n";
+    assert_eq!(test_lines(source), [(2, 2), (4, 4)]);
+}
+
+#[test]
+fn a_definition_leads_with_the_attributes_and_docs_right_above_it() {
+    let found = facts("#[a]\n/// doc\nfn f() {}\n\n#[b]\n\nfn g() {}\n");
+    let leads: Vec<(u32, u32)> = found
+        .defs
+        .iter()
+        .map(|d| (d.lead.get(), d.lines.start.get()))
+        .collect();
+    assert_eq!(leads, [(1, 3), (7, 7)]);
+}
+
+#[test]
 fn calls_in_macros_and_nested_fns_are_attributed_or_left_out() {
     let found = facts("fn outer() { fn inner() { a(); } println!(\"{}\", b()); }\n");
     assert_eq!(found.defs.len(), 1);

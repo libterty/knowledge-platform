@@ -29,6 +29,7 @@
 
 mod run;
 mod view;
+mod walk;
 
 use crate::Build;
 use crate::diff::FileChange;
@@ -135,11 +136,28 @@ pub struct ChangedFile {
     pub change: Change,
     pub traced_in: Side,
     pub revision: String,
+    /// The changed `mod x;` declaration that named this file, when the file itself is not in the
+    /// diff.
+    pub declared_by: Option<String>,
+    /// Changed lines that are inside no definition (a `use`, a `const`, a `static`, a macro, a
+    /// comment). The trace follows none of them, so a file with an entry here has an impact it
+    /// did not trace.
+    pub unattributed: Vec<Unattributed>,
     pub importers: Vec<Hop>,
     pub tests: Vec<Hop>,
     pub depth_limited: bool,
     pub truncated: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Unattributed {
+    pub side: Side,
+    pub line_start: u32,
+    pub line_end: u32,
+}
+
+/// The most hops from a change to a consumer that a trace follows, whatever the caller asks.
+pub const MAX_DEPTH: u32 = 64;
 
 /// Something the trace could not look at, so a missing consumer there is unknown.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]

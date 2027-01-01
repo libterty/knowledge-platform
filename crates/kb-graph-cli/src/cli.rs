@@ -160,8 +160,8 @@ struct TraceCli {
     /// Full commit SHA of the newer side.
     #[arg(long)]
     head: String,
-    /// Most hops from a changed symbol or file to a consumer.
-    #[arg(long, default_value_t = TraceConfig::default().max_depth)]
+    /// Most hops from a changed symbol or file to a consumer (at most 64).
+    #[arg(long, default_value_t = TraceConfig::default().max_depth, value_parser = clap::value_parser!(u32).range(..=i64::from(kb_graph::MAX_DEPTH)))]
     max_depth: u32,
     /// Most hops in the whole trace (consumers, tests, importers and possible consumers); the
     /// trace says where it was cut.

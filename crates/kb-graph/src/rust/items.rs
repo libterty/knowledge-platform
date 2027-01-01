@@ -1,8 +1,9 @@
 //! Item handling of the walker: definitions, functions, impls, modules and constants.
 
 use super::{Ctx, ImplKind, Walker};
-use crate::facts::{Def, DefKind, Origin};
-use crate::rust::lines_of;
+use crate::facts::{Def, DefKind, ImplSpan, Lines, Origin};
+use crate::rust::{line, lines_of};
+use std::num::NonZeroU32;
 use tree_sitter::Node;
 
 impl Walker<'_> {
@@ -41,6 +42,7 @@ impl Walker<'_> {
                 origin: Self::origin(&here),
                 cfg: here.cfg || has_cfg_attribute(node, self.src),
                 lines: lines_of(node),
+                lead: lead_line(node),
             });
         }
     }
@@ -86,6 +88,7 @@ impl Walker<'_> {
     /// The initializer of a `const` or `static` may hold items and imports of its own, so it is
     /// walked like a function body.
     pub(super) fn constant(&mut self, node: Node, ctx: usize) -> usize {
+        self.mark_test(node, ctx);
         let here = self.ctx(ctx);
         if here.fn_id.is_some() {
             self.bind(node.child_by_field_name("name"), ctx);
@@ -99,8 +102,27 @@ impl Walker<'_> {
         })
     }
 
+    /// Records an `impl` block outside functions with its header lines.
+    fn mark_impl(&mut self, node: Node, ctx: usize) {
+        let body = node.child_by_field_name("body");
+        if let (None, "impl_item", Some(body)) = (self.ctx(ctx).fn_id, node.kind(), body) {
+            let lead = lead_line(node);
+            self.facts.impls.push(ImplSpan {
+                header: Lines {
+                    start: lead,
+                    end: line(body.start_position().row),
+                },
+                whole: Lines {
+                    start: lead,
+                    end: line(node.end_position().row),
+                },
+            });
+        }
+    }
+
     pub(super) fn impl_block(&mut self, node: Node, ctx: usize) -> usize {
         self.mark_test(node, ctx);
+        self.mark_impl(node, ctx);
         let here = self.ctx(ctx);
         let impl_kind = if here.fn_id.is_some() {
             // Defined inside a function: never a target, and it anchors nothing.
@@ -234,6 +256,25 @@ pub(super) fn has_cfg_attribute(node: Node, src: &[u8]) -> bool {
     attributes(node, src)
         .iter()
         .any(|text| text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
+}
+
+/// The first line of `node` together with the attributes and comments right above it (a blank
+/// line ends the run).
+pub(super) fn lead_line(node: Node) -> NonZeroU32 {
+    let mut first = node.start_position().row;
+    let mut prev = node.prev_sibling();
+    while let Some(p) = prev {
+        let attached = matches!(
+            p.kind(),
+            "attribute_item" | "line_comment" | "block_comment"
+        );
+        if !attached || p.end_position().row.saturating_add(1) < first {
+            break;
+        }
+        first = p.start_position().row;
+        prev = p.prev_sibling();
+    }
+    line(first)
 }
 
 /// Whether `node` is marked `#[test]` (or a runner's `#[tokio::test(..)]`) or is exactly

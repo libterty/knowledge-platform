@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 /// A definition with its lines.
 pub(super) struct Def<'a> {
     pub id: &'a str,
+    /// With the attributes and doc comments right above it.
     pub range: LineRange,
+    /// A `mod x;` declaration.
+    pub module_decl: bool,
 }
 
 type Incoming<'a> = BTreeMap<&'a str, Vec<&'a RelationClaim>>;
@@ -23,7 +26,7 @@ pub(super) struct View<'a> {
     calls_in: Incoming<'a>,
     /// Resolved `imports` by the module (file) they reach.
     imports_in: Incoming<'a>,
-    /// Unresolved `calls` to a `name` node, by the last segment of that name.
+    /// Unresolved `calls` to a `name` or `external` node, by the last segment of that target.
     unknown_by_name: Incoming<'a>,
     /// `defines` by path, in file order.
     pub defs: BTreeMap<&'a str, Vec<Def<'a>>>,
@@ -93,36 +96,37 @@ impl<'a> View<'a> {
             unknown_by_name: Incoming::new(),
             defs: BTreeMap::new(),
         };
-        for (path, claims) in &build.claims {
+        for claims in build.claims.values() {
             for claim in claims {
-                view.index(path, claim);
+                view.index(claim);
             }
+        }
+        for (path, shape) in &build.shapes {
+            let defs = shape.symbols.iter().map(|e| Def {
+                id: e.symbol.as_str(),
+                range: e.range,
+                module_decl: e.module_decl,
+            });
+            view.defs.insert(path.as_str(), defs.collect());
         }
         view
     }
 
-    fn index(&mut self, path: &'a str, claim: &'a RelationClaim) {
-        let Some(range) = range_of(claim) else { return };
+    fn index(&mut self, claim: &'a RelationClaim) {
+        if range_of(claim).is_none() {
+            return;
+        }
         let (kind, to) = (claim.to.kind.as_str(), claim.to.id.as_str());
-        match (
-            claim.relation_type.as_str(),
-            claim.resolution,
-            kind,
-            claim.from.kind.as_str(),
-        ) {
-            ("defines", Resolution::Resolved, "symbol", _) => {
-                self.defs
-                    .entry(path)
-                    .or_default()
-                    .push(Def { id: to, range });
-            }
-            ("calls", Resolution::Resolved, "symbol", _) => {
+        match (claim.relation_type.as_str(), claim.resolution, kind) {
+            ("calls", Resolution::Resolved, "symbol") => {
                 self.calls_in.entry(to).or_default().push(claim);
             }
-            ("imports", Resolution::Resolved, "module", _) => {
+            ("imports", Resolution::Resolved, "module") => {
                 self.imports_in.entry(to).or_default().push(claim);
             }
-            ("calls", Resolution::Unknown, "name", _) => {
+            // `external`: a path that starts outside the crate, which is where an integration
+            // test, a binary next to a library, or another crate of the workspace calls from.
+            ("calls", Resolution::Unknown, "name" | "external") => {
                 let key = last_segment(to);
                 self.unknown_by_name.entry(key).or_default().push(claim);
             }
@@ -162,18 +166,29 @@ impl<'a> View<'a> {
             || file == "tests.rs"
             || self
                 .build
-                .test_spans
+                .shapes
                 .get(path)
-                .is_some_and(|spans| spans.iter().any(|span| span.overlaps(range)))
+                .is_some_and(|s| s.tests.iter().any(|span| span.overlaps(range)))
     }
 
     /// The symbols of `path` with a changed line of their own: one not inside a definition
     /// nested in it (a method inside an `impl` is its own symbol, and so is a module's function,
-    /// so a change in a function is not a change of the module around it).
+    /// so a change in a function is not a change of the module around it). A definition's lines
+    /// include the attributes and doc comments above it. A changed `impl` header (the type, the
+    /// trait, the generics, an attribute of the block) changes every definition inside it.
     pub(super) fn changed_symbols(&self, path: &str) -> Vec<&Def<'a>> {
         let Some(defs) = self.defs.get(path) else {
             return Vec::new();
         };
+        let headers: Vec<LineRange> = self
+            .build
+            .shapes
+            .get(path)
+            .into_iter()
+            .flat_map(|shape| &shape.impls)
+            .filter(|i| self.ranges(path).iter().any(|r| r.overlaps(i.header)))
+            .map(|i| i.whole)
+            .collect();
         defs.iter()
             .filter(|def| {
                 let mut left: Vec<LineRange> = self
@@ -184,21 +199,50 @@ impl<'a> View<'a> {
                 for inner in defs.iter().filter(|d| strictly_inside(d.range, def.range)) {
                     left = subtract(left, inner.range);
                 }
-                !left.is_empty()
+                !left.is_empty() || headers.iter().any(|h| strictly_inside(def.range, *h))
             })
             .collect()
     }
 
-    /// Unresolved calls whose target ends in `name`. Never followed further.
-    pub(super) fn possible(&self, name: &str) -> Vec<Possible> {
-        let claims = self
-            .unknown_by_name
-            .get(name)
-            .map_or(&[][..], Vec::as_slice);
-        claims.iter().filter_map(|c| self.possible_of(c)).collect()
+    /// Changed lines of `path` on this side that are inside no definition.
+    pub(super) fn unattributed(&self, path: &str) -> Vec<LineRange> {
+        let mut left = self.ranges(path).to_vec();
+        for def in self.defs.get(path).into_iter().flatten() {
+            left = subtract(left, def.range);
+        }
+        left
     }
 
-    fn possible_of(&self, claim: &RelationClaim) -> Option<Possible> {
+    /// The file a `mod x;` declaration of `decl_path` names, if it is in the build: the
+    /// conventional `x.rs` or `x/mod.rs` next to (or under) the declaring file. A `#[path]`
+    /// module is not followed.
+    pub(super) fn module_file(&self, decl_path: &str, symbol: &str) -> Option<String> {
+        let qname = symbol.strip_prefix(decl_path)?.strip_prefix("::")?;
+        let (dir, file) = decl_path.rsplit_once('/').unwrap_or(("", decl_path));
+        let base = match file {
+            "lib.rs" | "main.rs" | "mod.rs" => dir.to_owned(),
+            _ if dir.is_empty() => file.strip_suffix(".rs")?.to_owned(),
+            _ => format!("{dir}/{}", file.strip_suffix(".rs")?),
+        };
+        let rel = qname.replace("::", "/");
+        let join = |tail: &str| {
+            if base.is_empty() {
+                format!("{rel}{tail}")
+            } else {
+                format!("{base}/{rel}{tail}")
+            }
+        };
+        [join(".rs"), join("/mod.rs")]
+            .into_iter()
+            .find(|candidate| self.build.claims.contains_key(candidate))
+    }
+
+    /// Unresolved calls whose target ends in `name`, in a fixed order. Never followed further.
+    pub(super) fn possible_calls(&self, name: &str) -> &[&'a RelationClaim] {
+        self.unknown_by_name.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn possible_of(&self, claim: &RelationClaim) -> Option<Possible> {
         let at = claim.location.as_ref()?;
         let range = range_of(claim)?;
         Some(Possible {

@@ -80,7 +80,35 @@ fn gaps(base: &Commit, head: &Commit) -> Vec<Gap> {
             }
         }
     }
+    other_gaps(base, head, &mut found);
     found
+}
+
+/// Symlinks, submodules and paths that are not UTF-8 are never read: one that differs between
+/// the commits is a gap, whatever it points at.
+fn other_gaps(base: &Commit, head: &Commit, found: &mut Vec<Gap>) {
+    let paths: BTreeSet<&String> = base.others.keys().chain(head.others.keys()).collect();
+    for path in paths {
+        if base.others.get(path) != head.others.get(path) {
+            found.push(Gap {
+                path: path.clone(),
+                side: None,
+                reason:
+                    "changed, but a symlink, a submodule or a path that is not UTF-8 is not read"
+                        .to_owned(),
+            });
+        }
+    }
+}
+
+/// Rust files that one commit has but did not read. Their other side looks added or removed
+/// without being so, so they are left out of the diff.
+fn unread(base: &Commit, head: &Commit) -> BTreeSet<String> {
+    [base, head]
+        .into_iter()
+        .flat_map(|c| c.skipped.too_large.iter().chain(&c.skipped.not_utf8))
+        .cloned()
+        .collect()
 }
 
 /// Reads both commits, builds them, and traces the change from `base` to `head`.
@@ -99,6 +127,7 @@ pub fn run_trace(options: &TraceOptions) -> Result<Trace, Error> {
     let base = tree::read(&git, base_rev.clone(), caps)?;
     let head = tree::read(&git, head_rev.clone(), caps)?;
     let gaps = gaps(&base, &head);
+    let unread = unread(&base, &head);
     let (base_tree, head_tree) = (
         Tree {
             revision: base_rev,
@@ -109,7 +138,8 @@ pub fn run_trace(options: &TraceOptions) -> Result<Trace, Error> {
             files: head.files,
         },
     );
-    let changes = changes_between(&base_tree, &head_tree);
+    let mut changes = changes_between(&base_tree, &head_tree);
+    changes.retain(|path, _| !unread.contains(path));
     // One cache for both: a file the two commits share is parsed once.
     let mut cache = ParseCache::default();
     let config = Config::default();
