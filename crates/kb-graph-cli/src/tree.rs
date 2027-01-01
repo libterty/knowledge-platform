@@ -38,13 +38,15 @@ pub struct Commit {
 }
 
 struct Entry {
+    size: usize,
     oid: String,
     path: String,
 }
 
 /// # Errors
-/// The commit is missing or not a commit, or git gives output this reader does not understand.
-pub fn read(git: &Git, revision: CodeRevision) -> Result<Commit, Error> {
+/// The commit is missing or not a commit, a path in the tree is unsafe or listed twice, the Rust
+/// files add up to more than `max_total_bytes`, or git gives output this reader does not understand.
+pub fn read(git: &Git, revision: CodeRevision, max_total_bytes: usize) -> Result<Commit, Error> {
     let sha = revision.as_str();
     let at = format!("commit {sha}");
     // `sha` is 40 or 64 lowercase hex, so it cannot be read as an option.
@@ -59,6 +61,13 @@ pub fn read(git: &Git, revision: CodeRevision) -> Result<Commit, Error> {
     let listing = git.run(&["ls-tree", "-r", "-z", "-l", "--full-tree", sha])?;
     let mut skipped = Skipped::default();
     let wanted = classify(&listing, &at, &mut skipped)?;
+    let total: usize = wanted.iter().map(|entry| entry.size).sum();
+    if total > max_total_bytes {
+        return Err(Error::new(
+            &at,
+            format!("the Rust files total {total} bytes, over the limit of {max_total_bytes}"),
+        ));
+    }
     let (files, not_utf8) = load(git, &wanted, &at)?;
     skipped.not_utf8 = not_utf8;
     Ok(Commit {
@@ -69,19 +78,38 @@ pub fn read(git: &Git, revision: CodeRevision) -> Result<Commit, Error> {
     })
 }
 
+/// The committer time, read from the raw commit object. Only plumbing touches the commit:
+/// `show` or `log` would honour the repository's `log.showSignature` and `gpg.program`.
 fn commit_time(git: &Git, sha: &str, at: &str) -> Result<Timestamp, Error> {
-    let out = git.run(&["show", "-s", "--format=%ct", sha])?;
-    let seconds = String::from_utf8_lossy(&out)
-        .trim()
-        .parse::<i64>()
-        .map_err(|_| Error::new(at, "cannot read the commit time"))?;
+    let out = git.run(&["cat-file", "commit", sha])?;
+    let odd = || Error::new(at, "cannot read the commit time");
+    // Header lines end at the first empty line; the committer line comes before any signature.
+    let line = out
+        .split(|byte| *byte == b'\n')
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix(b"committer "))
+        .ok_or_else(odd)?;
+    let line = std::str::from_utf8(line).map_err(|_| odd())?;
+    let seconds = line
+        .rsplit_once('>')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|text| text.parse::<i64>().ok())
+        .ok_or_else(odd)?;
     Ok(Timestamp::from_unix(seconds))
+}
+
+/// A path that could leave the tree or name the repository's own directory: an empty, `.` or
+/// `..` segment, or `.git` in any letter case.
+fn is_unsafe_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
 }
 
 /// Sorts every `ls-tree` entry into skipped or wanted. The line is
 /// `<mode> SP <type> SP <oid> SP <size, padded> TAB <path>`; the size is `-` for a submodule.
 fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry>, Error> {
     let mut wanted = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for raw in listing
         .split(|byte| *byte == 0)
         .filter(|raw| !raw.is_empty())
@@ -101,6 +129,12 @@ fn classify(listing: &[u8], at: &str, skipped: &mut Skipped) -> Result<Vec<Entry
             skipped.path_not_utf8 += 1;
             continue;
         };
+        if is_unsafe_path(path) {
+            return Err(Error::new(at, format!("{path}: unsafe path in the tree")));
+        }
+        if !seen.insert(path) {
+            return Err(Error::new(at, format!("{path}: the path is listed twice")));
+        }
         match (kind, mode) {
             ("commit", _) => skipped.submodules.push(path.to_owned()),
             ("blob", "120000") => skipped.symlinks.push(path.to_owned()),
@@ -131,6 +165,7 @@ fn keep_rust(
         skipped.too_large.push(path.to_owned());
     } else {
         wanted.push(Entry {
+            size: size.parse::<usize>().map_err(|_| ())?,
             oid: oid.to_owned(),
             path: path.to_owned(),
         });

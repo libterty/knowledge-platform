@@ -30,7 +30,14 @@ pub struct Options {
     pub out_dir: PathBuf,
     pub meta: Meta,
     pub limits: BatchLimits,
+    /// Most bytes of Rust source one run reads into memory. Above it the run fails before
+    /// reading any blob. See [`DEFAULT_MAX_TOTAL_BYTES`].
+    pub max_total_bytes: usize,
 }
+
+/// Default for [`Options::max_total_bytes`]: 512 MiB. The files are held in memory, and an item
+/// is a copy of each.
+pub const DEFAULT_MAX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
 /// What a run found and wrote.
 #[derive(Debug)]
@@ -40,6 +47,9 @@ pub struct Summary {
     pub items: usize,
     pub claims: usize,
     pub skipped: tree::Skipped,
+    /// Files read but given no item, because they gave no claims (parse error or overflow). The
+    /// service keeps what an earlier build recorded for them.
+    pub withheld: Vec<String>,
     pub build: Build,
 }
 
@@ -56,9 +66,11 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
             "give the full commit SHA (40 or 64 lowercase hex)",
         )
     })?;
+    options.limits.check()?;
+    batch::check_locator_base(&options.meta.locator_base)?;
     output::check_empty(&options.out_dir)?;
     let git = git::Git::open(&options.repo)?;
-    let commit = tree::read(&git, revision.clone())?;
+    let commit = tree::read(&git, revision.clone(), options.max_total_bytes)?;
     let source = kb_graph::Tree {
         revision: revision.clone(),
         files: commit.files,
@@ -67,6 +79,12 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     let items = batch::items(&source.files, &build, &revision, commit.time, &options.meta)?;
     let claims = build.claims.values().map(Vec::len).sum();
     let count = items.len();
+    let withheld = source
+        .files
+        .iter()
+        .filter(|file| !build.claims.contains_key(&file.path))
+        .map(|file| file.path.clone())
+        .collect();
     let batches = batch::split(items, options.limits)?;
     let files = output::write(&options.out_dir, &batches)?;
     Ok(Summary {
@@ -75,6 +93,7 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         items: count,
         claims,
         skipped: commit.skipped,
+        withheld,
         build,
     })
 }

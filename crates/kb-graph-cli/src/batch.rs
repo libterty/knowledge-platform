@@ -48,9 +48,45 @@ impl Default for BatchLimits {
     }
 }
 
+impl BatchLimits {
+    /// # Errors
+    /// A limit is 0 or over what the contract and the service allow (100 items, 8 MiB).
+    pub fn check(self) -> Result<(), Error> {
+        let ok = (1..=MAX_INGEST_ITEMS).contains(&self.max_items)
+            && (1..=MAX_BATCH_BYTES).contains(&self.max_bytes);
+        if ok {
+            return Ok(());
+        }
+        Err(Error::new(
+            "batch limit",
+            format!("items must be 1 to {MAX_INGEST_ITEMS} and bytes 1 to {MAX_BATCH_BYTES}"),
+        ))
+    }
+}
+
+/// The base must be a plain http(s) URL: a query or a fragment would swallow the path appended
+/// to it.
+///
+/// # Errors
+/// The base is not a valid locator, or has a query or a fragment.
+pub fn check_locator_base(base: &str) -> Result<(), Error> {
+    let err = |why: &str| Error::new("locator base", why);
+    if base.contains(['?', '#']) {
+        return Err(err("must not have a query or a fragment"));
+    }
+    Locator::parse(base)
+        .map(|_| ())
+        .map_err(|e| err(&e.to_string()))
+}
+
 /// # Errors
 /// A field is not valid for the contract (for example a locator over 2048 characters), or a file
 /// is not UTF-8.
+///
+/// A file with no entry in `build.claims` (parse error, overflow) gets no item at all. The
+/// service reads an omitted `relations` as an empty claim set and would retract what an earlier
+/// build recorded, so a gap must keep the earlier claims. A file that parsed and has no claims
+/// is sent with an empty set: that is what the file says now.
 pub fn items(
     files: &[SourceFile],
     build: &Build,
@@ -60,6 +96,7 @@ pub fn items(
 ) -> Result<Vec<IngestItem>, Error> {
     files
         .iter()
+        .filter(|file| build.claims.contains_key(&file.path))
         .map(|file| {
             item(file, build, revision, valid_from, meta).map_err(|why| Error::new(&file.path, why))
         })
@@ -104,7 +141,7 @@ fn item(
         },
         derivation: None,
         content,
-        relations: build.claims.get(&file.path).cloned(),
+        relations: Some(build.claims.get(&file.path).cloned().unwrap_or_default()),
     })
 }
 

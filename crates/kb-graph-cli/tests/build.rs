@@ -106,6 +106,7 @@ impl Fixture {
             out_dir: self.out(out),
             meta: meta(),
             limits: BatchLimits::default(),
+            max_total_bytes: kb_graph_cli::DEFAULT_MAX_TOTAL_BYTES,
         }
     }
 }
@@ -493,4 +494,240 @@ fn a_path_with_special_characters_is_encoded_in_the_locator() {
         item.locator
     );
     assert_eq!(item.object.native_id.as_str(), "src/a b#c?.rs");
+}
+
+// ---- an untrusted repository's own config and objects must not run a program or escape ----
+
+impl Fixture {
+    /// Runs git with `bytes` on stdin and returns the trimmed stdout.
+    fn git_stdin(&self, args: &[&str], bytes: &[u8]) -> String {
+        use std::io::Write;
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(ENV)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("git");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(bytes)
+            .expect("write");
+        let out = child.wait_with_output().expect("wait");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout)
+            .expect("utf8")
+            .trim()
+            .to_owned()
+    }
+
+    /// A program the repository's config could name. It records that it ran.
+    fn tripwire(&self) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = self.root.join("TRIPPED");
+        let script = self.root.join("tripwire.sh");
+        let body = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display());
+        std::fs::write(&script, body).expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (script, marker)
+    }
+
+    /// A commit with this tree and a `gpgsig` header, made with plumbing only.
+    fn signed_commit(&self, tree: &str) -> String {
+        let body = format!(
+            "tree {tree}\nauthor t <t@example.invalid> 1767344400 +0000\n\
+             committer t <t@example.invalid> 1767344400 +0000\n\
+             gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nm\n"
+        );
+        self.git_stdin(
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            body.as_bytes(),
+        )
+    }
+
+    /// A commit whose tree holds exactly these entries, whatever their names (`--literally`).
+    fn crafted_commit(&self, entries: &[(&str, &str)]) -> String {
+        let mut tree = Vec::new();
+        for (name, oid) in entries {
+            tree.extend_from_slice(format!("100644 {name}\0").as_bytes());
+            for pair in oid.as_bytes().chunks(2) {
+                let hex = std::str::from_utf8(pair).expect("hex");
+                tree.push(u8::from_str_radix(hex, 16).expect("hex"));
+            }
+        }
+        let args = ["hash-object", "-t", "tree", "--literally", "-w", "--stdin"];
+        let tree = self.git_stdin(&args, &tree);
+        self.git_stdin(&["commit-tree", &tree, "-m", "m"], b"")
+    }
+}
+
+#[test]
+fn a_signed_commit_does_not_run_the_repositorys_gpg_program() {
+    let (fixture, _) = Fixture::standard();
+    let (script, marker) = fixture.tripwire();
+    fixture.git(&["config", "log.showSignature", "true"]);
+    fixture.git(&["config", "gpg.program", &script.display().to_string()]);
+    let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
+    let sha = fixture.signed_commit(&tree);
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    assert!(!marker.exists(), "the repository's gpg.program ran");
+    let item = &read_batches(&summary.files)[0].1.items[0];
+    assert_eq!(item.valid_from, Timestamp::from_unix(1_767_344_400));
+}
+
+#[test]
+fn a_partial_clone_is_refused_and_no_promisor_remote_program_runs() {
+    let (fixture, sha) = Fixture::standard();
+    let (script, marker) = fixture.tripwire();
+    fixture.git(&["config", "core.repositoryformatversion", "1"]);
+    fixture.git(&["config", "extensions.partialClone", "origin"]);
+    fixture.git(&["config", "remote.origin.promisor", "true"]);
+    let url = format!("ext::{}", script.display());
+    fixture.git(&["config", "remote.origin.url", &url]);
+    let err = run(&fixture.options(&sha, "out")).expect_err("partial clone");
+    assert!(err.to_string().contains("partial clone"), "{err}");
+    assert!(!marker.exists(), "a promisor remote program ran");
+}
+
+#[test]
+fn a_promisor_pack_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    let pack = fixture.repo.join(".git/objects/pack");
+    std::fs::create_dir_all(&pack).expect("mkdir");
+    std::fs::write(pack.join("pack-x.promisor"), "").expect("promisor");
+    let err = run(&fixture.options(&sha, "out")).expect_err("promisor");
+    assert!(err.to_string().contains("partial clone"), "{err}");
+}
+
+#[test]
+fn crafted_tree_paths_are_refused() {
+    let (fixture, _) = Fixture::standard();
+    let blob = fixture.git(&["rev-parse", "HEAD:src/lib.rs"]);
+    let bad_paths = [
+        "../evil.rs",
+        "a//b.rs",
+        "./a.rs",
+        "src/../a.rs",
+        ".git/x.rs",
+        "src/.GIT/x.rs",
+    ];
+    for (n, bad) in bad_paths.iter().enumerate() {
+        let sha = fixture.crafted_commit(&[("ok.rs", &blob), (bad, &blob)]);
+        let err = run(&fixture.options(&sha, &format!("out-{n}"))).expect_err(bad);
+        assert!(err.to_string().contains("path"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn duplicate_paths_fail_the_whole_run() {
+    let (fixture, _) = Fixture::standard();
+    let blob = fixture.git(&["rev-parse", "HEAD:src/lib.rs"]);
+    let sha = fixture.crafted_commit(&[("lib.rs", &blob), ("lib.rs", &blob)]);
+    let err = run(&fixture.options(&sha, "out")).expect_err("duplicate");
+    assert!(err.to_string().contains("twice"), "{err}");
+    assert!(!fixture.out("out").exists());
+}
+
+#[test]
+fn a_git_file_that_redirects_to_another_repository_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    let shell = fixture.root.join("shell");
+    std::fs::create_dir(&shell).expect("mkdir");
+    let target = fixture.repo.join(".git");
+    std::fs::write(
+        shell.join(".git"),
+        format!("gitdir: {}\n", target.display()),
+    )
+    .expect("file");
+    let mut options = fixture.options(&sha, "out");
+    options.repo = shell;
+    let err = run(&options).expect_err("redirect");
+    assert!(err.to_string().contains("outside"), "{err}");
+}
+
+#[test]
+fn a_failed_run_leaves_no_temporary_directory_and_a_good_run_leaves_only_the_output() {
+    let (fixture, sha) = Fixture::standard();
+    let mut tiny = fixture.options(&sha, "bad");
+    tiny.limits.max_bytes = 100;
+    run(&tiny).expect_err("too small");
+    run(&fixture.options(&sha, "good")).expect("run");
+    let mut left: Vec<String> = std::fs::read_dir(&fixture.root)
+        .expect("ls")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["good", "repo"]);
+}
+
+#[test]
+fn the_output_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let (fixture, sha) = Fixture::standard();
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&fixture.out("out")), 0o700);
+    assert_eq!(mode(&summary.files[0]), 0o600);
+}
+
+#[test]
+fn a_file_that_gave_no_claims_is_not_sent_so_earlier_claims_are_kept() {
+    let fixture = Fixture::new();
+    fixture.write("good.rs", b"pub fn a() {}\n");
+    fixture.write("broken.rs", b"fn (((\n");
+    fixture.write("empty.rs", b"// nothing\n");
+    let sha = fixture.commit();
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    let items = &read_batches(&summary.files)[0].1.items;
+    let sent: Vec<&str> = items.iter().map(|i| i.object.native_id.as_str()).collect();
+    // A file without relations is sent with an empty set: it parsed, so no claim is right.
+    assert_eq!(sent, ["empty.rs", "good.rs"]);
+    assert_eq!(items[0].relations.as_deref(), Some(&[][..]));
+    assert_eq!(summary.build.report.parse_errors.len(), 1);
+    assert_eq!(summary.withheld, ["broken.rs"]);
+}
+
+#[test]
+fn a_total_over_the_byte_cap_is_a_clear_error() {
+    let (fixture, sha) = Fixture::standard();
+    let mut options = fixture.options(&sha, "out");
+    options.max_total_bytes = 10;
+    let err = run(&options).expect_err("cap");
+    assert!(err.to_string().contains("total"), "{err}");
+    assert!(!fixture.out("out").exists());
+}
+
+#[test]
+fn batch_limits_are_clamped_to_the_contract_and_zero_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    for (items, bytes) in [(0, 1000), (1, 0), (101, 1000), (1, 8 * 1024 * 1024 + 1)] {
+        let mut options = fixture.options(&sha, "out");
+        options.limits = BatchLimits {
+            max_items: items,
+            max_bytes: bytes,
+        };
+        let err = run(&options).expect_err("limits");
+        assert!(err.to_string().contains("limit"), "{items} {bytes}: {err}");
+    }
+}
+
+#[test]
+fn a_locator_base_with_a_query_or_fragment_or_credentials_is_refused() {
+    let (fixture, sha) = Fixture::standard();
+    for base in [
+        "https://h.example.invalid/blob?ref=x",
+        "https://h.example.invalid/blob#x",
+        "https://u:p@h.example.invalid/blob",
+        "ftp://h.example.invalid/blob",
+    ] {
+        let mut options = fixture.options(&sha, "out");
+        options.meta.locator_base = base.to_owned();
+        let err = run(&options).expect_err(base);
+        assert!(err.to_string().contains("locator"), "{base}: {err}");
+    }
 }

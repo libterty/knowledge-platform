@@ -45,6 +45,9 @@ struct Cli {
     sensitivity: Level,
     #[arg(long, default_value = "default")]
     retention_policy: String,
+    /// Most bytes of Rust source to read into memory; the run fails above it.
+    #[arg(long, default_value_t = crate::DEFAULT_MAX_TOTAL_BYTES)]
+    max_total_bytes: usize,
     /// `retrieved_at` and `acl_checked_at` (YYYY-MM-DDTHH:MM:SSZ). Default: the current time.
     #[arg(long, value_parser = Timestamp::parse)]
     now: Option<Timestamp>,
@@ -97,6 +100,7 @@ fn options(cli: Cli) -> Result<Options, Error> {
             acl_checked_at: now,
         },
         limits: BatchLimits::default(),
+        max_total_bytes: cli.max_total_bytes,
     })
 }
 
@@ -123,6 +127,7 @@ fn summary_json(summary: &Summary) -> Value {
             "path_not_utf8": skipped.path_not_utf8,
             "other_language": skipped.other_language,
         },
+        "withheld": summary.withheld,
         "gaps": {
             "parse_errors": failed,
             "claim_overflow": report.overflow,
