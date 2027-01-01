@@ -543,8 +543,12 @@ fn check_alternative(id: &str, case: &LoadedCase, labels: &Labels, label: &Label
             json!([{"concern": "c", "anchor": item, "reason": "r", "citations": []}]),
         )
     } else {
+        // A finding names its issue with a keyword of the label, as a finding about it would.
+        let title = (label.keywords.iter().flatten())
+            .next()
+            .map_or("t", String::as_str);
         (
-            json!([{"severity": "P1", "title": "t", "anchor": item, "citations": []}]),
+            json!([{"severity": "P1", "title": title, "anchor": item, "citations": []}]),
             json!([]),
         )
     };
@@ -592,4 +596,30 @@ fn a_finding_on_any_alternative_hits_report_and_is_flagged_by_suppress_and_a_wit
     // Ten labels: the four of the first half, then migration-readers-removed, permission-in-middleware,
     // rollback-irreversible, rollback-flag-guarded, revoked-justification and current-justification.
     assert!(with_alternatives >= 10, "{with_alternatives}");
+}
+
+/// The 2027-01-01c baseline was scored when any finding on an anchor was a hit (#111). With keywords,
+/// the one hit that goes is `superseded-decision` on `local`: its finding was about a `TypeError` for
+/// a non-string session id, not the cache decision. Every other `report` label stays hit.
+#[test]
+fn rescoring_2027_01_01c_with_keywords_drops_only_the_local_superseded_decision_hit() {
+    let runs = crate_dir().join("baselines/2027-01-01c/runs");
+    let out = run_bin(&["report", s(&cases_dir()), s(&runs), "--format", "json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    let rows = report["rows"].as_array().expect("rows");
+    let misses: Vec<(String, String)> = rows
+        .iter()
+        .filter(|r| r["hits"] != r["expected"])
+        .map(|r| {
+            let text = |key: &str| r[key].as_str().expect("text").to_owned();
+            (text("case"), text("setup"))
+        })
+        .collect();
+    assert_eq!(
+        misses,
+        [("superseded-decision".to_owned(), "local".to_owned())]
+    );
+    assert_eq!(report["setups"]["local"]["recall"]["k"], json!(8));
+    assert_eq!(report["setups"]["kb"]["recall"]["k"], json!(9));
 }

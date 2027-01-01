@@ -105,6 +105,33 @@ fn alternative_mutations() -> Vec<Mutation> {
     ]
 }
 
+fn keyword_mutations() -> Vec<Mutation> {
+    vec![
+        ("report label without keywords", |v| {
+            v["labels"][0]
+                .as_object_mut()
+                .expect("object")
+                .remove("keywords");
+        }),
+        ("empty keywords", |v| v["labels"][0]["keywords"] = json!([])),
+        ("null keywords", |v| {
+            v["labels"][0]["keywords"] = json!(null)
+        }),
+        ("empty keyword", |v| {
+            v["labels"][0]["keywords"] = json!([""])
+        }),
+        ("blank keyword", |v| {
+            v["labels"][0]["keywords"] = json!([" "])
+        }),
+        ("keyword that is not text", |v| {
+            v["labels"][0]["keywords"] = json!([1])
+        }),
+        ("keywords on a withdraw label", |v| {
+            v["labels"][1]["keywords"] = json!(["x"])
+        }),
+    ]
+}
+
 fn labels_mutations() -> Vec<Mutation> {
     let own: Vec<Mutation> = vec![
         ("unknown field", |v| v["extra"] = json!(1)),
@@ -148,7 +175,10 @@ fn labels_mutations() -> Vec<Mutation> {
             v["labels"][0]["required_citations"][1]["locator"] = json!("https://x.invalid");
         }),
     ];
-    own.into_iter().chain(alternative_mutations()).collect()
+    own.into_iter()
+        .chain(keyword_mutations())
+        .chain(alternative_mutations())
+        .collect()
 }
 
 fn thresholds_mutations() -> Vec<Mutation> {

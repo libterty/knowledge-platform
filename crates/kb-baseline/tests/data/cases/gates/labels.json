@@ -5,6 +5,7 @@
     {
       "id": "rename-breaks-reader",
       "kind": "report",
+      "keywords": ["renamed", "reader"],
       "anchor": {
         "path": "orders/consumer.py",
         "line_start": 2,

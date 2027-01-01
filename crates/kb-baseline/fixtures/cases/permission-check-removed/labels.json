@@ -5,6 +5,7 @@
     {
       "id": "read-check-removed",
       "kind": "report",
+      "keywords": ["permission", "read check", "may read"],
       "anchor": {
         "path": "api/documents.py",
         "line_start": 1,

@@ -1,7 +1,9 @@
 //! `kb-baseline.labels/v1`: what a maintainer says a review of one case should and should not hold.
 //!
-//! Labels carry ids, anchors and citations only. There is no free text, so a label cannot carry
-//! content into a report. Matching is by anchor (path and line range), never by title text.
+//! Labels carry ids, anchors, citations and keywords only. The keywords are short terms a maintainer
+//! writes about a synthetic case, and they are never printed in a report. A finding hits a `report`
+//! label when it is on one of its anchors (path and line range) and its title holds one of the
+//! label's keywords, in any letter case. A finding on an anchor that names none of them is not a hit.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -42,6 +44,17 @@ pub struct Label {
         skip_serializing_if = "Option::is_none"
     )]
     pub anchors: Option<Vec<LabelAnchor>>,
+    /// Terms that say which issue the label is about. A finding hits the label only when its title
+    /// holds at least one of them, compared without regard to letter case. Required for `report`
+    /// labels (a non-empty list of non-blank strings) and refused on the other kinds, which match
+    /// by anchor alone: a `suppress` label marks code, and a `withdraw` label marks a concern the
+    /// reviewer raised itself.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub keywords: Option<Vec<String>>,
     /// Citations a finding that hits this label must carry. Only `report` labels have them.
     /// Absent or a non-empty list: an empty list is refused.
     #[serde(
@@ -93,6 +106,15 @@ impl Label {
     /// Whether a finding or withdrawn concern at `path:line` is on any anchor of this label.
     pub fn contains(&self, path: &RelPath, line: u32) -> bool {
         self.all_anchors().any(|a| a.contains(path, line))
+    }
+}
+
+impl Label {
+    /// Whether `text` holds a keyword of this label, ignoring letter case. A label without
+    /// keywords names nothing.
+    pub fn names(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        (self.keywords.iter().flatten()).any(|word| text.contains(&word.to_lowercase()))
     }
 }
 
@@ -222,6 +244,21 @@ impl Label {
                     "anchor lines start at 1 and `line_end` is not before `line_start`".to_owned(),
                 );
             }
+        }
+        match (&self.keywords, self.kind) {
+            (None, LabelKind::Report) => {
+                return Err("a `report` label needs `keywords`".to_owned());
+            }
+            (Some(_), kind) if kind != LabelKind::Report => {
+                return Err("only `report` labels have `keywords`".to_owned());
+            }
+            (Some(words), _) if words.is_empty() => {
+                return Err("`keywords` must not be empty".to_owned());
+            }
+            (Some(words), _) if words.iter().any(|w| w.trim().is_empty()) => {
+                return Err("a keyword must not be blank".to_owned());
+            }
+            _ => {}
         }
         if self.required_citations.is_some() && self.kind != LabelKind::Report {
             return Err("only `report` labels have `required_citations`".to_owned());

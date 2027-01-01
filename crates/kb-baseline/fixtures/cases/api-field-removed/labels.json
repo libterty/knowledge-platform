@@ -5,6 +5,7 @@
     {
       "id": "legacy-code-dropped",
       "kind": "report",
+      "keywords": ["legacy_code", "legacy code", "v1"],
       "anchor": {
         "path": "api/serializers.py",
         "line_start": 2,

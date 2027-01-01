@@ -20,6 +20,7 @@ fn valid() -> Value {
                 "id": "rename-breaks-reader",
                 "kind": "report",
                 "anchor": {"path": "orders/consumer.py", "line_start": 2, "line_end": 4},
+                "keywords": ["renamed", "Reader"],
                 "required_citations": [
                     {"kind": "code", "rev": "step:head", "path": "orders/producer.py", "line": 2},
                     {"kind": "evidence", "evidence_id": "ev-42-v3"}
@@ -89,7 +90,7 @@ fn report_ranges_in_one_file_must_not_overlap() {
         v["labels"][0]["anchor"]["line_start"] = json!(a.0);
         v["labels"][0]["anchor"]["line_end"] = json!(a.1);
         v["labels"][1] = json!({
-            "id": "second", "kind": "report",
+            "id": "second", "kind": "report", "keywords": ["second"],
             "anchor": {"path": path_b, "line_start": b.0, "line_end": b.1}
         });
         parse(&v)
@@ -336,7 +337,7 @@ fn report_alternatives_must_not_overlap_any_other_report_range_including_their_o
     // Against another report label.
     let mut v = with_alternatives();
     v["labels"][1] = json!({
-        "id": "second", "kind": "report",
+        "id": "second", "kind": "report", "keywords": ["second"],
         "anchor": {"path": "orders/producer.py", "line_start": 6, "line_end": 7}
     });
     let msg = parse(&v).expect_err("overlap");
@@ -362,4 +363,35 @@ fn withdraw_alternatives_follow_the_same_overlap_rule() {
     v["labels"][3]["anchor"]["line_start"] = json!(4);
     v["labels"][3]["anchor"]["line_end"] = json!(4);
     assert!(parse(&v).is_ok());
+}
+
+#[test]
+fn a_report_label_needs_non_empty_keywords_of_non_blank_text() {
+    let msg = rejects(|v| {
+        v["labels"][0].as_object_mut().unwrap().remove("keywords");
+    });
+    assert!(
+        msg.contains("labels[0]") && msg.contains("keywords"),
+        "{msg}"
+    );
+    rejects(|v| v["labels"][0]["keywords"] = json!([]));
+    rejects(|v| v["labels"][0]["keywords"] = json!(null));
+    rejects(|v| v["labels"][0]["keywords"] = json!("renamed"));
+    rejects(|v| v["labels"][0]["keywords"] = json!([""]));
+    rejects(|v| v["labels"][0]["keywords"] = json!(["renamed", "  "]));
+    rejects(|v| v["labels"][0]["keywords"] = json!(["renamed", 3]));
+}
+
+#[test]
+fn only_report_labels_have_keywords() {
+    for at in [1, 2] {
+        let msg = rejects(|v| v["labels"][at]["keywords"] = json!(["x"]));
+        assert!(msg.contains(&format!("labels[{at}]")), "{msg}");
+    }
+    let labels = parse(&valid()).expect("valid");
+    assert_eq!(
+        labels.labels[0].keywords.as_deref(),
+        Some(&["renamed".to_owned(), "Reader".to_owned()][..])
+    );
+    assert!(labels.labels[1].keywords.is_none());
 }
