@@ -24,10 +24,32 @@
 -- acl_checks add up to. Nothing is written to acl_checks for the push: it records what a source
 -- said, and the source said nothing about the derivative.
 --
--- Concurrency: a writer that reads a basis's level locks that acl_state row (FOR SHARE), and the
--- fold into acl_state updates its row, so a new edge and a tightening of its basis wait for each
--- other; whichever goes second sees the other, and the derivative cannot be left looser.
+-- Concurrency. Ingest holds only the SHARED per-repository lock (see revoke.rs), so writers run
+-- together, and a writer can add an edge to a basis while another one tightens that basis's
+-- ancestor. What makes the result correct in every interleaving:
+--   - a writer that reads a basis's level locks that acl_state row (FOR SHARE), and the fold
+--     updates its own row, so a new edge and a tightening of its basis wait for each other:
+--     whichever goes second sees the other's committed result;
+--   - the push walks the lineage ONE LEVEL PER STATEMENT (a plpgsql loop). In READ COMMITTED every
+--     statement takes a new snapshot, and a row lock is waited for inside the statement that
+--     updates the row. So the statement that lists the children of a node runs after the statement
+--     that updated (and locked, or waited for) that node: an edge whose transaction held the lock
+--     and committed is visible to it, and an edge added later has to read the node after our lock,
+--     so it takes the level we pushed. A push that listed the whole lineage in one statement would
+--     fix its descendant set before it waited for such a lock, and miss a derivative added in
+--     between.
+--   - a node whose level does not change stops the walk there. That is safe: it already holds at
+--     least the pushed level, every derivative committed before is at least as strict as it, and a
+--     derivative being added reads it FOR SHARE and takes a level that is at least as strict.
+-- This relies on READ COMMITTED, the default: a REPEATABLE READ or SERIALIZABLE writer keeps one
+-- snapshot for all its statements and could miss an edge.
 --
+-- Two writers can wait for each other's row locks (a batch that folds a derivative share-locks its
+-- bases before its own row, a push locks descendants it did not name): PostgreSQL then ends one of
+-- them with SQLSTATE 40P01 and the whole batch is rolled back. The ingest endpoint answers that as
+-- a retryable 503 (see design-docs/operations.md).
+--
+
 -- No table or column changes, so no NOT VALID constraint is needed and the migration rewrites no
 -- table; the backfill only updates acl_state rows whose level rises.
 
@@ -56,22 +78,35 @@ BEGIN
     $fn$, current_schema());
 
     -- Raises every descendant of the evidence (its lineage at any depth) to at least the level in
-    -- effect of the evidence. The lineage has no cycle (an item is written after its basis), and
-    -- UNION drops repeats of a diamond.
+    -- effect of the evidence, one level of the lineage per statement (see Concurrency above).
+    -- Each round updates the children of the nodes raised in the previous round, and the next
+    -- round's children are listed by a new statement. The lineage has no cycle (an item is written
+    -- after its basis), so the walk ends; a diamond is visited again only if it is raised again.
+    -- Not STRICT and not IMMUTABLE on purpose: it must be volatile to get a snapshot per statement.
     EXECUTE format($fn$
         CREATE FUNCTION %1$I.acl_push_sensitivity_down(p_evidence_id text) RETURNS void
-        LANGUAGE sql SECURITY DEFINER SET search_path = %1$I, pg_temp AS $body$
-            WITH RECURSIVE down(evidence_id) AS (
-                SELECT eb.evidence_id FROM %1$I.evidence_basis eb WHERE eb.basis_id = p_evidence_id
-                UNION
-                SELECT eb.evidence_id FROM %1$I.evidence_basis eb
-                JOIN down ON eb.basis_id = down.evidence_id
-            )
-            UPDATE %1$I.acl_state d
-            SET sensitivity = %1$I.acl_stricter(d.sensitivity, s.sensitivity)
-            FROM down, %1$I.acl_state s
-            WHERE s.evidence_id = p_evidence_id AND d.evidence_id = down.evidence_id
-              AND %1$I.acl_stricter(d.sensitivity, s.sensitivity) <> d.sensitivity
+        LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = %1$I, pg_temp AS $body$
+        DECLARE
+            v_level text;
+            v_frontier text[] := ARRAY[p_evidence_id];
+        BEGIN
+            SELECT s.sensitivity INTO v_level FROM %1$I.acl_state s WHERE s.evidence_id = p_evidence_id;
+            IF NOT FOUND THEN
+                RETURN;
+            END IF;
+            WHILE v_frontier IS NOT NULL LOOP
+                WITH raised AS (
+                    UPDATE %1$I.acl_state d
+                    SET sensitivity = %1$I.acl_stricter(d.sensitivity, v_level)
+                    WHERE d.evidence_id IN (
+                            SELECT eb.evidence_id FROM %1$I.evidence_basis eb
+                            WHERE eb.basis_id = ANY(v_frontier))
+                      AND %1$I.acl_stricter(d.sensitivity, v_level) <> d.sensitivity
+                    RETURNING d.evidence_id
+                )
+                SELECT array_agg(r.evidence_id) INTO v_frontier FROM raised r;
+            END LOOP;
+        END
         $body$
     $fn$, current_schema());
 
@@ -139,7 +174,11 @@ BEGIN
         current_schema(), current_schema());
 
     -- Lineage that exists now: push the level of every basis down. Each push reaches all descendants
-    -- at any depth, so the order does not matter.
+    -- at any depth, so the order does not matter. The work is bounded: a push stops at a node that
+    -- is already strict enough and a level only rises (public, internal, confidential, then rank 3,
+    -- where unknown can still become restricted), so a row is updated at most four times in all and
+    -- the whole backfill is one lookup per basis plus at most four indexed updates per row. The
+    -- rows it updates stay locked until the migration commits.
     EXECUTE format(
         'SELECT %1$I.acl_push_sensitivity_down(b.basis_id) FROM (SELECT DISTINCT basis_id FROM %1$I.evidence_basis) b',
         current_schema());

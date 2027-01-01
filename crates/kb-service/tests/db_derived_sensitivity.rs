@@ -303,3 +303,83 @@ async fn the_migration_tightens_derivatives_written_before_it() {
     assert!(levels.iter().all(|(level,)| level == "restricted"));
     db.finish().await;
 }
+
+/// Waits until the backend `pid` is blocked on a lock. Polls the database, so the test orders the
+/// two transactions by what the database reports and not by a guess of how long a statement takes.
+async fn wait_until_blocked(w: &World, pid: i32) {
+    for _ in 0..500 {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')",
+        )
+        .bind(pid)
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+        if blocked {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("backend {pid} never blocked on a lock");
+}
+
+/// The interleaving that a one-statement walk of the lineage misses. B is built from C. Tx A adds
+/// a derivative D of B and has not committed. Tx Z tightens C. The descendants of C that Z can see
+/// are {B} only; Z then waits for A's lock on B. When A commits, D is a descendant of C that Z's
+/// first look never saw, and it must still end up as strict as C.
+#[tokio::test]
+async fn a_derivative_added_while_its_ancestor_is_tightened_is_not_left_looser() {
+    let w = world().await;
+    let c = put(&w, "c", "internal", &[]).await;
+    let b = put(&w, "b", "internal", &[&c]).await;
+    let d = w.db.put_evidence(w.binding, "d", "d").await;
+
+    // A: the edge D -> B, not committed. Its trigger holds a share lock on B's state.
+    let mut a = w.db.owner.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO evidence_basis (evidence_id, basis_id, repository_id) \
+         SELECT $1, $2, repository_id FROM evidence WHERE evidence_id = $1",
+    )
+    .bind(&d)
+    .bind(&b)
+    .execute(&mut *a)
+    .await
+    .unwrap();
+
+    // Z: tighten C, from another connection. It must block on B.
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+    let pool = w.db.owner.clone();
+    let tighten = c.clone();
+    let z = tokio::spawn(async move {
+        let mut z = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *z)
+            .await
+            .unwrap();
+        pid_tx.send(pid).unwrap();
+        sqlx::query(
+            "INSERT INTO acl_checks (evidence_id, repository_id, acl_version, acl_checked_at, sensitivity) \
+             SELECT evidence_id, repository_id, 'acl-2', now(), 'restricted' FROM evidence WHERE evidence_id = $1",
+        )
+        .bind(&tighten)
+        .execute(&mut *z)
+        .await
+        .unwrap();
+        z.commit().await.unwrap();
+    });
+    wait_until_blocked(&w, pid_rx.await.unwrap()).await;
+
+    a.commit().await.unwrap();
+    z.await.unwrap();
+
+    for id in [&c, &b, &d] {
+        let level: String =
+            sqlx::query_scalar("SELECT sensitivity FROM acl_state WHERE evidence_id = $1")
+                .bind(id)
+                .fetch_one(&w.db.owner)
+                .await
+                .unwrap();
+        assert_eq!(level, "restricted");
+    }
+    w.db.finish().await;
+}

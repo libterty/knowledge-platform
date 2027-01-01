@@ -119,6 +119,78 @@ fn write_error(error: WriteError) -> ApiError {
             ApiError::Forbidden
         }
         WriteError::Invalid(_) | WriteError::UnknownBasis => ApiError::InvalidRequest,
+        // The database ended this batch to break a lock cycle with another one, or refused it for
+        // a serialization conflict. Nothing was written; the same batch can be sent again.
+        WriteError::Db(ref e) if is_retryable(e) => {
+            tracing::warn!(code = "ingest_retryable", status = 503, "request failed");
+            ApiError::Unavailable
+        }
         WriteError::Db(_) => internal("ingest_db_error"),
+    }
+}
+
+/// SQLSTATE 40P01 (deadlock detected) and 40001 (serialization failure): the transaction was
+/// rolled back whole and is safe to retry.
+fn is_retryable(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "40P01" || code == "40001")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[derive(Debug)]
+    struct Coded(&'static str);
+
+    impl std::fmt::Display for Coded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("coded")
+        }
+    }
+
+    impl std::error::Error for Coded {}
+
+    impl sqlx::error::DatabaseError for Coded {
+        fn message(&self) -> &str {
+            "coded"
+        }
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    fn db(code: &'static str) -> WriteError {
+        WriteError::Db(sqlx::Error::Database(Box::new(Coded(code))))
+    }
+
+    #[test]
+    fn a_deadlock_or_serialization_failure_is_a_retryable_503() {
+        assert_eq!(write_error(db("40P01")), ApiError::Unavailable);
+        assert_eq!(write_error(db("40001")), ApiError::Unavailable);
+    }
+
+    #[test]
+    fn any_other_database_error_is_still_a_500() {
+        assert_eq!(write_error(db("23505")), ApiError::Internal);
+        assert_eq!(
+            write_error(WriteError::Db(sqlx::Error::PoolTimedOut)),
+            ApiError::Internal
+        );
     }
 }
