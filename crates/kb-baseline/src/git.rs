@@ -24,7 +24,11 @@ use std::sync::OnceLock;
 use crate::error::Error;
 
 /// Options on every git call. They override whatever a config file says.
-const GIT_OPTIONS: [&str; 26] = [
+const GIT_OPTIONS: [&str; 30] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.commitGraph=false",
     "-c",
     "protocol.ext.allow=never",
     "-c",
@@ -113,18 +117,19 @@ impl Git {
     /// (a missing object would be fetched from its promisor remote, whose URL can name a program).
     fn refuse_unsafe_repository(&self) -> Result<(), Error> {
         let refuse = |why: &str| Error::new(self.repo.display(), why);
+        let mut common = PathBuf::new();
         for args in [
             ["rev-parse", "--path-format=absolute", "--absolute-git-dir"],
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
         ] {
             let out = self.run(&args, &[])?;
-            let inside = Path::new(out.trim_end_matches('\n'))
-                .canonicalize()
-                .is_ok_and(|dir| dir.starts_with(&self.repo));
-            if !inside {
-                return Err(refuse(
-                    "the repository's git directory is outside it; refusing to read it",
-                ));
+            match Path::new(out.trim_end_matches('\n')).canonicalize() {
+                Ok(dir) if dir.starts_with(&self.repo) => common = dir,
+                _ => {
+                    return Err(refuse(
+                        "the repository's git directory is outside it; refusing to read it",
+                    ));
+                }
             }
         }
         // Config is read with its includes, as git reads it.
@@ -135,13 +140,17 @@ impl Git {
             "--get-regexp",
             r"^remote\..*\.promisor$",
         ])?;
-        let pack = std::fs::read_dir(self.repo.join(".git/objects/pack")).is_ok_and(|dir| {
-            dir.into_iter().any(|entry| {
+        // The pack directory of the common directory (a `.git` file may point elsewhere inside
+        // the repository). Only a missing directory is no promisor pack; any other error refuses.
+        let pack = match std::fs::read_dir(common.join("objects/pack")) {
+            Ok(dir) => dir.into_iter().any(|entry| {
                 entry.map_or(true, |e| {
                     e.path().extension().is_some_and(|x| x == "promisor")
                 })
-            })
-        });
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        };
         if set || promisor || pack {
             return Err(refuse(
                 "the repository is a partial clone; refusing to read it",
@@ -329,6 +338,8 @@ mod tests {
         assert_eq!(env("GIT_ALLOW_PROTOCOL").as_deref(), Some(""));
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         for option in [
+            "core.fsmonitor=false",
+            "core.commitGraph=false",
             "log.showSignature=false",
             "protocol.ext.allow=never",
             "protocol.file.allow=never",
@@ -372,6 +383,17 @@ mod tests {
         let target = repo("target", &root);
         std::fs::create_dir_all(target.join(".git/objects/pack")).expect("pack dir");
         std::fs::write(target.join(".git/objects/pack/pack-1.promisor"), "").expect("promisor");
+        assert!(refusal(&target).contains("partial clone"));
+    }
+
+    #[test]
+    fn a_promisor_pack_behind_a_git_file_inside_the_repository_is_refused() {
+        let (_dir, root) = root();
+        let target = repo("target", &root);
+        std::fs::rename(target.join(".git"), target.join("gd")).expect("move git dir");
+        std::fs::write(target.join(".git"), "gitdir: gd\n").expect("gitfile");
+        std::fs::create_dir_all(target.join("gd/objects/pack")).expect("pack dir");
+        std::fs::write(target.join("gd/objects/pack/pack-1.promisor"), "").expect("promisor");
         assert!(refusal(&target).contains("partial clone"));
     }
 
