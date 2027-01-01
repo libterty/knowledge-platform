@@ -27,6 +27,7 @@ use std::time::Duration;
 use kb_contract::{ErrorCode, IngestResponse, IngestStatus};
 
 pub use batches::MAX_BATCH_BYTES;
+use batches::Reload;
 pub use client::{Client, Reply};
 pub use endpoint::Endpoint;
 pub use error::Error;
@@ -82,8 +83,11 @@ pub fn post_all(options: &Options) -> Result<Report, Error> {
     let total = batches.len();
     let mut report = Report::default();
     for batch in &batches {
+        // One batch in memory at a time: read again here, checked against the digest of the
+        // first read, and these are the bytes that are sent.
+        let bytes = load(batch, report.batches, total)?;
         let outcome = client
-            .post(&batch.bytes)
+            .post(&bytes)
             .map_err(|err| {
                 format!(
                     "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
@@ -104,6 +108,29 @@ pub fn post_all(options: &Options) -> Result<Report, Error> {
         }
     }
     Ok(report)
+}
+
+/// The bytes of `batch`, or an error that says whether to post the directory again or build it
+/// again. `accepted` of `total` batches were accepted before it.
+fn load(batch: &batches::Batch, accepted: usize, total: usize) -> Result<Vec<u8>, Error> {
+    let (err, hint) = match batch.load() {
+        Ok(bytes) => return Ok(bytes),
+        Err(Reload::Changed(err)) => (
+            err,
+            "the directory changed while it was being posted, so build it again with kb-graph before posting, instead of posting this directory again",
+        ),
+        Err(Reload::Unreadable(err)) => (
+            err,
+            "post the same directory again once the file can be read; if it was changed or removed, build it again with kb-graph instead",
+        ),
+    };
+    Err(Error::new(
+        &batch.name,
+        format!(
+            "{} ({accepted} of {total} batches were accepted before it; {hint})",
+            err.reason()
+        ),
+    ))
 }
 
 /// The answer to a batch of `items` items, or what went wrong.

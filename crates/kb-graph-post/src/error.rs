@@ -17,6 +17,13 @@ impl Error {
     }
 }
 
+impl Error {
+    /// Why, without where.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.location, self.reason)

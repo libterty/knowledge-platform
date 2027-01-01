@@ -1,12 +1,16 @@
 //! Reads the batch directory `kb-graph` wrote: `batch-0001.json`, `batch-0002.json`, ...
 //!
-//! Everything is read and checked against the contract before the first byte is sent, so a bad
-//! directory fails without posting half of it. The directory may have been copied from anywhere,
-//! so nothing but regular files named like a batch is accepted (no symlinks, no stray files), and
-//! each file is read up to the size the service accepts.
+//! Every file is read and checked against the contract before the first byte is sent, so a bad
+//! directory fails without posting half of it. Only the SHA-256 digest of each file is kept, so
+//! a run holds one batch in memory at a time: [`Batch::load`] reads the file again just before it
+//! is posted and refuses it if the bytes are not the ones that were checked. The directory may
+//! have been copied from anywhere, so nothing but regular files named like a batch is accepted
+//! (no symlinks, no stray files), and each file is read up to the size the service accepts.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 use kb_contract::IngestRequest;
 use kb_contract::schema_tag::decode;
@@ -16,11 +20,46 @@ use crate::error::Error;
 /// The service refuses a request body over 8 MiB with 413.
 pub const MAX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
 
+/// A batch file that passed the checks. It holds no content, only what identifies it.
 #[derive(Debug)]
 pub struct Batch {
     pub name: String,
-    pub bytes: Vec<u8>,
     pub items: usize,
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+/// Why [`Batch::load`] gave no bytes.
+#[derive(Debug)]
+pub enum Reload {
+    /// The file is not the one that was checked: other bytes, or over the size limit. Earlier
+    /// batches were sent from the old directory, so posting this one again would mix two builds.
+    Changed(Error),
+    /// The file could not be opened or read (it may be gone, or unreadable for now).
+    Unreadable(Error),
+}
+
+impl Batch {
+    /// The bytes of the file, read once, if they are the bytes that were checked. What is posted
+    /// must be these bytes, not a second read of the file.
+    ///
+    /// # Errors
+    /// [`Reload::Unreadable`] when the file cannot be read, [`Reload::Changed`] when it is over
+    /// the size limit or its bytes differ from the ones checked.
+    pub fn load(&self) -> Result<Vec<u8>, Reload> {
+        let bytes = read_capped(&self.path, &self.name).map_err(|err| match err {
+            Capped::Unreadable(err) => Reload::Unreadable(err),
+            Capped::TooLarge(err) => Reload::Changed(err),
+        })?;
+        if Sha256::digest(&bytes).as_slice() == self.digest {
+            Ok(bytes)
+        } else {
+            Err(Reload::Changed(Error::new(
+                &self.name,
+                "changed after it was checked; nothing of it was sent",
+            )))
+        }
+    }
 }
 
 /// The number in `batch-<digits>.json`.
@@ -64,16 +103,7 @@ pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
 
 fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
     let fail = |why: &dyn std::fmt::Display| Error::new(&name, why);
-    // Not followed if it is a symlink, and the type is checked on the handle.
-    let file = crate::open::regular_file(path, false)
-        .map_err(|err| fail(&format!("cannot be read as a regular file ({err})")))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BATCH_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|err| fail(&err))?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BATCH_BYTES) {
-        return Err(fail(&"is over 8 MiB, which the service refuses"));
-    }
+    let bytes = read_capped(path, &name)?;
     // The error of serde or the contract can repeat content, so it is not shown.
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|err| fail(&format!("is not JSON ({})", json_kind(&err))))?;
@@ -85,8 +115,41 @@ fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
     Ok(Batch {
         name,
         items: request.items.len(),
-        bytes,
+        path: path.to_owned(),
+        digest: Sha256::digest(&bytes).into(),
     })
+}
+
+/// The whole file, read at most up to the size the service accepts.
+enum Capped {
+    Unreadable(Error),
+    TooLarge(Error),
+}
+
+impl From<Capped> for Error {
+    fn from(capped: Capped) -> Self {
+        match capped {
+            Capped::Unreadable(err) | Capped::TooLarge(err) => err,
+        }
+    }
+}
+
+fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, Capped> {
+    let fail = |why: &dyn std::fmt::Display| Error::new(name, why);
+    // Not followed if it is a symlink, and the type is checked on the handle.
+    let file = crate::open::regular_file(path, false).map_err(|err| {
+        Capped::Unreadable(fail(&format!("cannot be read as a regular file ({err})")))
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BATCH_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| Capped::Unreadable(fail(&err)))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BATCH_BYTES) {
+        return Err(Capped::TooLarge(fail(
+            &"is over 8 MiB, which the service refuses",
+        )));
+    }
+    Ok(bytes)
 }
 
 /// What the service refuses although the contract allows it: PostgreSQL text cannot hold a NUL
