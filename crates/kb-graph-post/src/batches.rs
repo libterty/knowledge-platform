@@ -29,21 +29,35 @@ pub struct Batch {
     digest: [u8; 32],
 }
 
+/// Why [`Batch::load`] gave no bytes.
+#[derive(Debug)]
+pub enum Reload {
+    /// The file is not the one that was checked: other bytes, or over the size limit. Earlier
+    /// batches were sent from the old directory, so posting this one again would mix two builds.
+    Changed(Error),
+    /// The file could not be opened or read (it may be gone, or unreadable for now).
+    Unreadable(Error),
+}
+
 impl Batch {
     /// The bytes of the file, read once, if they are the bytes that were checked. What is posted
     /// must be these bytes, not a second read of the file.
     ///
     /// # Errors
-    /// The file cannot be read, is over the size limit, or changed after it was checked.
-    pub fn load(&self) -> Result<Vec<u8>, Error> {
-        let bytes = read_capped(&self.path, &self.name)?;
+    /// [`Reload::Unreadable`] when the file cannot be read, [`Reload::Changed`] when it is over
+    /// the size limit or its bytes differ from the ones checked.
+    pub fn load(&self) -> Result<Vec<u8>, Reload> {
+        let bytes = read_capped(&self.path, &self.name).map_err(|err| match err {
+            Capped::Unreadable(err) => Reload::Unreadable(err),
+            Capped::TooLarge(err) => Reload::Changed(err),
+        })?;
         if Sha256::digest(&bytes).as_slice() == self.digest {
             Ok(bytes)
         } else {
-            Err(Error::new(
+            Err(Reload::Changed(Error::new(
                 &self.name,
                 "changed after it was checked; nothing of it was sent",
-            ))
+            )))
         }
     }
 }
@@ -107,17 +121,33 @@ fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
 }
 
 /// The whole file, read at most up to the size the service accepts.
-fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, Error> {
+enum Capped {
+    Unreadable(Error),
+    TooLarge(Error),
+}
+
+impl From<Capped> for Error {
+    fn from(capped: Capped) -> Self {
+        match capped {
+            Capped::Unreadable(err) | Capped::TooLarge(err) => err,
+        }
+    }
+}
+
+fn read_capped(path: &Path, name: &str) -> Result<Vec<u8>, Capped> {
     let fail = |why: &dyn std::fmt::Display| Error::new(name, why);
     // Not followed if it is a symlink, and the type is checked on the handle.
-    let file = crate::open::regular_file(path, false)
-        .map_err(|err| fail(&format!("cannot be read as a regular file ({err})")))?;
+    let file = crate::open::regular_file(path, false).map_err(|err| {
+        Capped::Unreadable(fail(&format!("cannot be read as a regular file ({err})")))
+    })?;
     let mut bytes = Vec::new();
     file.take(MAX_BATCH_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|err| fail(&err))?;
+        .map_err(|err| Capped::Unreadable(fail(&err)))?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BATCH_BYTES) {
-        return Err(fail(&"is over 8 MiB, which the service refuses"));
+        return Err(Capped::TooLarge(fail(
+            &"is over 8 MiB, which the service refuses",
+        )));
     }
     Ok(bytes)
 }

@@ -377,6 +377,7 @@ fn a_batch_removed_after_validation_is_refused_and_nothing_after_it_is_posted() 
     });
     assert!(err.contains("batch-0002.json"), "{err}");
     assert!(err.contains("1 of 3 batches were accepted"), "{err}");
+    assert!(err.contains("once the file can be read"), "{err}");
     assert_eq!(seen.len(), 1);
 }
 
@@ -389,6 +390,7 @@ fn a_batch_grown_over_the_limit_after_validation_is_refused() {
     });
     assert!(err.contains("batch-0002.json"), "{err}");
     assert!(err.contains("8 MiB"), "{err}");
+    assert!(err.contains("build it again with kb-graph"), "{err}");
     assert_eq!(seen.len(), 1);
 }
 
