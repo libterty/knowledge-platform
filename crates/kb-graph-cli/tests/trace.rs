@@ -551,3 +551,39 @@ fn two_pull_requests_traced_at_the_same_time_share_nothing() {
     assert!(outputs.iter().all(|out| out.stderr.is_empty()));
     assert!(before == snapshot(&fixture.root), "a trace wrote a file");
 }
+
+#[test]
+fn a_changed_publisher_lists_its_subscribers_as_inferred_consumers() {
+    let fixture = Fixture::new();
+    fixture.write("src/lib.rs", "mod p;\nmod s;\n");
+    fixture.write(
+        "src/p.rs",
+        "pub fn create() {\n    bus.publish(\"order.created\");\n}\n",
+    );
+    fixture.write(
+        "src/s.rs",
+        "pub fn on_created() {\n    bus.subscribe(\"order.created\", h);\n}\npub fn dynamic(n: &str) {\n    bus.subscribe(n, h);\n}\n",
+    );
+    let base = fixture.commit();
+    fixture.write(
+        "src/p.rs",
+        "pub fn create() {\n    let x = 1;\n    bus.publish(\"order.created\");\n}\n",
+    );
+    let head = fixture.commit();
+    let out = fixture.binary(&base, &head).output().expect("kb-graph");
+    let trace = json(&out);
+    let create = symbol(&trace, "src/p.rs::create");
+    assert_eq!(
+        consumers(create, "consumers"),
+        ["1 src/s.rs::on_created src/s.rs:2"]
+    );
+    let hop = &create["consumers"][0];
+    assert_eq!(hop["resolution"], "inferred");
+    assert_eq!(hop["relation"], "subscribes");
+    assert_eq!(hop["consumes"]["id"], "event:order.created");
+    assert_eq!(create["possible"][0]["from"]["id"], "src/s.rs::dynamic");
+    assert_eq!(create["possible"][0]["resolution"], "unknown");
+    // Same bytes every time.
+    let again = fixture.binary(&base, &head).output().expect("kb-graph");
+    assert_eq!(out.stdout, again.stdout);
+}

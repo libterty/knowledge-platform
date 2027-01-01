@@ -15,7 +15,8 @@
 //! we follow. The initializer of a `const` or `static` is treated as a function body.
 
 use crate::bindings::{Bindings, identifiers};
-use crate::facts::{Call, Callee, DefKind, FileFacts, Lines, Origin, Use, unraw};
+use crate::event::{dynamic_is_unknown, literal_name, role_of};
+use crate::facts::{Call, Callee, DefKind, EventSite, FileFacts, Lines, Origin, Use, unraw};
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
 use std::num::NonZeroU32;
@@ -114,6 +115,16 @@ impl Walker<'_> {
                 };
             }
         }
+        let bindings = &self.bindings;
+        self.facts.events.retain(|event| match &event.call.callee {
+            // Only a single name can be a local binding; a longer path starts at a module or a
+            // crate. A glob or a macro in the function does not hide an event call.
+            Callee::Path(segs) => match segs.as_slice() {
+                [name] => !bindings.binds_local(event.call.fn_id, name),
+                _ => true,
+            },
+            Callee::Member { .. } => true,
+        });
         for used in &mut self.facts.uses {
             if used.fn_id.is_some() && self.bindings.shadows(used.fn_id, &used.path) {
                 used.opaque = true;
@@ -133,14 +144,14 @@ impl Walker<'_> {
     fn bind(&mut self, node: Option<Node>, ctx: usize) {
         let key = self.fn_key(ctx);
         for name in node.map(|n| identifiers(n, self.src)).unwrap_or_default() {
-            self.bindings.value(key, name);
+            self.bindings.local(key, name);
         }
     }
 
     /// A type, module or other item declared inside a function hides path heads too.
     fn bind_item(&mut self, node: Node, ctx: usize) {
         if let (Some(name), true) = (self.field_text(node, "name"), self.fn_key(ctx).is_some()) {
-            self.bindings.both(self.fn_key(ctx), name);
+            self.bindings.item(self.fn_key(ctx), name);
         }
     }
 
@@ -249,7 +260,7 @@ impl Walker<'_> {
             },
             other => other,
         };
-        self.facts.calls.push(Call {
+        let call = Call {
             scope: here.scope,
             fn_id: here.fn_id,
             impl_type: match here.impl_kind {
@@ -259,6 +270,40 @@ impl Walker<'_> {
             caller: here.caller,
             callee,
             lines: lines_of(node),
+        };
+        self.event_site(node, &call);
+        self.facts.calls.push(call);
+    }
+
+    /// A call of a name in the event lists. A macro never gets here: its arguments are not walked.
+    fn event_site(&mut self, node: Node, call: &Call) {
+        let last = match &call.callee {
+            Callee::Path(segs) => segs.last(),
+            Callee::Member { name } => Some(name),
+        };
+        let Some((last, role)) = last.and_then(|name| Some((name, role_of(name)?))) else {
+            return;
+        };
+        let mut cursor = node.walk();
+        let first = node.child_by_field_name("arguments").and_then(|args| {
+            args.named_children(&mut cursor)
+                .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+        });
+        // No argument names no event.
+        let Some(first) = first else {
+            return;
+        };
+        let name = matches!(first.kind(), "string_literal" | "raw_string_literal")
+            .then(|| literal_name(first.utf8_text(self.src).unwrap_or_default()))
+            .flatten()
+            .map(str::to_owned);
+        if name.is_none() && !dynamic_is_unknown(last) {
+            return;
+        }
+        self.facts.events.push(EventSite {
+            role,
+            call: call.clone(),
+            name,
         });
     }
 

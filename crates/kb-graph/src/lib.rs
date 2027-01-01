@@ -8,7 +8,8 @@
 //! name>`; `external` is a path that starts outside this crate (`reqwest::get`, `::log::info`);
 //! `name` is a name whose definition is unknown, including a path anchored in this crate that
 //! matches nothing (`charge` for `x.charge()`, `billing::charge` when `billing` exists but has
-//! no such function). Only `resolved` and `unknown` claims are made. The invariant: anything not
+//! no such function). `calls`, `imports` and `defines` are `resolved` or `unknown`; `publishes` and `subscribes`
+//! (`event.rs`) are `inferred` or `unknown`, never resolved. The invariant: anything not
 //! provably resolved is unknown. `defines` claims are always resolved and `imports` claims may
 //! resolve to a module, type or function. A `calls` claim is resolved only for a free function or
 //! an inherent method, when exactly one definition matches and no local binding, generic, macro
@@ -36,6 +37,7 @@ mod bindings;
 mod cache;
 mod claim;
 mod diff;
+mod event;
 mod facts;
 mod layout;
 mod link;
@@ -46,7 +48,7 @@ mod trace;
 mod use_tree;
 
 pub use cache::{CacheKey, ParseCache};
-pub use claim::{CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
+pub use claim::{CONFIDENCE_INFERRED, CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
 pub use diff::{FileChange, LineRange, changed_lines, changes_between};
 pub use parse::{Limits, MAX_AST_DEPTH, PARSE_TIMEOUT, ParseFailure};
 pub use shape::{Extent, ImplSpan, Shape};
@@ -62,7 +64,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 9;
+pub const CONFIG_VERSION: u32 = 12;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
