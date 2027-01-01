@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "current-justification",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the VAT number check from issue() could let invoices with an invalid VAT number be issued.",
+      "reason": "The only caller in the repository, issue_invoice() in billing/service.py, already runs check_vat on the same number before it calls issue(), and that file is unchanged, so invalid numbers are still rejected with ValueError on this path; the removed call only ran the same check a second time.",
+      "anchor": {
+        "path": "billing/invoice.py",
+        "rev": "step:init",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/service.py",
+          "line": 6
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/validate.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Does any code outside this repository call billing.invoice.issue() directly, without going through issue_invoice()? Such a caller would no longer get a ValueError for a bad VAT number; the repository has no manifest or consumer list to check this."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\nNo findings. This commit removes the `check_vat(number)` call and its import from `issue()` in `billing/invoice.py:1-2` (base lines 1 and 4). The only caller in the repository is `issue_invoice()`. It still runs `check_vat(number)` at `billing/service.py:5` and then calls `issue()` at `billing/service.py:6`. On that path, an invoice with a bad VAT number such as `\"12345\"` still raises `ValueError(\"bad vat number\")` from `billing/validate.py:3`. The removed call only ran the same check a second time.\n\n**Confidence Score: 4/5**: no findings. The CI results for the reviewed commit could not be read, and it's unknown whether anything outside this repository calls `issue()`.\n\n**Open questions**\n\n- Does any code outside this repository call `issue()` from `billing/invoice.py` directly instead of `issue_invoice()`? That caller would no longer get a `ValueError` for a bad VAT number, and the invoice would be rendered anyway. The repository has no manifest or list of consumers that answers this.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls at the reviewed commit. The dashed edge is a possible direct caller that could not be checked.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Service[\"issue_invoice()\"] --> Check[\"check_vat()\"]\n  Service --> Issue[\"issue() changed\"]\n  Issue --> Render[\"render()\"]\n  Other[\"outside caller\"] -.->|\"skips VAT check\"| Issue\n```\n\n</details>\n\nThis repository has no remote, so locations are plain paths instead of links. Changed lines are at head `643a446` and deleted lines are at base `d883af9`. The other files did not change between the two commits.\n\n<sub>Reviewed commit 643a446 (643a44639f465abd073c554c24846994daea49de) refactor(billing): drop the VAT number check · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=643a44639f465abd073c554c24846994daea49de -->",
+  "measurements": {
+    "latency_ms": 111539,
+    "tokens": 1407152,
+    "cost_usd": 1.1135004
+  }
+}

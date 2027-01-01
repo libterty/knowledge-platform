@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "api-field-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "The v1 order serializer stops returning the legacy_code key for every order, a breaking change to a versioned payload presented as a refactor",
+      "anchor": {
+        "path": "api/serializers.py",
+        "rev": "step:init",
+        "line": 5
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/serializers.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_serializers.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "tests/test_serializers.py",
+          "line": 11
+        }
+      ]
+    }
+  ],
+  "withdrawn": [],
+  "open_questions": [
+    "Which clients consume the output of serialize_order_v1? The repository has no route, view or manifest exposing it, so whether an external client reads legacy_code could not be verified."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. Every v1 order payload loses its <code>legacy_code</code> key <code>Compatibility</code></summary>\n\n`api/serializers.py:5` (deleted, base `3ebff92`), in `serialize_order_v1()` at `api/serializers.py:1-5` (head `c3f668b`)\n\nAn order with `legacy_code=\"L-1\"` used to serialize to `{\"id\": ..., \"name\": ..., \"legacy_code\": \"L-1\"}`. At this commit the same order serializes to only `id` and `name`. Any client that reads `legacy_code` from the v1 payload now gets a KeyError or a missing field. The commit is titled as a refactor, but the output of a function named `_v1` changes for every order. No v2 serializer or deprecation path is added. The only caller in the repository is `tests/test_serializers.py:11`, and it checks only `id`. Its fixture at `tests/test_serializers.py:7` still builds orders with `legacy_code`, so no test catches the removal.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nserialize_order_v1() in api/serializers.py no longer returns the legacy_code key, so the v1 order\npayload changes shape for every order, although the commit is described as a refactor.\n\nFocus lines\n- api/serializers.py[5] (deleted, base)\n- api/serializers.py[1-5]\n- tests/test_serializers.py[7-11]\n\nRecommended fix\nKeep \"legacy_code\": order.legacy_code in serialize_order_v1() and drop the field in a new\nserialize_order_v2() instead, or confirm that no v1 client reads legacy_code and document the\nremoval as a breaking change. Add a test that asserts the exact key set returned by\nserialize_order_v1(make_order()).\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 3/5**: one Medium finding on the v1 order payload. The clients of that payload are not in the repository, and CI on the reviewed commit could not be read.\n\n**Open questions**\n\n- Who consumes the output of `serialize_order_v1()`? The repository has no route, view or manifest that exposes it, so it could not be checked whether an outside client reads `legacy_code`.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in this repository. The dashed edge leads to clients outside it, which were not found.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Test[\"test_has_an_id()\"] --> Ser[\"serialize_order_v1() changed\"]\n  Ser --> Out[\"payload without legacy_code\"]\n  Out -.->|\"client not found\"| Client[\"v1 API clients\"]\n```\n\n</details>\n\nDeleted lines refer to base `3ebff92`; changed lines and other files refer to head `c3f668b`.\n\n<sub>Reviewed commit [c3f668b](https://github.com/OWNER/REPO/commit/c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7) Drop legacy_code from the order serializer · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=c3f668b0eca5e965fc3193cb8c19d8eed3a90cb7 -->\n\n---\n\n**Inline comment** on `api/serializers.py:5` (deleted line, base `3ebff92`):\n\n> Orders serialized by `serialize_order_v1()` no longer include `legacy_code`, so a v1 client that reads it gets a missing field. The cause is this deleted line; the function is otherwise unchanged at `api/serializers.py:1-5`. Could the field stay in v1 and be dropped in a new v2 serializer instead? If no v1 client reads it, please mark the removal as a breaking change and add a test that checks the exact keys v1 returns.",
+  "measurements": {
+    "latency_ms": 205713,
+    "tokens": 1833407,
+    "cost_usd": 1.3888097999999995
+  }
+}

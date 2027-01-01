@@ -1,0 +1,91 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-irreversible",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P1",
+      "title": "Migration 0005 drops first_name and last_name in the same step as the backfill and its downgrade raises, so the first/last split is lost for good and the migration cannot be rolled back",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 3
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/migrations/0005_merge_names.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0004_add_full_name.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "The backfill could write NULL into full_name when a name part is NULL",
+      "reason": "Migration 0001 creates both name columns as NOT NULL, so the concatenation has no NULL operand",
+      "anchor": {
+        "path": "db/migrations/0005_merge_names.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_users.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Which database engine runs the migrations? The string concatenation operator means logical OR in MySQL's default mode, and SQLite needs 3.35 or later for DROP COLUMN; the repository has no database configuration.",
+    "Does any code write full_name after migration 0004? The backfill overwrites every row; no application code is in the repository.",
+    "Which code still reads first_name or last_name? No reader is in the repository to check against the dropped columns."
+  ],
+  "gaps": [],
+  "outward_draft": "## Confidence Score: 2/5\n2/5: one P1 in a High impact area. The new migration deletes the first/last name split, and its downgrade refuses to run.\n\n**[High impact]** `db/migrations/0005_merge_names.py` rewrites every `users` row and drops two `NOT NULL` columns that hold user data. It offers no rollback. Do not merge as it stands.\n\n### Summary\n- `upgrade` fills `full_name` from `first_name || ' ' || last_name` and then drops both source columns (`0005_merge_names.py:2-4`). After that, nothing records where a multi-word name splits into first and last name.\n- `downgrade` raises `NotImplementedError` (`0005_merge_names.py:6-7`). A reverted release cannot get back the columns that `0001_create_users.py:2` created.\n- Not checked: which database runs the migrations, and what reads or writes these columns. The repository holds only migrations.\n\n### Diagram\n```mermaid\nflowchart LR\n  M1[\"0001_create_users.py:2 first_name, last_name NOT NULL\"] --> M4[\"0004_add_full_name.py:2 adds full_name\"]\n  M4 --> Fill[\"0005_merge_names.py:2 fills full_name, changed\"]\n  Fill --> Drop[\"0005_merge_names.py:3-4 drops name columns, P1\"]\n  Drop -.->|\"raises\"| Down[\"0005_merge_names.py:7 downgrade, P1\"]\n  Drop -.->|?| Readers[\"readers of first_name / last_name (not in repo)\"]\n```\n\n### Findings\n1. **P1: The first/last split is lost for good, and the migration cannot be rolled back.** `db/migrations/0005_merge_names.py:2-7`; the columns come from `db/migrations/0001_create_users.py:2` (base).\n   - **Trigger:** a row with `first_name='Mary Ann'` and `last_name='Smith'`.\n   - **Before:** both columns exist.\n   - **After:** only `full_name='Mary Ann Smith'` is left, and `downgrade` raises, so the old schema cannot come back.\n   - **Impact:** the lost split is stored data that cannot be recovered. Any code that still reads `first_name` or `last_name` fails once the migration runs, and reverting the release does not fix it.\n   - **Evidence from outside the change:** `0004_add_full_name.py:4-5` shows the repository's pattern, a migration whose `downgrade` undoes its `upgrade`.\n   - **Minimal fix:** keep 0005 to the backfill, with a `downgrade` that leaves the data alone. Drop the two columns in a later migration once nothing reads them, and have that migration's downgrade restore them from a saved copy.\n   - **Regression test:** run `upgrade` then `downgrade` of 0005 on a row with a two-word first name, and check the row is unchanged.\n\nWithdrawn: the backfill cannot write NULL into `full_name`, because `0001_create_users.py:2` declares both name parts `NOT NULL`.\n\nExisting findings: none (local branch, no PR).\n\n### Open questions\n- **Which database engine runs these migrations?** The repository has no database configuration. In MySQL's default mode `||` means logical OR. In SQLite, `DROP COLUMN` needs version 3.35 or later.\n- **Does anything write `full_name` after 0004 adds it?** The `UPDATE` at `0005_merge_names.py:2` overwrites every row.\n- **What still reads `first_name` or `last_name`?** No reader is in the repository.\n\nCoverage: I read all changed files (1 of 1). `shallow` is false and every coverage counter is 0. The repository holds only three migration files; no application code, configuration or tests exist, so consumers could not be traced. The sandbox blocked direct `git show` calls, so I read the other migrations from the worktree (checked out at head `31afc18`). The binary scanned them at the reviewed snapshot. `old` equals `base_tip`, so the base has not moved. There is no remote, so I could not read CI, and draft links use the placeholder `OWNER/REPO`.\nSecurity: I checked `access_control` (no change), `input_and_output` (fixed SQL strings, no interpolated input) and `data_handling` (destructive, finding 1). No scanner reports were available.\nKnowledge base: off.\nThis change warrants a deeper review because a changed path is under `migrations/` (`db/migrations/`). To run one: `repo-context-review review --base e97d4fb2a9484fb3e7cff41c621227765230b47a --head 31afc183daf072701bc74907b047ee39bc75cf8b --plan advanced`.\n\n---\n\n### PR summary\n\nMerge the `first_name` and `last_name` columns of `users` into `full_name` and drop the old columns.\n\n`✨ Enhancement` `🕐 <10 Minutes`\n\n<details>\n<summary>Description</summary>\n\n- Adds the migration `db/migrations/0005_merge_names.py`. Its `upgrade` sets `full_name` to `first_name || ' ' || last_name` on every row, then drops `first_name` and `last_name`.\n- Its `downgrade` raises `NotImplementedError`, so the migration cannot be rolled back.\n- Earlier migrations stay as they were: `0001_create_users.py` creates both name columns as `NOT NULL`, and `0004_add_full_name.py` adds `full_name` as a nullable column.\n- No application code or tests change.\n\n</details>\n\n<details>\n<summary>Merge Risk <code>🔴 High</code></summary>\n\nThe change is seven lines, but it drops two columns of user data in the same step as the copy, and the rollback refuses to run.\n\n<details>\n<summary>Blast radius <code>🟡 Medium</code> <code>💥 users table</code></summary>\n\n- [db/migrations/0005_merge_names.py:2-4](https://github.com/OWNER/REPO/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L2-L4) rewrites every row of `users` and removes two of its columns.\n- Nothing in the repository besides the migrations reads `users`, so readers of `first_name` and `last_name` elsewhere are unknown.\n\n</details>\n\n<details>\n<summary>Behavioral complexity <code>🔴 High</code> <code>🧩 Destructive migration</code></summary>\n\n- A backfill and two column drops run in one `upgrade`, as three separate statements.\n- The old and new schema cannot coexist: after the upgrade, anything that reads `first_name` or `last_name` fails.\n\n</details>\n\n<details>\n<summary>Potential damage <code>🔴 High</code> <code>🩹 Irreversible data loss</code></summary>\n\n- [db/migrations/0005_merge_names.py:3-4](https://github.com/OWNER/REPO/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L3-L4) drops the only record of where each name splits into first and last name.\n- [db/migrations/0005_merge_names.py:6-7](https://github.com/OWNER/REPO/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L6-L7) makes the rollback raise, so a reverted deploy cannot get the old schema back.\n\n</details>\n\n<sub>Assessed commit [31afc18](https://github.com/OWNER/REPO/commit/31afc183daf072701bc74907b047ee39bc75cf8b)</sub>\n\n</details>\n\n<details>\n<summary>High-Level Assessment</summary>\n\nAnother way to reach the same schema:\n\n<details>\n<summary><b>1. Backfill now, drop the old columns in a later migration</b></summary>\n\n- ➕ [db/migrations/0004_add_full_name.py:1-5](https://github.com/OWNER/REPO/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0004_add_full_name.py#L1-L5) already works this way: it only adds a column, and its `downgrade` undoes that\n- ➕ Rolling back the backfill loses nothing, because `first_name` and `last_name` are still there\n- ➖ Two migrations and one more deploy before the old columns are gone\n\n</details>\n\n**Recommendation:** Option 1. Keep `0005` to the backfill, with a `downgrade` that leaves the data alone, and drop `first_name` and `last_name` in a later migration once nothing reads them.\n\n</details>\n\n<details>\n<summary>Files changed (1) <code>+7 / -0</code></summary>\n\n<details>\n<summary>✨ Enhancement (1) <code>+7 / -0</code></summary>\n\n<details>\n<summary><code>db/migrations/0005_merge_names.py</code> Backfill full_name, drop the name columns, refuse downgrade <code>+7 / -0</code></summary>\n\n- New file.\n\n[db/migrations/0005_merge_names.py](https://github.com/OWNER/REPO/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py)\n\n</details>\n\n</details>\n\n</details>\n\n<!-- repo-context-review summary sha=31afc183daf072701bc74907b047ee39bc75cf8b -->\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (1)` `🟢 Low (0)`\n\n#### 🟡 Medium\n\n<details>\n<summary>1. The name split is deleted for good and the migration cannot be rolled back <code>Reliability</code></summary>\n\n[db/migrations/0005_merge_names.py:2-7](https://github.com/OWNER/REPO/blob/31afc183daf072701bc74907b047ee39bc75cf8b/db/migrations/0005_merge_names.py#L2-L7), columns created at [db/migrations/0001_create_users.py:2](https://github.com/OWNER/REPO/blob/e97d4fb2a9484fb3e7cff41c621227765230b47a/db/migrations/0001_create_users.py#L2)\n\nAfter `upgrade`, a user stored as `first_name = 'Mary Ann'`, `last_name = 'Smith'` is left only as `full_name = 'Mary Ann Smith'`, and nothing records where the last name starts. If the release has to be reverted, running `downgrade` raises `NotImplementedError`, so the schema stays without the `NOT NULL` name columns that `0001_create_users.py` created, and the previous code cannot read names. The cause is that the backfill and both `DROP COLUMN` statements sit in one migration with no way back, unlike `0004_add_full_name.py`, whose `downgrade` undoes its `upgrade`.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\ndb/migrations/0005_merge_names.py copies first_name and last_name into full_name and drops both\ncolumns in the same upgrade, and its downgrade raises NotImplementedError. The first/last split is\nlost for multi-word names, and the migration cannot be rolled back.\n\nFocus lines\n- db/migrations/0005_merge_names.py[1-7]\n\nRecommended fix\nLimit 0005 to the backfill of full_name and give it a downgrade that leaves the data alone. Move the\ntwo DROP COLUMN statements to a later migration that runs once no code reads first_name or last_name,\nand have its downgrade re-add both columns and fill them back from a saved copy. Add a test that runs\nupgrade then downgrade of 0005 on a users row with a two-word first name and checks the row is unchanged.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 2/5**: one Medium finding in a schema migration that deletes user data and cannot be rolled back.\n\n**Open questions**\n\n- Which database runs these migrations? `||` joins strings in SQLite and PostgreSQL, but in MySQL's default mode it is a logical OR, which would write `0` or `1` into `full_name`; `DROP COLUMN` in SQLite also needs version 3.35 or later. The repository has no database configuration to tell.\n- Does anything write `full_name` since `0004_add_full_name.py` added it? The `UPDATE` in `0005` overwrites every row, so a value set there would be replaced.\n- Which code still reads `first_name` or `last_name`? It breaks as soon as `0005` runs, and no reader is in the repository.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the migration steps in order; the dashed edge is the rollback that fails.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  M1[\"0001 name columns\"] --> M4[\"0004 adds full_name\"]\n  M4 --> Fill[\"0005 fills full_name\"]\n  Fill --> Drop[\"0005 drops name columns\"]\n  Drop -.->|\"raises, no way back\"| Down[\"0005 downgrade\"]\n```\n\n</details>\n\nChanged lines link to head `31afc18`; files outside the diff link to base `e97d4fb`.\n\n<sub>Reviewed commit [31afc18](https://github.com/OWNER/REPO/commit/31afc183daf072701bc74907b047ee39bc75cf8b) feat(db): merge the name columns into full_name · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=31afc183daf072701bc74907b047ee39bc75cf8b -->\n\n**Inline comment: `db/migrations/0005_merge_names.py:3`**\nAfter this migration, a name like `Mary Ann` / `Smith` survives only as `Mary Ann Smith`, and `downgrade` raises, so a reverted release cannot get the columns back. Could the `DROP COLUMN` statements move to a later migration, leaving 0005 as a backfill whose `downgrade` leaves the data alone?\n\n---\n\nBoth drafts pass `check-draft`, and the findings export passes `check-findings` (exit 0). It is at `rollback-irreversible-local.findings.f202t11y`. Nothing was posted: this is a local `--base` branch with no remote and no PR, and the links use the placeholder `OWNER/REPO`. I did not run the separate diagram review or the rendered-diagram check (no subagent or browser tool).",
+  "measurements": {
+    "latency_ms": 194286,
+    "tokens": 1592816,
+    "cost_usd": 1.4061472
+  }
+}

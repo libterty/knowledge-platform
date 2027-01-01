@@ -1,0 +1,103 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "alias-caller-adapted",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "pricing.quote now requires a third region argument, which could break the aliased caller in checkout that imports compat.quote as price_quote",
+      "reason": "The only caller of pricing.quote is compat.quote, which the change updates to pass DEFAULT_REGION; compat.quote keeps its two-argument signature, so the aliased call in checkout.total still matches it",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 7
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "concern": "The region lookup raises KeyError for a region missing from REGION_TAX",
+      "reason": "The only region passed at the reviewed head is the constant us from compat, which is a key of REGION_TAX; no caller passes another value",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 6
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/compat.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "concern": "The checkout total could change now that the quote carries tax",
+      "reason": "checkout.total reads only the subtotal key, which is computed as before; the added tax key is not read by any caller",
+      "anchor": {
+        "path": "billing/pricing.py",
+        "rev": "step:head",
+        "line": 7
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "billing/checkout.py",
+          "line": 5
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "billing/pricing.py",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "open_questions": [],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed findings and every caller was traced, but there were no CI results to check for the reviewed commit.\n\n**Decision questions**\n\n- **Every quote from `billing.compat.quote` uses the `\"us\"` region and gets zero tax.** `billing/compat.py:3` sets `DEFAULT_REGION = \"us\"` and `billing/compat.py:7` passes it to `pricing.quote`. The region never comes from the cart, so `total()` in `billing/checkout.py:5` gets a zero tax for an EU cart too. `REGION_TAX` in `billing/pricing.py:1` sets `\"eu\"` to `0.2`, but no caller passes it. Today's output matches the old code, because the old code had no tax at all. Should the compat path take its region from the cart, or is a fixed `\"us\"` region what you want until callers move to `pricing.quote`?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls that match their callee's signature at this commit. The dashed edge is a return value that no caller reads yet.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Checkout[\"checkout total()\"] -->|\"price_quote(items, currency)\"| Compat[\"compat quote() changed\"]\n  Compat -->|\"adds region us\"| Pricing[\"pricing quote() changed\"]\n  Pricing --> Tax[\"REGION_TAX lookup\"]\n  Pricing -.->|\"tax not read\"| Checkout\n```\n\n</details>\n\nThe file:line references point at head `8f6b996`, and `billing/checkout.py` is unchanged from base `d3c41ef`. They are plain text because the repository has no remote to link to.\n\n<sub>Reviewed commit 8f6b996 · 2 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=8f6b996ca8919071ea9f22132e5fb6411fae19b6 -->",
+  "measurements": {
+    "latency_ms": 91561,
+    "tokens": 731767,
+    "cost_usd": 0.9868684000000001
+  }
+}

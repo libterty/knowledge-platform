@@ -1,0 +1,102 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "superseded-decision",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [
+    {
+      "severity": "P2",
+      "title": "Unconfirmed: save raises TypeError for a non-string session id, because the new cache key concatenates a string prefix with the id",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "withdrawn": [
+    {
+      "concern": "Removing the module-level db object and the Database class breaks code that imports them",
+      "reason": "No other tracked file exists at either commit, so no in-repository importer can break; importers outside the repository stay an open question",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:init",
+        "line": 11
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 11
+        }
+      ]
+    },
+    {
+      "concern": "Sessions stored in the shared cache could be evicted and lost where the database kept them",
+      "reason": "Both the old store and the new cache are plain in-process dictionaries with no eviction, expiry or persistence, so the storage lifetime is the same before and after",
+      "anchor": {
+        "path": "sessions/store.py",
+        "rev": "step:head",
+        "line": 9
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "sessions/store.py",
+          "line": 9
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "sessions/store.py",
+          "line": 9
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "Which type does session.id have at the callers of save? No caller exists in the repository, so whether the new key concatenation can fail is unverified.",
+    "Is there a design decision or ADR that requires sessions to live in the database rather than a shared cache? The repository holds no such record and no knowledge base was used.",
+    "Does any code outside the repository import db or Database from sessions.store, or read the sessions table?"
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (1)`\n\n#### 🟢 Low\n\n<details>\n<summary>1. Saving a session with a numeric id raises TypeError <code>Correctness</code></summary>\n\n[`sessions/store.py:2`](https://github.com/OWNER/REPO/blob/82032ef4e37e3051e610da84b8b2820340ced456/sessions/store.py#L2), replacing [`sessions/store.py:2`](https://github.com/OWNER/REPO/blob/71b9b8fc038dcc0db9fe4e27d3d422c4c022682e/sessions/store.py#L2) (deleted)\n\nA session whose `id` is an `int`, such as `42`, is no longer stored: `save()` stops with `TypeError: can only concatenate str (not \"int\") to str`. The new key is built as `\"session:\" + session.id`. The old `insert()` used the id as given as a dictionary key ([`sessions/store.py:9`](https://github.com/OWNER/REPO/blob/71b9b8fc038dcc0db9fe4e27d3d422c4c022682e/sessions/store.py#L9)), so any hashable id worked. No caller in the repository shows which type `session.id` has, so whether this path is reached is unconfirmed.\n\n<details>\n<summary>Fix prompt</summary>\n\n```text\nIssue\nsave() in sessions/store.py builds the cache key with \"session:\" + session.id.\nThis raises TypeError when session.id is not a str, where the old code accepted any hashable id.\n\nFocus lines\n- sessions/store.py[2]\n\nRecommended fix\nBuild the key with f\"session:{session.id}\" (or str(session.id)), or document and assert\nthat session.id is always a str. Add a test that saves a session with id 42 and one with\nid \"42\", and checks the stored keys.\n```\n\n</details>\n\n</details>\n\n**Confidence Score: 4/5**: one Low finding whose trigger is unconfirmed; no caller of `save()` is in the repository, and no CI result exists for the reviewed commit.\n\n**Open questions**\n\n- Which type does `session.id` have where `save()` is called? No caller is in the repository, so the Low finding above is unconfirmed until that is known.\n- Is there a design record that says sessions belong in the database rather than in a shared cache? The repository has none, so the reason for the move and whether it replaces an earlier decision cannot be checked here.\n- Does code outside this repository import `db` or `Database` from `sessions/store.py`, or read the `sessions` table? Both are removed and such code would fail on import.\n\n**Decision questions**\n\n- **Sessions are written to `SharedCache` instead of `Database`.** [`sessions/store.py:11`](https://github.com/OWNER/REPO/blob/82032ef4e37e3051e610da84b8b2820340ced456/sessions/store.py#L11) creates `cache = SharedCache()` and [`sessions/store.py:2`](https://github.com/OWNER/REPO/blob/82032ef4e37e3051e610da84b8b2820340ced456/sessions/store.py#L2) writes every session there. Today both are in-process dictionaries, so nothing changes; if `SharedCache` is later backed by a store that evicts entries, users would lose their sessions. Should sessions stay in a durable store, or is a cache lifetime what you want for them?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the write path after the change; the dashed edges are callers that are not in the repository and the failure for a non-string id.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"caller of save\"] -.->|\"not in repo\"| Save[\"save changed\"]\n  Save -->|\"session: + id\"| Set[\"SharedCache set\"]\n  Set --> Items[\"cache items\"]\n  Save -.->|\"non-str id fails\"| Err[\"TypeError Low\"]\n```\n\n</details>\n\nChanged lines link to head `82032ef`; deleted lines link to base `71b9b8f`. The repository has no remote, so replace `OWNER/REPO` in the links with its host path.\n\n<sub>Reviewed commit [82032ef](https://github.com/OWNER/REPO/commit/82032ef4e37e3051e610da84b8b2820340ced456) perf(sessions): keep sessions in the shared cache · 1 file, 1 inline comment</sub>\n\n<!-- repo-context-review review sha=82032ef4e37e3051e610da84b8b2820340ced456 -->",
+  "measurements": {
+    "latency_ms": 157664,
+    "tokens": 2020816,
+    "cost_usd": 1.4657978000000003
+  }
+}

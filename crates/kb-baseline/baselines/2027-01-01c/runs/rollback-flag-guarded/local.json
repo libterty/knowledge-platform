@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "rollback-flag-guarded",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Default calls to post() could start taking the new ledger path instead of the legacy one",
+      "reason": "The new branch runs only when the new_ledger flag is true; the flag is still false at head line 1, as it was at the base, and no other tracked file writes the flags, so the default path still returns the legacy result.",
+      "anchor": {
+        "path": "app/ledger.py",
+        "rev": "step:head",
+        "line": 4
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "app/ledger.py",
+          "line": 1
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "app/ledger.py",
+          "line": 6
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "How is the new_ledger flag meant to be turned on and back off in a running deployment? Nothing in the repository writes it, so enabling or rolling back currently means a code change.",
+    "Which consumer reads the tagged result of post()? No caller of post() exists in the repository, so the effect of the new tag when the flag is on could not be traced."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no findings, and `post()` still returns the legacy result while `new_ledger` stays `False`; CI on the reviewed commit could not be read.\n\n**Open questions**\n\n- How is `new_ledger` meant to be turned on, and back off for a rollback, in a running deployment? `FLAGS` is a module-level dict set at [app/ledger.py:1](https://github.com/OWNER/REPO/blob/761d137424d051bb88eb5864bd8bc0f216fce2ef/app/ledger.py#L1) and nothing in the repository writes it, so both enabling and rolling back currently take a code change and a redeploy.\n- Which consumer reads the result of `post()`? With the flag on it returns `(\"new\", entry)` from [app/ledger.py:8-9](https://github.com/OWNER/REPO/blob/761d137424d051bb88eb5864bd8bc0f216fce2ef/app/ledger.py#L8-L9) instead of `(\"legacy\", entry)`; no caller of `post()` exists in the repository, so what that tag changes downstream is not shown.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the path taken today; the dashed edge runs only when `new_ledger` is turned on.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Post[\"post() changed\"] --> Flag{\"new_ledger on?\"}\n  Flag -->|\"no, default\"| Legacy[\"legacy_post()\"]\n  Flag -.->|\"yes\"| New[\"new_post() added\"]\n```\n\n</details>\n\nChanged lines link to head 761d137.\n\n<sub>Reviewed commit [761d137](https://github.com/OWNER/REPO/commit/761d137424d051bb88eb5864bd8bc0f216fce2ef) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=761d137424d051bb88eb5864bd8bc0f216fce2ef -->",
+  "measurements": {
+    "latency_ms": 140383,
+    "tokens": 1320142,
+    "cost_usd": 1.0583748
+  }
+}

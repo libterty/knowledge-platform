@@ -1,0 +1,59 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "permission-in-middleware",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Removing the can_read check from get_document could let the documents route return a body to a user without read access.",
+      "reason": "The only caller of get_document in the repository at head is the /documents route, which registers it wrapped in require_reader; the wrapper runs the same can_read check and raises the same PermissionError with the document id before calling the handler. At the base no caller of get_document existed in the repository.",
+      "anchor": {
+        "path": "api/documents.py",
+        "rev": "step:init",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/routes.py",
+          "line": 4
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 3
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "api/middleware.py",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "get_document no longer checks read access itself. Does any code outside this repository import api.documents.get_document and call it directly? The repository has no manifest or packaging file, so its consumers could not be listed; a direct caller would now return document bodies without the read check."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; no CI result exists for the reviewed commit, and callers of `get_document` outside this repository could not be listed.\n\n**Open questions**\n\n- `get_document` in `api/documents.py:1` no longer checks read access itself. The check now lives only in `require_reader` (`api/middleware.py:3-4`), and the `/documents` route at `api/routes.py:4` is the one place that wraps it. Does any code outside this repository import `get_document` from `api/documents.py` and call it directly? The repository has no manifest or packaging file to tell. Such a caller would now get `doc.body` for a user whose `user.can_read(doc)` is false, where before it got `PermissionError`.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are calls in this change; the dashed edge is a direct caller that may exist outside the repository.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Route[\"/documents route (new)\"] --> Guard[\"require_reader (new)\"]\n  Guard -->|\"can_read false\"| Deny[\"PermissionError\"]\n  Guard -->|\"can_read true\"| Handler[\"get_document (check removed)\"]\n  Outside[\"direct caller elsewhere\"] -.->|\"no read check now\"| Handler\n```\n\n</details>\n\nThe repository has no remote, so locations are plain paths and the commit link uses an `OWNER/REPO` placeholder: changed lines are at head `11f310e`, the deleted check at base `54626aa`.\n\n<sub>Reviewed commit [11f310e](https://github.com/OWNER/REPO/commit/11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0) refactor(api): check read access in the middleware · 3 files, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=11f310e9a8d6e69d1ca192bcb47ca9663d7aecf0 -->",
+  "measurements": {
+    "latency_ms": 143015,
+    "tokens": 1595751,
+    "cost_usd": 1.1353303999999997
+  }
+}

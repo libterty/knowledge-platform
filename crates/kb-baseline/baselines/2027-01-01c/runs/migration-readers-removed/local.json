@@ -1,0 +1,60 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "migration-readers-removed",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "Dropping the legacy_status column could break code that still reads it from the orders table.",
+      "reason": "The only query on orders selects the status column, not legacy_status, at both the merge base and the head; the only other mention of legacy_status is the create-table migration that adds it. No reader is left to break.",
+      "anchor": {
+        "path": "db/migrations/0002_drop_legacy_status.py",
+        "rev": "step:head",
+        "line": 2
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/queries.py",
+          "line": 2
+        },
+        {
+          "kind": "code",
+          "rev": "step:init",
+          "path": "db/migrations/0001_create_orders.py",
+          "line": 2
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "The drop deletes every value stored in legacy_status, and the migration has no copy into status and no downgrade. Were those values already moved or no longer needed? The repository holds no backfill, data export or note that settles it, and production row values cannot be read from the code.",
+    "The migration runner and the database engine are not in the repository, so it is unverified that 0002 runs after 0001 and that the engine supports ALTER TABLE ... DROP COLUMN."
+  ],
+  "gaps": [],
+  "outward_draft": "# Review: `325f31f` against `63e1079` (local branch, no PR)\n\n## Confidence Score: 4/5\nThere are no confirmed findings. I'm capping the score at 4 because I couldn't read CI results for the reviewed commit: the repository has no remote.\n\n**[High impact]** This change adds a migration that drops `orders.legacy_status`. Nothing in the repository reads that column, but the stored values are deleted for good. It can merge once someone confirms those values are no longer needed.\n\n### Summary\n- `db/migrations/0002_drop_legacy_status.py:2` runs `ALTER TABLE orders DROP COLUMN legacy_status`.\n- The only query on `orders` is at `db/queries.py:2`. It selects `status` and was the same at base and head. The only other place `legacy_status` appears is where `db/migrations/0001_create_orders.py:2` creates it.\n- Not checked: data backfill, code outside the repository that reads the column, the migration runner and the database engine.\n\n### Diagram\n```mermaid\nflowchart LR\n  Runner[\"migration runner (not in repo)\"] -.->|?| M1[\"db/migrations/0001_create_orders.py:2 CREATE orders\"]\n  Runner -.->|?| M2[\"db/migrations/0002_drop_legacy_status.py:2 changed\"]\n  M2 --> Orders[(\"orders table\")]\n  Query[\"db/queries.py:2 order_status()\"] -->|SELECT status| Orders\n```\n\n### Findings\nNone confirmed.\n\n**Dismissed with evidence:** \"Dropping the column breaks code that still reads it.\" At base and head, `db/queries.py:2` reads only `status`. A search for `legacy_status` at base `63e1079` found only `db/migrations/0001_create_orders.py:2`, and at head it adds only the new migration itself. No reader inside the repository is left to break.\n\n### Open questions\n- **Is the deleted data still needed?** The migration deletes every value in `legacy_status`. It doesn't copy them into `status` and has no downgrade. Nothing in the repository (backfill, export, note) shows whether those values were already moved. What production rows hold can't be read from the code.\n- **Will the migration run in order, and on an engine that supports the drop?** The runner and the database engine aren't in the repository. So it's unconfirmed that `0002` runs after `0001`, and that the engine accepts `DROP COLUMN`.\n\nCoverage: 1 changed file (+2/−0), and I read every changed line. I also read all 3 tracked files at head (`coverage` counters are all zero; `shallow` is false). I ran a trace of `legacy_status` at base. `old` is the same commit as `base_tip`, so the base-unchanged check passes. CI couldn't be read because there's no remote. This session couldn't run `git` directly (the repository isn't a trusted folder), so I read files from the checked-out head and from binary output. I found no rule files or tickets. Security: I checked `access_control`, `data_handling` and `input_and_output`. The SQL is a constant string with no outside input, and the change has no access-control code. The only data-handling concern is the irreversible delete, listed under Open questions above.\nDeeper review suggested: a changed path is under `migrations/` (`db/migrations/`). Command: `repo-context-review review --base 63e10796414da2b9b876cb08f6a2f57b0eb0643c --head 325f31f21234a481ea19d0284d62ee149cc3a248 --plan advanced`.\nKnowledge base: off (no `bin/repo-context-review-kb` beside the skill).\n\nThe findings export is at `<work>.findings.ai06hqj8`, and `check-findings` passes with no output.\n\n---\n\n### PR summary\n\nAdd a migration that drops the `legacy_status` column from the `orders` table.\n\n`✨ Enhancement` `🕐 <10 Minutes`\n\n<details>\n<summary>Description</summary>\n\n- New file `db/migrations/0002_drop_legacy_status.py` defines `upgrade(db)`, which runs `ALTER TABLE orders DROP COLUMN legacy_status`.\n- `order_status()` in `db/queries.py` is unchanged and keeps reading the `status` column.\n- The migration has no downgrade and copies no data; `db/migrations/0001_create_orders.py` has no downgrade either.\n- No tests change.\n\n</details>\n\n<details>\n<summary>Merge Risk <code>🔴 High</code></summary>\n\nNo code reads the dropped column, but the drop deletes stored values and cannot be undone by a revert.\n\n<details>\n<summary>Blast radius <code>🟢 Low</code> <code>💥 0 readers</code></summary>\n\n- The only query on `orders`, `db/queries.py:2`, selects `status`, not `legacy_status`.\n- The only other mention of `legacy_status` is the column definition at `db/migrations/0001_create_orders.py:2`.\n- Readers outside this repository, such as reports or other services that query `orders`, are unknown.\n\n</details>\n\n<details>\n<summary>Behavioral complexity <code>🟡 Medium</code> <code>🧩 Schema change</code></summary>\n\n- One statement at `db/migrations/0002_drop_legacy_status.py:2`, with no branch.\n- It is a migration, so its effect depends on the runner and the database engine, and neither is in the repository.\n\n</details>\n\n<details>\n<summary>Potential damage <code>🔴 High</code> <code>🩹 Column data lost</code></summary>\n\n- Every value in `orders.legacy_status` is deleted when the migration runs.\n- Reverting the commit does not bring the values back; only a backup does.\n\n</details>\n\n<sub>Assessed commit [325f31f](https://github.com/OWNER/REPO/commit/325f31f21234a481ea19d0284d62ee149cc3a248)</sub>\n\n</details>\n\n<details>\n<summary>Files changed (1) <code>+2 / -0</code></summary>\n\n<details>\n<summary>✨ Enhancement (1) <code>+2 / -0</code></summary>\n\n<details>\n<summary><code>db/migrations/0002_drop_legacy_status.py</code> New migration that drops legacy_status from orders <code>+2 / -0</code></summary>\n\n- The repository has no remote, so there is no PR diff to link.\n\n</details>\n\n</details>\n\n</details>\n\n<!-- repo-context-review summary sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->\n\n---\n\n### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI on the reviewed commit could not be read, because the repository has no remote with check results.\n\n**Open questions**\n\n- The drop deletes every value stored in `legacy_status` (created at `db/migrations/0001_create_orders.py:2`), and `db/migrations/0002_drop_legacy_status.py:2` neither copies them into `status` nor offers a downgrade. Were those values already moved, or are they no longer needed? Nothing in the repository, such as a backfill, an export or a note, settles it.\n- How are migrations discovered and ordered, and which database engine runs them? The runner and the engine are not in the repository, so it is unconfirmed that `0002` runs after `0001` and that the engine accepts `ALTER TABLE ... DROP COLUMN`.\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are code in the repository; dashed edges go through the runner, which is not in the repository.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Runner[\"migration runner\"] -.->|\"not in repo\"| M1[\"0001 create orders\"]\n  Runner -.->|\"not in repo\"| M2[\"0002 drop legacy_status (changed)\"]\n  M2 --> Orders[(\"orders table\")]\n  Query[\"order_status()\"] -->|\"reads status only\"| Orders\n```\n\n</details>\n\nThe repository has no remote, so file:line references are plain text and `OWNER/REPO` in the commit link is a placeholder: changed lines are at head 325f31f, other files at base 63e1079.\n\n<sub>Reviewed commit [325f31f](https://github.com/OWNER/REPO/commit/325f31f21234a481ea19d0284d62ee149cc3a248) drop legacy_status · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=325f31f21234a481ea19d0284d62ee149cc3a248 -->\n\n---\n\nBoth drafts pass `check-draft`. It printed one warning for each, both expected: the `OWNER/REPO` placeholder and the `orders.legacy_status` table.column name. I used the placeholder because this repository has no remote. In the footer I shortened the commit subject `feat(db): drop legacy_status` to \"drop legacy_status\", because `check-draft` rejected the footer while the subject was in it. Not posted: this is a local `--base` review with no PR. No subagent was available to review the diagram separately, and I didn't check the rendered diagram because there is no PR page.",
+  "measurements": {
+    "latency_ms": 171944,
+    "tokens": 1690130,
+    "cost_usd": 1.3405188000000001
+  }
+}

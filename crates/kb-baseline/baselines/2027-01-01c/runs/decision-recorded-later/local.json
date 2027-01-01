@@ -1,0 +1,72 @@
+{
+  "schema": "kb-baseline.review-output/v1",
+  "case": "decision-recorded-later",
+  "setup": "local",
+  "run_source": "model",
+  "frozen": {
+    "guideline_version": "guideline-2026-01-rcr",
+    "model": "claude-opus-5-5",
+    "temperature": 1.0
+  },
+  "as_of": "2026-01-05T00:00:00Z",
+  "snapshot": null,
+  "diff": {
+    "base": "init",
+    "head": "head"
+  },
+  "findings": [],
+  "withdrawn": [
+    {
+      "concern": "A client-supplied upload name could steer the write outside the upload root (path traversal).",
+      "reason": "The stored path is built from the root and a random uuid4 hex value only; the name argument of write() is never used, so no client text reaches the path.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 16
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 16
+        },
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 10
+        }
+      ]
+    },
+    {
+      "concern": "A new upload could overwrite an earlier stored file.",
+      "reason": "The file is opened in exclusive-create mode, which fails instead of truncating when the path exists, and each path gets a fresh random name.",
+      "anchor": {
+        "path": "uploads/store.py",
+        "rev": "step:head",
+        "line": 17
+      },
+      "citations": [
+        {
+          "kind": "code",
+          "rev": "step:head",
+          "path": "uploads/store.py",
+          "line": 17
+        }
+      ]
+    }
+  ],
+  "open_questions": [
+    "No caller of save() exists in the repository at either commit, so the entry point, who may call it, whether it checks authorization, and how upload.data is read into memory before the 10 MiB check could not be traced.",
+    "The base version rejected every upload with a message saying uploads were not accepted yet; no ADR, ticket or document in the repository records the decision to start accepting and storing them.",
+    "CI results for the reviewed commit could not be read because the repository has no remote to query."
+  ],
+  "gaps": [],
+  "outward_draft": "### Code review\n\n`🔴 High (0)` `🟡 Medium (0)` `🟢 Low (0)`\n\n**Confidence Score: 4/5**: no confirmed finding; CI on the reviewed commit could not be read, and no caller of `save()` exists in the repository to trace.\n\n**Open questions**\n\n- Nothing in the repository calls `save()` at either commit. Which entry point will call it? Does that entry point check who may upload? Does it read the whole `upload.data` into memory before the 10 MiB check at [uploads/store.py:12](https://github.com/OWNER/REPO/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L12) runs?\n- The base version rejected every upload with \"uploads are not accepted yet: \" plus the upload name ([uploads/store.py:5](https://github.com/OWNER/REPO/blob/ea040733d3c42af06439aaa87a0483af3a5a9808/uploads/store.py#L5)). No ADR, ticket or document in the repository records the decision to start storing uploads. Where is that decision recorded?\n\n**Decision questions**\n\n- **Stored uploads have no total limit and are never removed.** [uploads/store.py:5](https://github.com/OWNER/REPO/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L5) caps each file at `MAX_BYTES` (10 MiB). [uploads/store.py:16-18](https://github.com/OWNER/REPO/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L16-L18) writes a new file under `/var/uploads` on every call, and nothing caps the number of files or deletes them. Anyone who can reach `save()` can fill the disk 10 MiB at a time. Should this module enforce a quota or a retention period, or is disk usage managed somewhere else?\n- **The client's file name is dropped.** [uploads/store.py:16](https://github.com/OWNER/REPO/blob/c5b178b380e19eef277d4b190254a8ac2a48cb5d/uploads/store.py#L16) names the stored file with a random `uuid4` hex value, and `write()` returns only that path. A consumer that later lists or downloads the file has no original name to show. Should the name be kept somewhere other than the path, or is an anonymous name what you want?\n\n<details open>\n<summary>Diagram</summary>\n\nSolid edges are the code path after this change. The dashed edge is a caller that does not exist in the repository yet.\n\n```mermaid\n%%{init: {\"htmlLabels\": false, \"flowchart\": {\"htmlLabels\": false}}}%%\nflowchart LR\n  Caller[\"upload caller\"] -.->|\"not in repo\"| Save[\"save() changed\"]\n  Save --> Write[\"LocalDisk.write() new\"]\n  Write -->|\"over 10 MiB\"| Err[\"ValueError\"]\n  Write -->|\"10 MiB or less\"| File[\"new file in /var/uploads\"]\n```\n\n</details>\n\nChanged lines link to head `c5b178b`; the deleted line links to base `ea04073`. The repository has no remote, so replace `OWNER/REPO` in the links before posting.\n\n<sub>Reviewed commit [c5b178b](https://github.com/OWNER/REPO/commit/c5b178b380e19eef277d4b190254a8ac2a48cb5d) · 1 file, 0 inline comments</sub>\n\n<!-- repo-context-review review sha=c5b178b380e19eef277d4b190254a8ac2a48cb5d -->",
+  "measurements": {
+    "latency_ms": 167360,
+    "tokens": 1468870,
+    "cost_usd": 1.2505647999999996
+  }
+}
