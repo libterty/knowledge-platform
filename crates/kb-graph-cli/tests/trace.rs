@@ -473,3 +473,81 @@ fn a_changed_symlink_and_an_oversized_depth_are_not_silent() {
         .expect("kb-graph");
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// Every file under `dir` with its bytes, so a run can be shown to have written nothing.
+fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).expect("read"));
+            }
+        }
+    }
+    files
+}
+
+fn symbol_ids(trace: &Value) -> Vec<String> {
+    trace["changed_symbols"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|s| s["symbol"].as_str().expect("id").to_owned())
+        .collect()
+}
+
+/// #7, criterion 3: two pull requests on one repository, traced at the same time, do not touch
+/// each other. Each trace is what it is when run alone, names only its own head, and no run
+/// writes anything: not into the repository, not beside it.
+#[test]
+fn two_pull_requests_traced_at_the_same_time_share_nothing() {
+    let fixture = Fixture::new();
+    let base = fixture.chain(A);
+    fixture.git(&["checkout", "-q", "-b", "pr-one"]);
+    fixture.write("src/a.rs", A_CHANGED);
+    let one = fixture.commit();
+    fixture.git(&["checkout", "-q", &base]);
+    fixture.git(&["checkout", "-q", "-b", "pr-two"]);
+    fixture.write(
+        "src/b.rs",
+        "pub fn mid() {\n    crate::a::leaf();\n    let y = 1;\n}\n",
+    );
+    fixture.write("src/only_two.rs", "pub fn extra() {}\n");
+    let two = fixture.commit();
+
+    let before = snapshot(&fixture.root);
+    let alone_one = fixture.binary(&base, &one).output().expect("kb-graph");
+    let alone_two = fixture.binary(&base, &two).output().expect("kb-graph");
+    let children: Vec<_> = (0..4)
+        .flat_map(|_| [&one, &two])
+        .map(|head| {
+            fixture
+                .binary(&base, head)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn")
+        })
+        .collect();
+    let outputs: Vec<Output> = children
+        .into_iter()
+        .map(|child| child.wait_with_output().expect("wait"))
+        .collect();
+    for pair in outputs.chunks(2) {
+        assert_eq!(pair[0].stdout, alone_one.stdout);
+        assert_eq!(pair[1].stdout, alone_two.stdout);
+    }
+    let (trace_one, trace_two) = (json(&alone_one), json(&alone_two));
+    assert_eq!(trace_one["head"], one.as_str());
+    assert_eq!(trace_two["head"], two.as_str());
+    let (text_one, text_two) = (trace_one.to_string(), trace_two.to_string());
+    assert!(!text_one.contains(&two) && !text_one.contains("only_two"));
+    assert!(!text_two.contains(&one) && text_two.contains("only_two"));
+    assert_ne!(symbol_ids(&trace_one), symbol_ids(&trace_two));
+    assert!(outputs.iter().all(|out| out.stderr.is_empty()));
+    assert!(before == snapshot(&fixture.root), "a trace wrote a file");
+}

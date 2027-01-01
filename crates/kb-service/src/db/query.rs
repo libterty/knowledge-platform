@@ -152,6 +152,11 @@ pub struct Filter<'a> {
     /// Only evidence of bindings that list this purpose. Required: a caller cannot forget it.
     pub purpose: &'a str,
     pub limit: u32,
+    /// When set, evidence of a code object (commit, file, symbol) is returned only at exactly this
+    /// revision; evidence of other objects (issues, tickets) is not affected. A query pinned to a
+    /// snapshot sets it to the revision of the snapshot, so the code of another revision never
+    /// answers for it. `None` means no restriction.
+    pub code_revision: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -194,6 +199,7 @@ const FRESH_SQL: &str = concat!(
      AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
           WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
             AND s.tsv @@ websearch_to_tsquery('simple', $12::text))) \
+     AND ($14::text IS NULL OR e.object_type <> ALL($15::text[]) OR e.revision = $14) \
      ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $13"
 );
 
@@ -262,6 +268,8 @@ pub async fn find_rows(
         .bind(&fragments)
         .bind(filter.text)
         .bind(limit)
+        .bind(filter.code_revision)
+        .bind(CODE_OBJECT_TYPES.as_slice())
         .fetch_all(conn)
         .await
 }

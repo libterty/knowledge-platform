@@ -109,6 +109,7 @@ async fn ids(
         text,
         purpose: "review",
         limit: 100,
+        code_revision: None,
     };
     let mut conn = w.db.api.acquire().await.unwrap();
     let mut found: Vec<String> = find_rows(&w.scope, &mut conn, &filter)
@@ -174,6 +175,7 @@ async fn stale_gap(w: &World) -> Vec<&'static str> {
         text: None,
         purpose: "review",
         limit: 10,
+        code_revision: None,
     };
     let mut conn = w.db.api.acquire().await.unwrap();
     find_gaps(&w.scope, &mut conn, &filter).await.unwrap()

@@ -155,6 +155,7 @@ fn filter<'a>(
         text,
         purpose: "review",
         limit: 50,
+        code_revision: None,
     }
 }
 
