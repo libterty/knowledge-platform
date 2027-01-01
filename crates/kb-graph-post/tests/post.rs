@@ -364,6 +364,8 @@ fn a_batch_changed_after_validation_is_refused_and_nothing_after_it_is_posted() 
     assert!(err.contains("batch-0002.json"), "{err}");
     assert!(err.contains("changed"), "{err}");
     assert!(err.contains("1 of 3 batches were accepted"), "{err}");
+    assert!(err.contains("build it again with kb-graph"), "{err}");
+    assert!(!err.contains("post the same directory again"), "{err}");
     assert_eq!(seen.len(), 1, "only the first batch was sent");
 }
 

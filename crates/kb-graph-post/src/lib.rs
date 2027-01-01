@@ -84,19 +84,27 @@ pub fn post_all(options: &Options) -> Result<Report, Error> {
     for batch in &batches {
         // One batch in memory at a time: read again here, checked against the digest of the
         // first read, and these are the bytes that are sent.
-        let outcome = batch
-            .load()
-            .map_err(|err| err.reason().to_owned())
-            .and_then(|bytes| {
-                client
-                    .post(&bytes)
-                    .map_err(|err| {
-                        format!(
-                            "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
-                        )
-                    })
-                    .and_then(|reply| check(reply, batch.items))
-            });
+        let bytes = match batch.load() {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return Err(Error::new(
+                    &batch.name,
+                    format!(
+                        "{} ({} of {total} batches were accepted before it; the directory changed while it was being posted, so build it again with kb-graph before posting, instead of posting this directory again)",
+                        err.reason(),
+                        report.batches
+                    ),
+                ));
+            }
+        };
+        let outcome = client
+            .post(&bytes)
+            .map_err(|err| {
+                format!(
+                    "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
+                )
+            })
+            .and_then(|reply| check(reply, batch.items));
         match outcome {
             Ok(answer) => report.add(&answer),
             Err(why) => {
