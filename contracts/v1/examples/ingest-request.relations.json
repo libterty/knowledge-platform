@@ -41,7 +41,8 @@
             "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           },
           "resolution": "resolved",
-          "confidence": 0.9
+          "confidence": 0.9,
+          "method": "tree-sitter/rust@0.24.2:use_alias"
         },
         {
           "from": {

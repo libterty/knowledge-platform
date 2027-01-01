@@ -486,6 +486,59 @@ fn an_incremental_build_equals_a_full_build_and_parses_only_what_changed() {
     );
 }
 
+/// `to.id` of each claim of `path` with the rule at the end of its `method`.
+fn rules(build: &Build, path: &str) -> Vec<(String, String)> {
+    build.claims[path]
+        .iter()
+        .map(|c| {
+            let method = c.method.as_ref().expect("every claim has a method");
+            let rule = method
+                .as_str()
+                .strip_prefix("tree-sitter/rust@0.24.2:")
+                .unwrap_or_else(|| panic!("unexpected method {method}"));
+            (c.to.id.to_string(), rule.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_claim_names_the_rule_that_decided_it() {
+    let lib = "mod m;\nuse m::charge as bill;\nuse std::fmt;\nuse self::gone;\n\
+               fn helper() {}\n\
+               fn run() {\n    helper();\n    bill();\n    crate::m::charge();\n    x.f();\n    std::mem::drop(1);\n    nothere();\n}\n\
+               struct S;\nimpl S {\n    fn a() { Self::b(); }\n    fn b() {}\n}\n";
+    let built = run(&[("src/lib.rs", lib), ("src/m.rs", "pub fn charge() {}\n")]);
+    let got = rules(&built, "src/lib.rs");
+    let rule_of = |to: &str, rule: &str| {
+        assert!(
+            got.iter().any(|(t, r)| t == to && r == rule),
+            "{to} {rule} in {got:?}"
+        );
+    };
+    rule_of("src/lib.rs::S::a", "define");
+    rule_of("src/m.rs", "import");
+    rule_of("std::fmt", "external_path");
+    rule_of("self::gone", "unknown_name");
+    rule_of("src/lib.rs::helper", "same_module");
+    rule_of("src/m.rs::charge", "use_alias");
+    rule_of("src/m.rs::charge", "crate_path");
+    rule_of("src/lib.rs::S::b", "self_type");
+    rule_of("f", "unknown_name");
+    rule_of("std::mem::drop", "external_path");
+    rule_of("nothere", "unknown_name");
+    assert_eq!(got.len(), got.iter().filter(|(_, r)| !r.is_empty()).count());
+}
+
+#[test]
+fn the_method_carries_the_grammar_version_and_stays_a_valid_contract_method() {
+    let built = run(&[("src/lib.rs", "fn a() { b(); }\nfn b() {}\n")]);
+    let method = built.claims["src/lib.rs"][0].method.as_ref().unwrap();
+    assert_eq!(
+        method.as_str().split(':').next(),
+        Some("tree-sitter/rust@0.24.2")
+    );
+}
+
 #[test]
 fn changing_the_grammar_config_or_depth_version_reuses_nothing() {
     let base = Config::default();

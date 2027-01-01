@@ -85,11 +85,11 @@ WITH s AS ( \
     GROUP BY cs.evidence_id \
 ) \
 INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, rel_type, \
-    path, line_start, line_end, revision, resolution, confidence, evidence_id) \
+    path, line_start, line_end, revision, resolution, confidence, method, evidence_id) \
 SELECT DISTINCT ON (c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, c.line_start, \
         c.line_end, c.revision, c.evidence_id) \
     s.repository_id, s.generation, c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, \
-    c.line_start, c.line_end, c.revision, c.resolution, c.confidence, c.evidence_id \
+    c.line_start, c.line_end, c.revision, c.resolution, c.confidence, c.method, c.evidence_id \
 FROM s \
 JOIN newest n ON true \
 JOIN relation_candidates c ON c.repository_id = s.repository_id AND c.evidence_id = n.evidence_id \
@@ -100,7 +100,8 @@ WHERE e.recorded_at <= s.cutoff_at \
   AND (c.path IS NULL OR c.revision = s.git_sha) \
 ORDER BY c.from_kind, c.from_id, c.to_kind, c.to_id, c.rel_type, c.path, c.line_start, c.line_end, \
     c.revision, c.evidence_id, c.confidence DESC, \
-    CASE c.resolution WHEN 'resolved' THEN 0 WHEN 'inferred' THEN 1 ELSE 2 END, c.candidate_pk \
+    CASE c.resolution WHEN 'resolved' THEN 0 WHEN 'inferred' THEN 1 ELSE 2 END, \
+    c.method COLLATE \"C\" ASC NULLS LAST, c.candidate_pk \
 ON CONFLICT ON CONSTRAINT relations_identity_key DO NOTHING";
 
 /// Writes the relations of a `building` snapshot from the claims up to its cutoff. Returns the

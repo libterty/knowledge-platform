@@ -27,5 +27,6 @@
   },
   "resolution": "resolved",
   "confidence": 0.9,
+  "method": "tree-sitter/rust@0.24.2:use_alias",
   "evidence_id": "ev-c9262ff319af4325fc45f19fbfbbd7c62fac73471b1de3d15538fecfb9a1e04f"
 }

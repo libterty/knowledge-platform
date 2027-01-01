@@ -269,6 +269,11 @@
         "revision"
       ]
     },
+    "relation_method": {
+      "description": "How a relation was detected, for example tree-sitter/rust@0.24.2:use_alias, text or indexer:scip-rust. Lowercase letters, digits and . _ : / @ -, at most 128 characters, starting with a letter or digit. Not part of the relation's identity: the same edge found by two methods is one relation.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._:/@-]{0,127}$"
+    },
     "relation_claim": {
       "description": "An edge a connector found in the item it sends. The server adds relation_id, snapshot and evidence_id. location is required when the item's object is code (commit, file, symbol; the item schema says so) and optional otherwise. For a code object location.revision equals object.revision; the Rust types check that, the schema cannot.",
       "type": "object",
@@ -297,6 +302,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "method": {
+          "$ref": "common.schema.json#/$defs/relation_method"
         }
       },
       "required": [

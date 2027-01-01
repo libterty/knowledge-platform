@@ -471,6 +471,49 @@ async fn the_same_claim_set_as_the_newest_writes_no_new_set() {
     w.db.finish().await;
 }
 
+/// The `method` of every stored candidate, oldest set first.
+async fn methods(w: &World) -> Vec<Option<String>> {
+    sqlx::query_scalar("SELECT method FROM relation_candidates ORDER BY claim_set")
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_method_of_a_claim_is_stored_and_a_change_of_method_alone_is_a_new_set() {
+    let w = world().await;
+    let with_method = |method: &str| {
+        let mut c = claim("B.run", 10);
+        c["method"] = json!(method);
+        c
+    };
+    let (status, body) = ingest(&w, &[code_item("src/a.rs", vec![with_method("text")])]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(methods(&w).await, [Some("text".to_owned())]);
+    // The same claim again writes nothing.
+    ingest(&w, &[code_item("src/a.rs", vec![with_method("text")])]).await;
+    assert_eq!(methods(&w).await.len(), 1);
+    // Only the method differs: the claims changed, so it is the next set.
+    ingest(&w, &[code_item("src/a.rs", vec![with_method("indexer:x")])]).await;
+    assert_eq!(
+        methods(&w).await,
+        [Some("text".to_owned()), Some("indexer:x".to_owned())]
+    );
+    // A claim without a method is stored with none.
+    ingest(&w, &[code_item("src/a.rs", vec![claim("B.run", 10)])]).await;
+    assert_eq!(methods(&w).await.last(), Some(&None));
+    // A method the contract refuses is a 400 and writes nothing.
+    let before = footprint(&w).await;
+    let (status, _) = ingest(
+        &w,
+        &[code_item("src/a.rs", vec![with_method("Bad Method")])],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(footprint(&w).await, before);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn an_item_stored_without_claims_gets_its_first_set_when_they_arrive() {
     let w = world().await;

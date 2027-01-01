@@ -51,6 +51,31 @@ fn check_non_empty(text: &str) -> Result<(), &'static str> {
     }
 }
 
+const MAX_METHOD_CHARS: usize = 128;
+
+/// `^[a-z0-9][a-z0-9._:/@-]{0,127}$`
+fn check_relation_method(text: &str) -> Result<(), &'static str> {
+    let allowed = |b: u8| {
+        b.is_ascii_lowercase()
+            || b.is_ascii_digit()
+            || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
+    };
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_METHOD_CHARS {
+        return Err("must be 1 to 128 characters");
+    }
+    if !bytes.iter().copied().all(allowed) {
+        return Err("may hold only a-z, 0-9 and . _ : / @ -");
+    }
+    if bytes
+        .first()
+        .is_some_and(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit()))
+    {
+        return Err("must start with a letter or digit");
+    }
+    Ok(())
+}
+
 fn check_locator(text: &str) -> Result<(), &'static str> {
     if text.chars().count() > MAX_LOCATOR_CHARS {
         return Err("longer than 2048 characters");
@@ -129,6 +154,12 @@ validated_string!(
     /// `sha256:` followed by 64 lowercase hex characters.
     ContentDigest,
     check_content_digest
+);
+validated_string!(
+    /// How a relation was detected, such as `tree-sitter/rust@0.24.2:use_alias` or `text`.
+    /// 1 to 128 characters of `a-z`, `0-9` and `. _ : / @ -`, starting with a letter or digit.
+    RelationMethod,
+    check_relation_method
 );
 validated_string!(
     /// `ev-` followed by 64 lowercase hex characters. See `evidence_id_preimage`.

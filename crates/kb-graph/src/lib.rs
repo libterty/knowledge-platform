@@ -53,7 +53,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {

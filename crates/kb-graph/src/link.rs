@@ -12,7 +12,7 @@
 //! a leading `::`) starts at a name in the current module, in `use` declarations and in
 //! expressions alike. A leading `::` is always a crate from outside the tree.
 
-use crate::claim::{Target, make_claim, node_ref, sort_key};
+use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
 use crate::facts::{Callee, FileFacts, Lines, Origin};
 use crate::layout::crate_roots;
 use kb_contract::{CodeRevision, NodeRef, RelationClaim};
@@ -256,15 +256,15 @@ impl<'a> Index<'a> {
 
     fn import_target(&self, site: &Site, path: &[String]) -> Target {
         match self.resolve(site, path) {
-            Ok(Found::Def(file, ..) | Found::Module(file)) => Target::module(file),
-            Err(Miss::Foreign) => Target::unknown("external", path.join("::")),
-            _ => Target::unknown("name", path.join("::")),
+            Ok(Found::Def(file, ..) | Found::Module(file)) => Target::module(file, rule::IMPORT),
+            Err(Miss::Foreign) => Target::unknown("external", path.join("::"), rule::EXTERNAL_PATH),
+            _ => Target::unknown("name", path.join("::"), rule::UNKNOWN_NAME),
         }
     }
 
     fn call_target(&self, site: &Site, callee: &Callee) -> Target {
         match callee {
-            Callee::Member { name } => Target::unknown("name", name.clone()),
+            Callee::Member { name } => Target::unknown("name", name.clone(), rule::UNKNOWN_NAME),
             Callee::Path(segs) => self.path_call(site, segs),
         }
     }
@@ -293,11 +293,18 @@ impl<'a> Index<'a> {
 
     fn path_call(&self, site: &Site, segs: &[String]) -> Target {
         let text = segs.join("::");
-        let unknown = || Target::unknown("name", text.clone());
+        let unknown = || Target::unknown("name", text.clone(), rule::UNKNOWN_NAME);
         let mut full = segs.to_vec();
         let head = segs.first().map_or("", String::as_str);
         let mut relative = !matches!(head, "crate" | "self" | "super");
+        // The rule that resolves the call, when it resolves.
+        let mut by = if relative {
+            rule::SAME_MODULE
+        } else {
+            rule::CRATE_PATH
+        };
         if head == "Self" {
+            by = rule::SELF_TYPE;
             let method = segs.last().map_or("", String::as_str);
             match (site.impl_type, full.first_mut()) {
                 (Some(ty), Some(first)) if !self.trait_methods.contains(method) => {
@@ -314,6 +321,7 @@ impl<'a> Index<'a> {
             }
             full.splice(..1, path.iter().cloned());
             relative = false;
+            by = rule::USE_ALIAS;
         }
         match self.resolve(site, &full) {
             // A macro in this scope may define items that hide or replace the one found.
@@ -324,8 +332,10 @@ impl<'a> Index<'a> {
             {
                 unknown()
             }
-            Ok(Found::Def(file, qname, true)) => Target::symbol(file, &qname),
-            Err(Miss::Foreign) if full.len() > 1 => Target::unknown("external", full.join("::")),
+            Ok(Found::Def(file, qname, true)) => Target::symbol(file, &qname, by),
+            Err(Miss::Foreign) if full.len() > 1 => {
+                Target::unknown("external", full.join("::"), rule::EXTERNAL_PATH)
+            }
             _ => unknown(),
         }
     }
@@ -340,7 +350,7 @@ impl<'a> Index<'a> {
             out.extend(emit(
                 "defines",
                 file(),
-                &Target::symbol(info.path, &def.qname),
+                &Target::symbol(info.path, &def.qname, rule::DEFINE),
                 def.lines,
             ));
         }
@@ -352,7 +362,7 @@ impl<'a> Index<'a> {
                 impl_type: None,
             };
             let target = if used.opaque {
-                Target::unknown("name", used.path.join("::"))
+                Target::unknown("name", used.path.join("::"), rule::UNKNOWN_NAME)
             } else {
                 self.import_target(&site, &used.path)
             };

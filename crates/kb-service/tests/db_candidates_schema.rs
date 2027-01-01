@@ -314,7 +314,10 @@ async fn the_location_of_a_candidate_is_all_there_or_all_absent() {
     .fetch_all(&f.db.owner)
     .await
     .unwrap();
-    assert_eq!(nullable, ["line_end", "line_start", "path", "revision"]);
+    assert_eq!(
+        nullable,
+        ["line_end", "line_start", "method", "path", "revision"]
+    );
     claim_set(&f.db.api, f.repository, &id, 1).await.unwrap();
     let write = |path: Option<&'static str>,
                  start: Option<i32>,

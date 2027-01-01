@@ -63,6 +63,7 @@ fn relation(evidence_id: &str, generation: u64) -> NewRelation {
         },
         resolution: Resolution::Resolved,
         confidence: 0.9,
+        method: None,
         evidence_id: EvidenceId::parse(evidence_id).unwrap(),
     }
 }
