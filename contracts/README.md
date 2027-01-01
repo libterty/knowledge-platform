@@ -73,7 +73,7 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 
 ### Known differences between the schemas and the Rust types
 
-`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. Three kinds of difference are kept on purpose, and they are the only ones:
+`tests/contract.rs` takes every string in every example, sets it to `""`, and requires the schema and the Rust type to give the same answer. It does the same kind of check for time and URL edge cases. These differences are kept on purpose, and they are the only ones:
 
 | Input | Schema | Rust | Why it stays |
 |---|---|---|---|
@@ -81,9 +81,10 @@ Turn on **format assertions** when you validate. JSON Schema draft 2020-12 treat
 | Ingest `content` of more than 524288 bytes but at most 524288 characters (any text with multi-byte characters) | accepts (`maxLength` counts characters) | refuses | JSON Schema counts characters, and the limit exists because of bytes: a longer text can not be indexed for search. The Rust side is the stricter one; the schema's `maxLength` is its loosest form. |
 | A range that ends before it starts: `relation.location.line_end` before `line_start`, evidence `valid_to` before `valid_from` | accepts (each field is checked alone) | refuses | Draft 2020-12 cannot compare two fields. The Rust side is the stricter one, and the service reads documents through it. |
 | An ingest relation claim of a code object whose `location.revision` is not the object's `revision` | accepts | refuses | Same reason: two fields of different objects. |
+| A `commit` object whose `revision` is not its `native_id` | accepts | refuses | Same reason: two fields of one object. |
 | A line number (`line_start`, `line_end`) above 2147483647 | accepts (up to 4294967295) | accepts | The service stores lines as 32 bit signed integers and refuses a larger one with `400 invalid_request`, for every item, also one whose evidence is revoked. The limit is the service's, not the contract's. |
 
-`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_range_that_ends_before_it_starts_is_a_known_difference` pins the second row, so a change on either side shows up.
+`an_integer_written_with_a_fraction_is_a_known_difference` runs that check on every integer in the examples, and `a_range_that_ends_before_it_starts_is_a_known_difference` pins the range rows, and `an_ingested_commit_object_must_be_its_own_revision` pins the commit row, so a change on either side shows up.
 
 Every optional field is the same on both sides when it is present: it must hold a value, and `null` is refused. `an_optional_field_written_as_null_is_refused_by_the_schema_and_by_the_rust_types` reads the optional properties from the schemas and sets each one to `null`.
 
