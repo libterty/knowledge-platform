@@ -7,5 +7,6 @@
   },
   "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "binding": "tracker-east",
+  "default": true,
   "reason": "connector config changed (synthetic)"
 }

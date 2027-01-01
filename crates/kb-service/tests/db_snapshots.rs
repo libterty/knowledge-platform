@@ -135,10 +135,15 @@ async fn claim_set(
     }
 }
 
-/// A new building snapshot at `git_sha`, as the rebuild endpoint makes it (`kb_api`).
+/// A new building snapshot of the default branch at `git_sha`, as the rebuild endpoint makes it
+/// (`kb_api`) for a request with `default: true`.
 async fn snapshot(w: &World, git_sha: &str) -> i64 {
+    snapshot_of(w, git_sha, true).await
+}
+
+async fn snapshot_of(w: &World, git_sha: &str, is_default: bool) -> i64 {
     let mut tx = w.db.api.begin().await.unwrap();
-    let generation = create_building(&w.scope, &mut tx, w.repository, git_sha, None)
+    let generation = create_building(&w.scope, &mut tx, w.repository, git_sha, is_default, None)
         .await
         .unwrap()
         .unwrap();
@@ -364,7 +369,7 @@ async fn a_scope_of_another_tenant_builds_nothing_and_finds_nothing() {
     );
     let mut tx = w.db.api.begin().await.unwrap();
     assert_eq!(
-        create_building(&other, &mut tx, w.repository, SHA, None)
+        create_building(&other, &mut tx, w.repository, SHA, true, None)
             .await
             .unwrap(),
         None
@@ -802,10 +807,17 @@ async fn a_snapshot_is_found_by_generation_and_revision_in_its_own_repository_on
 async fn asking_for_a_snapshot_queues_its_build_and_records_the_binding() {
     let w = world().await;
     let mut tx = w.db.api.begin().await.unwrap();
-    let g = create_building(&w.scope, &mut tx, w.repository, SHA, Some("tracker-east"))
-        .await
-        .unwrap()
-        .unwrap();
+    let g = create_building(
+        &w.scope,
+        &mut tx,
+        w.repository,
+        SHA,
+        true,
+        Some("tracker-east"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     tx.commit().await.unwrap();
     let (kind, generation, evidence): (String, Option<i64>, Option<String>) =
         sqlx::query_as("SELECT kind, generation, evidence_id FROM outbox WHERE repository_id = $1")
@@ -824,7 +836,7 @@ async fn asking_for_a_snapshot_queues_its_build_and_records_the_binding() {
     assert_eq!(binding.as_deref(), Some("tracker-east"));
     // A rolled back request leaves neither.
     let mut tx = w.db.api.begin().await.unwrap();
-    create_building(&w.scope, &mut tx, w.repository, SHA, None)
+    create_building(&w.scope, &mut tx, w.repository, SHA, true, None)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -921,5 +933,87 @@ async fn reserving_the_generations_of_the_live_database_after_a_restore_keeps_nu
             .is_none()
     );
     drop(conn);
+    w.db.finish().await;
+}
+
+async fn publish_now(w: &World, generation: i64) {
+    let mut tx = w.db.worker.begin().await.unwrap();
+    assert!(
+        publish(&w.scope, &mut tx, w.repository, generation)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+}
+
+async fn unpinned(w: &World) -> Option<i64> {
+    latest_ready(
+        &w.scope,
+        &mut w.db.api.acquire().await.unwrap(),
+        w.repository,
+    )
+    .await
+    .unwrap()
+    .map(|s| s.generation)
+}
+
+#[tokio::test]
+async fn a_newer_snapshot_that_is_not_of_the_default_branch_is_not_the_unpinned_one() {
+    let w = world().await;
+    let default = snapshot_of(&w, SHA, true).await;
+    publish_now(&w, default).await;
+    let pull_request = snapshot_of(&w, OTHER_SHA, false).await;
+    publish_now(&w, pull_request).await;
+    assert!(pull_request > default);
+    assert_eq!(unpinned(&w).await, Some(default));
+    // A pinned read still finds the pull request head.
+    let mut conn = w.db.api.acquire().await.unwrap();
+    assert_eq!(
+        latest_ready_for_revision(&w.scope, &mut conn, w.repository, OTHER_SHA)
+            .await
+            .unwrap()
+            .map(|s| s.generation),
+        Some(pull_request)
+    );
+    // The next default rebuild is newer than both and wins again.
+    let next = snapshot_of(&w, SHA, true).await;
+    publish_now(&w, next).await;
+    assert_eq!(unpinned(&w).await, Some(next));
+    drop(conn);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_repository_with_only_default_snapshots_uses_the_newest_and_one_with_none_of_them_has_none()
+ {
+    let w = world().await;
+    let first = snapshot_of(&w, SHA, true).await;
+    publish_now(&w, first).await;
+    let second = snapshot_of(&w, OTHER_SHA, true).await;
+    publish_now(&w, second).await;
+    assert_eq!(unpinned(&w).await, Some(second));
+    w.db.finish().await;
+
+    let w = world().await;
+    let pull_request = snapshot_of(&w, SHA, false).await;
+    publish_now(&w, pull_request).await;
+    assert_eq!(unpinned(&w).await, None);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_snapshot_written_without_saying_is_not_of_the_default_branch() {
+    let w = world().await;
+    sqlx::query("INSERT INTO snapshots (repository_id, git_sha) VALUES ($1, $2)")
+        .bind(w.repository)
+        .bind(SHA)
+        .execute(&w.db.api)
+        .await
+        .unwrap();
+    let is_default: bool = sqlx::query_scalar("SELECT is_default FROM snapshots")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    assert!(!is_default);
     w.db.finish().await;
 }

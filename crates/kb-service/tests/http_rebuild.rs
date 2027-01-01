@@ -136,6 +136,42 @@ async fn the_binding_is_recorded_and_does_not_narrow_anything() {
 }
 
 #[tokio::test]
+async fn a_rebuild_is_of_the_default_branch_only_when_it_says_so() {
+    let w = world().await;
+    for extra in [
+        json!({}),
+        json!({"default": false}),
+        json!({"default": true}),
+    ] {
+        let (status, body) = post_json(
+            &w.router,
+            "/v1/rebuild",
+            Some(&w.operator),
+            &request("repo-17", &extra),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let flags: Vec<bool> =
+        sqlx::query_scalar("SELECT is_default FROM snapshots ORDER BY generation")
+            .fetch_all(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(flags, [false, false, true]);
+
+    let (status, _) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({"default": "yes"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(snapshots(&w).await, 3);
+    w.db.finish().await;
+}
+
+#[tokio::test]
 async fn only_an_operator_may_rebuild() {
     let w = world().await;
     let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")

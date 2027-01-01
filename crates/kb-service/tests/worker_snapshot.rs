@@ -77,7 +77,7 @@ async fn claim(w: &World, native_id: &str, target: &str) -> String {
 
 async fn request_snapshot(w: &World) -> i64 {
     let mut tx = w.db.api.begin().await.unwrap();
-    let generation = create_building(&w.scope, &mut tx, w.repository, SHA, None)
+    let generation = create_building(&w.scope, &mut tx, w.repository, SHA, true, None)
         .await
         .unwrap()
         .unwrap();

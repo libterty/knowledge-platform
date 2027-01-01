@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/rebuild-request.schema.json",
   "title": "RebuildRequest",
-  "description": "Build a new snapshot generation of a repository at one code revision. The schema leaves `revision` optional so a later version can default it; this service requires it and answers 400 without it. `binding` is recorded with the generation and does not narrow the build.",
+  "description": "Build a new snapshot generation of a repository at one code revision. The schema leaves `revision` optional so a later version can default it; this service requires it and answers 400 without it. `binding` is recorded with the generation and does not narrow the build. `default` says the snapshot is of the repository's default branch; a query that names no snapshot reads the newest ready one of those. Leaving it out means false, so a rebuild of the default branch must send `default: true`.",
   "type": "object",
   "properties": {
     "schema": {
@@ -17,6 +17,9 @@
     "binding": {
       "type": "string",
       "minLength": 1
+    },
+    "default": {
+      "type": "boolean"
     },
     "reason": {
       "type": "string",

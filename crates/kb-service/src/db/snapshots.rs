@@ -39,8 +39,10 @@ const COLUMNS: &str = "s.repository_id, s.generation, s.git_sha, s.state, s.inde
      s.cutoff_at, s.created_at, s.published_at";
 
 /// Creates a `building` snapshot of the repository at `git_sha` and queues its build, in the
-/// caller's transaction. `requested_binding` is recorded and does not narrow the build. Returns the
-/// generation, or `None` when the repository is not in the caller's tenant (nothing is written).
+/// caller's transaction. `is_default` says it is of the default branch: only those are read by a
+/// query that names no snapshot (`latest_ready`). `requested_binding` is recorded and does not
+/// narrow the build. Returns the generation, or `None` when the repository is not in the caller's
+/// tenant (nothing is written).
 ///
 /// # Errors
 /// Fails when the database refuses a statement.
@@ -49,17 +51,19 @@ pub async fn create_building(
     tx: &mut Transaction<'_, Postgres>,
     repository_id: i64,
     git_sha: &str,
+    is_default: bool,
     requested_binding: Option<&str>,
 ) -> Result<Option<i64>, sqlx::Error> {
     let generation: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO snapshots (repository_id, git_sha, requested_binding) \
-         SELECT r.repository_id, $3, $4 FROM repositories r \
+        "INSERT INTO snapshots (repository_id, git_sha, requested_binding, is_default) \
+         SELECT r.repository_id, $3, $4, $5 FROM repositories r \
          WHERE r.tenant_key = $1 AND r.repository_id = $2 RETURNING generation",
     )
     .bind(scope.tenant_key())
     .bind(repository_id)
     .bind(git_sha)
     .bind(requested_binding)
+    .bind(is_default)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(generation) = generation else {
@@ -188,7 +192,8 @@ pub async fn get(
     .await
 }
 
-/// The newest `ready` snapshot of the repository.
+/// The newest `ready` snapshot of the repository's default branch: what a query that names no
+/// snapshot reads. A newer one built for a pull request head is not it.
 ///
 /// # Errors
 /// Fails when the database refuses the statement.
@@ -200,7 +205,7 @@ pub async fn latest_ready(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM snapshots s JOIN repositories r ON r.repository_id = s.repository_id \
          WHERE r.tenant_key = $1 AND s.repository_id = $2 AND s.state = 'ready' \
-         ORDER BY s.generation DESC LIMIT 1"
+         AND s.is_default ORDER BY s.generation DESC LIMIT 1"
     )))
     .bind(scope.tenant_key())
     .bind(repository_id)

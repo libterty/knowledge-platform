@@ -65,10 +65,17 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     if found != Some(bound) {
         return Err(ApiError::NotFound);
     }
-    let generation = create_building(&principal.scope, &mut tx, bound, revision.as_str(), binding)
-        .await
-        .map_err(db_error)?
-        .ok_or(ApiError::NotFound)?;
+    let generation = create_building(
+        &principal.scope,
+        &mut tx,
+        bound,
+        revision.as_str(),
+        request.default.unwrap_or(false),
+        binding,
+    )
+    .await
+    .map_err(db_error)?
+    .ok_or(ApiError::NotFound)?;
     tx.commit().await.map_err(db_error)?;
     let generation = u64::try_from(generation).map_err(|_| internal("rebuild_generation"))?;
     // Ids only: the reason and the names in the request are not logged.

@@ -99,10 +99,14 @@ async fn drain_worker(w: &World) {
     while run_once(&w.db.worker).await.unwrap() != Outcome::Idle {}
 }
 
-/// Requests a snapshot at `sha` as the rebuild endpoint does and lets the worker build it.
+/// Requests a snapshot of the default branch at `sha` as the rebuild endpoint does.
 async fn building(w: &World, sha: &str) -> i64 {
+    building_of(w, sha, true).await
+}
+
+async fn building_of(w: &World, sha: &str, is_default: bool) -> i64 {
     let mut tx = w.db.api.begin().await.unwrap();
-    let generation = create_building(&w.scope, &mut tx, w.repository, sha, None)
+    let generation = create_building(&w.scope, &mut tx, w.repository, sha, is_default, None)
         .await
         .unwrap()
         .unwrap();
@@ -878,7 +882,7 @@ async fn the_generation_number_of_another_repository_is_a_missing_snapshot() {
         w.db.repository("tenant-a", "example-org", "scm.example.invalid", "repo-18")
             .await;
     let mut tx = w.db.api.begin().await.unwrap();
-    let g = create_building(&w.scope, &mut tx, other, SHA, None)
+    let g = create_building(&w.scope, &mut tx, other, SHA, true, None)
         .await
         .unwrap()
         .unwrap();
@@ -944,6 +948,45 @@ async fn without_a_pin_the_latest_ready_generation_gives_the_relations_and_the_t
     let mut ids = native_ids(&ask(&w, &json!({})).await);
     ids.sort();
     assert_eq!(ids, ["a", "b", "late"]);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_snapshot_newer_than_the_default_one_is_not_borrowed_by_an_unpinned_query() {
+    let w = world().await;
+    a_and_b(&w).await;
+    let default = ready(&w, SHA).await;
+    // A rebuild for a pull request head, later and with no `default`: it has no edge at its own
+    // revision, so borrowing its generation would lose the neighbor `b`.
+    let pull_request = building_of(&w, OTHER_SHA, false).await;
+    drain_worker(&w).await;
+
+    let r = ask(&w, &json!({"objects": [object("a")]})).await;
+    assert_eq!(
+        r.snapshot.as_ref().map(|s| s.generation),
+        Some(u64::try_from(default).unwrap())
+    );
+    assert_eq!(native_ids(&r), ["a", "b"]);
+
+    // Pinned to the pull request head, the query still reads that generation.
+    let r = ask(
+        &w,
+        &json!({"snapshot": {"generation": pull_request}, "objects": [object("a")]}),
+    )
+    .await;
+    assert_eq!(
+        r.snapshot.as_ref().map(|s| s.generation),
+        Some(u64::try_from(pull_request).unwrap())
+    );
+    let r = ask(
+        &w,
+        &json!({"revision": OTHER_SHA, "objects": [object("a")]}),
+    )
+    .await;
+    assert_eq!(
+        r.snapshot.as_ref().map(|s| s.generation),
+        Some(u64::try_from(pull_request).unwrap())
+    );
     w.db.finish().await;
 }
 
