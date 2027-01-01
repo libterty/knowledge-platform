@@ -2,7 +2,6 @@
 //! unresolved calls name something, and which symbols a range of lines touches.
 
 use crate::Build;
-use crate::claim::sort_key;
 use crate::diff::{FileChange, LineRange};
 use crate::trace::{Hop, Node, Possible, Side};
 use kb_contract::{RelationClaim, Resolution};
@@ -88,6 +87,9 @@ pub(super) fn last_segment(text: &str) -> &str {
     text.rsplit("::").next().unwrap_or(text)
 }
 
+/// The events a symbol is on one side of: the relation to look for, and the event node id.
+pub(super) type EventSet = BTreeSet<(&'static str, String)>;
+
 /// The relation on the other side of an event edge.
 fn other_side(claim: &RelationClaim) -> &'static str {
     match claim.relation_type.as_str() {
@@ -165,41 +167,51 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The edges of the other side of each event `symbol` publishes or subscribes: its
-    /// subscribers for a publish, its publishers for a subscribe. Not the symbol itself.
-    pub(super) fn event_peers(&self, symbol: &str) -> Vec<&'a RelationClaim> {
-        let mut found: Vec<&'a RelationClaim> = Vec::new();
+    /// Adds to `out` the other side of each event `symbol` publishes or subscribes in this
+    /// build: `("subscribes", event id)` for a publish, and the reverse.
+    pub(super) fn own_events(&self, symbol: &str, out: &mut EventSet) {
         for own in self.events_from.get(symbol).into_iter().flatten() {
-            let peers = self
-                .events_by_name
-                .get(&(other_side(own), own.to.id.as_str()));
-            found.extend(
-                peers
+            out.insert((other_side(own), own.to.id.as_str().to_owned()));
+        }
+    }
+
+    /// At most `limit` edges on the other side of `wanted` events, in sorted order, not from
+    /// `symbol` itself. It stops as soon as it has enough, so a popular event costs no more than
+    /// the budget.
+    pub(super) fn event_peers(
+        &self,
+        wanted: &EventSet,
+        symbol: &str,
+        limit: usize,
+    ) -> Vec<&'a RelationClaim> {
+        wanted
+            .iter()
+            .flat_map(|(rel, id)| {
+                self.events_by_name
+                    .get(&(*rel, id.as_str()))
                     .into_iter()
                     .flatten()
                     .copied()
-                    .filter(|peer| peer.from.id.as_str() != symbol),
-            );
-        }
-        found.sort_by_key(|c| sort_key(c));
-        found.dedup_by(|a, b| std::ptr::eq(*a, *b));
-        found
+            })
+            .filter(|peer| peer.from.id.as_str() != symbol)
+            .take(limit)
+            .collect()
     }
 
-    /// The unknown edges that may be the other side of what `symbol` publishes or subscribes:
-    /// the dynamic subscribes for a publish, and the reverse.
-    pub(super) fn event_unknowns(&self, symbol: &str) -> Vec<&'a RelationClaim> {
-        let relations: BTreeSet<&str> = self
-            .events_from
-            .get(symbol)
-            .into_iter()
-            .flatten()
-            .map(|own| other_side(own))
-            .collect();
+    /// At most `limit` unknown edges that may be the other side of `wanted`: the dynamic
+    /// subscribes for a publish, and the reverse.
+    pub(super) fn event_unknowns(
+        &self,
+        wanted: &EventSet,
+        symbol: &str,
+        limit: usize,
+    ) -> Vec<&'a RelationClaim> {
+        let relations: BTreeSet<&str> = wanted.iter().map(|(rel, _)| *rel).collect();
         relations
             .into_iter()
             .flat_map(|rel| self.unknown_events.get(rel).into_iter().flatten().copied())
             .filter(|claim| claim.from.id.as_str() != symbol)
+            .take(limit)
             .collect()
     }
 

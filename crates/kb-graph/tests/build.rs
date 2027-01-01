@@ -773,3 +773,16 @@ fn on_with_a_name_that_is_not_a_literal_gives_no_claim_at_all() {
         ]
     );
 }
+
+#[test]
+fn a_statement_macro_in_the_function_does_not_hide_an_event_call() {
+    let source = "fn a() {\n    println!(\"start\");\n    events::emit(\"order.created\");\n    emit(\"order.paid\");\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "publishes symbol:src/lib.rs::a -> event:event:order.created Inferred 3-3",
+            "publishes symbol:src/lib.rs::a -> event:event:order.paid Inferred 4-4",
+        ]
+    );
+}

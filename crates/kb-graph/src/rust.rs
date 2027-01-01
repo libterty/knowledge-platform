@@ -117,7 +117,12 @@ impl Walker<'_> {
         }
         let bindings = &self.bindings;
         self.facts.events.retain(|event| match &event.call.callee {
-            Callee::Path(segs) => !bindings.shadows(event.call.fn_id, segs),
+            // Only a single name can be a local binding; a longer path starts at a module or a
+            // crate. A glob or a macro in the function does not hide an event call.
+            Callee::Path(segs) => match segs.as_slice() {
+                [name] => !bindings.binds_local(event.call.fn_id, name),
+                _ => true,
+            },
             Callee::Member { .. } => true,
         });
         for used in &mut self.facts.uses {
@@ -139,14 +144,14 @@ impl Walker<'_> {
     fn bind(&mut self, node: Option<Node>, ctx: usize) {
         let key = self.fn_key(ctx);
         for name in node.map(|n| identifiers(n, self.src)).unwrap_or_default() {
-            self.bindings.value(key, name);
+            self.bindings.local(key, name);
         }
     }
 
     /// A type, module or other item declared inside a function hides path heads too.
     fn bind_item(&mut self, node: Node, ctx: usize) {
         if let (Some(name), true) = (self.field_text(node, "name"), self.fn_key(ctx).is_some()) {
-            self.bindings.both(self.fn_key(ctx), name);
+            self.bindings.item(self.fn_key(ctx), name);
         }
     }
 

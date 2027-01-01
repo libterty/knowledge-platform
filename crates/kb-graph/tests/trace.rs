@@ -685,3 +685,54 @@ fn no_event_hops_at_depth_zero() {
     let create = symbol(&got, "src/pubs.rs::create");
     assert!(create.consumers.is_empty());
 }
+
+const SUB_ONLY: &str =
+    "pub fn on_created(bus: Bus) {\n    bus.subscribe(\"order.created\", handler);\n}\n";
+
+#[test]
+fn a_publisher_that_renames_its_event_still_lists_the_subscribers_of_the_old_one() {
+    let renamed = "pub fn create(bus: Bus) {\n    bus.publish(\"order.placed\");\n}\n";
+    let got = run(&bus(PUB, SUB_ONLY), &bus(renamed, SUB_ONLY));
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert_eq!(
+        hops(&create.consumers),
+        ["1 src/subs.rs::on_created src/subs.rs:2"]
+    );
+    assert_eq!(create.consumers[0].consumes.id, "event:order.created");
+    assert_eq!(create.consumers[0].revision, HEAD);
+}
+
+#[test]
+fn a_publisher_that_drops_the_publish_call_still_lists_the_subscribers() {
+    let dropped = "pub fn create(bus: Bus) {\n    let x = 1;\n}\n";
+    let got = run(&bus(PUB, SUB_ONLY), &bus(dropped, SUB_ONLY));
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert_eq!(
+        hops(&create.consumers),
+        ["1 src/subs.rs::on_created src/subs.rs:2"]
+    );
+}
+
+#[test]
+fn many_call_sites_of_one_popular_event_stay_within_the_budget() {
+    let calls = "    bus.publish(\"hot\");\n".repeat(200);
+    let publisher = format!("pub fn create(bus: Bus) {{\n{calls}}}\n");
+    let changed = format!("pub fn create(bus: Bus) {{\n    let x = 1;\n{calls}}}\n");
+    let subs: String = (0..200)
+        .map(|i| format!("pub fn s{i}(bus: Bus) {{\n    bus.subscribe(\"hot\", h);\n}}\n"))
+        .collect();
+    let config = TraceConfig {
+        max_depth: 3,
+        max_hops: 10,
+    };
+    let got = run_with(&bus(&publisher, &subs), &bus(&changed, &subs), &config);
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert_eq!(create.consumers.len(), 10);
+    assert!(create.truncated);
+    // The same ten every time: peers are taken in sorted order.
+    let again = run_with(&bus(&publisher, &subs), &bus(&changed, &subs), &config);
+    assert_eq!(
+        create.consumers,
+        symbol(&again, "src/pubs.rs::create").consumers
+    );
+}

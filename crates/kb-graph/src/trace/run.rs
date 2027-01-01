@@ -1,7 +1,7 @@
 //! The trace itself: pick the changed symbols and files, walk backwards from each, then fill in
 //! the unknown calls from what is left of the budget.
 
-use super::view::{Def, View, last_segment};
+use super::view::{Def, EventSet, View, last_segment};
 use super::walk::{Edges, walk};
 use super::{
     Budget, Change, ChangedFile, ChangedSymbol, Gap, MAX_DEPTH, Side, TRACE_FORMAT, Trace,
@@ -116,11 +116,26 @@ fn symbol_entry(
     }
 }
 
+/// The events a changed symbol is on one side of. A symbol that exists at head also counts the
+/// events it had at base: if it dropped or renamed one, the subscribers (or publishers) of the
+/// old event are still at head and are what the change may break.
+fn event_set(entry: &ChangedSymbol, views: Views) -> EventSet {
+    let mut wanted = EventSet::new();
+    pick(views, entry.traced_in).own_events(&entry.symbol, &mut wanted);
+    if entry.traced_in == Side::Head {
+        views.0.own_events(&entry.symbol, &mut wanted);
+    }
+    wanted
+}
+
 /// The other side of the events the symbol publishes or subscribes. Inferred, one hop, and not
 /// followed further: a handler is registered, not called. Nothing at depth 0, like any hop.
 fn add_event_hops(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
     let view = pick(views, entry.traced_in);
-    for claim in view.event_peers(&entry.symbol) {
+    let wanted = event_set(entry, views);
+    // One more than the budget, to know whether there was more.
+    let limit = budget.0.saturating_add(1);
+    for claim in view.event_peers(&wanted, &entry.symbol, limit) {
         let Some(hop) = view.event_hop(claim) else {
             continue;
         };
@@ -152,7 +167,9 @@ fn fill_possible(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
         }
         entry.possible.extend(view.possible_of(claim));
     }
-    for claim in view.event_unknowns(&entry.symbol) {
+    let wanted = event_set(entry, views);
+    let limit = budget.0.saturating_add(1);
+    for claim in view.event_unknowns(&wanted, &entry.symbol, limit) {
         if !budget.take() {
             entry.truncated = true;
             break;
