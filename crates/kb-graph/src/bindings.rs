@@ -15,6 +15,9 @@ type Names = BTreeMap<Option<usize>, BTreeSet<String>>;
 pub struct Bindings {
     values: Names,
     types: Names,
+    /// Names a `let`, parameter, closure parameter, pattern or nested item binds, not the names
+    /// a macro merely mentions.
+    locals: Names,
     globs: BTreeSet<usize>,
 }
 
@@ -37,6 +40,26 @@ pub fn identifiers(node: Node, src: &[u8]) -> Vec<String> {
 impl Bindings {
     pub fn value(&mut self, key: Option<usize>, name: String) {
         self.values.entry(key).or_default().insert(name);
+    }
+
+    /// A name bound by a pattern: it also counts as a real local binding.
+    pub fn local(&mut self, key: Option<usize>, name: String) {
+        self.locals.entry(key).or_default().insert(name.clone());
+        self.value(key, name);
+    }
+
+    /// A type or function declared inside a function: a real local binding of both kinds.
+    pub fn item(&mut self, key: Option<usize>, name: String) {
+        self.locals.entry(key).or_default().insert(name.clone());
+        self.both(key, name);
+    }
+
+    /// Whether function `fn_id` itself binds `name` (not a glob, and not a name only a macro
+    /// mentions): the single-segment callee `name` is then that binding, not a module item.
+    pub fn binds_local(&self, fn_id: Option<usize>, name: &str) -> bool {
+        self.locals
+            .get(&fn_id)
+            .is_some_and(|set| set.contains(name))
     }
 
     pub fn ty(&mut self, key: Option<usize>, name: String) {
