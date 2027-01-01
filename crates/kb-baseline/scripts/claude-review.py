@@ -577,17 +577,41 @@ def leftover_paths() -> list[str]:
     """Absolute local paths that must not survive in a published run: home, the system temp dir, /tmp."""
     temp = Path(tempfile.gettempdir())
     found = [str(p) for p in (Path.home(), Path.home().resolve(), temp, temp.resolve()) if len(p.parts) > 1]
-    return [*dict.fromkeys(found), "/private/tmp", "/tmp/"]
+    return [*dict.fromkeys(found), "/private/tmp", "/tmp"]
 
 
-def scrub_run(value, prefixes: list[Path]):
-    """A copy of `value` with every path in `prefixes` (the work folder, both spellings) replaced by `<work>` in
-    each string. A string that still holds a home, temp or /tmp path is refused. Raises InvalidAnswer."""
+def scrub_prefixes(work: Path, rcr: tuple | None = None, kb_root: Path | None = None) -> list[tuple[str, str]]:
+    """(path, placeholder) pairs, longest path first: the work folder (which also prefixes the findings and
+    draft files, named `<work name>.findings.*`), the kb session folder, and the rcr binary and skill."""
+    pairs = [(work, WORK_PLACEHOLDER)]
+    if kb_root:
+        pairs.append((kb_root, WORK_PLACEHOLDER))
+    if rcr:
+        pairs += [(rcr[0], "<rcr-skill>"), (rcr[1], "<rcr-binary>")]
+    found = {(str(spelling), holder) for path, holder in pairs for spelling in spellings(path)}
+    return sorted(found, key=lambda pair: len(pair[0]), reverse=True)
+
+
+def path_pattern(path: str) -> str:
+    """Regex for `path` as whole path segments: after the start, a non-path character or `file://`, and not
+    followed by more name. So `/tmp` matches in `see /tmp`, `/tmp/x` and `file:///tmp/x`, but not in
+    `tests/tmp/a.py`, `https://host/tests/tmp/a.py` or `/tmpl`."""
+    return rf"(?:(?<![\w./+-])|(?<=file://)){re.escape(path)}(?![\w+-])"
+
+
+def replace_path(text: str, path: str, holder: str) -> str:
+    """`path` becomes `holder`, whole path segments only (see path_pattern)."""
+    return re.sub(path_pattern(path), holder, text)
+
+
+def scrub_run(value, prefixes: list[tuple[str, str]]):
+    """A copy of `value` with every path in `prefixes` replaced by its placeholder in each string. A string
+    that still holds a home, temp or /tmp path is refused. Raises InvalidAnswer."""
     if isinstance(value, str):
-        for prefix in sorted({str(p) for p in prefixes}, key=len, reverse=True):
-            value = value.replace(prefix, WORK_PLACEHOLDER)
+        for path, holder in prefixes:
+            value = replace_path(value, path, holder)
         for path in leftover_paths():
-            if path in value:
+            if re.search(path_pattern(path), value):
                 raise InvalidAnswer(f"the run still holds the local path {path}; refused, not written")
         return value
     if isinstance(value, list):
@@ -685,7 +709,7 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
             command = rcr_command(frozen["model"], denied, prompt, rcr_binary, findings, base, head, session.script,
                                   checker, draft, drafter)
             return finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr,
-                                 findings, session.env, session.used, session.saved, (draft, drafter))
+                                 findings, session.env, session.used, session.saved, (draft, drafter), session.root)
     finally:
         if findings is not None:
             findings.unlink(missing_ok=True)
@@ -695,7 +719,7 @@ def review(source: Path, work: Path, raw_file: Path, out_file: Path, binary: Pat
 
 def finish_review(command, work, raw_file, out_file, template, binary, case_dir, prepared, rcr, findings,
                   kb_env: dict[str, str] | None = None, kb_used=None, kb_saved=None,
-                  kb_draft: tuple[Path, Path] | None = None) -> str:
+                  kb_draft: tuple[Path, Path] | None = None, kb_root: Path | None = None) -> str:
     """Runs Claude Code, checks and wraps its answer, and writes the run file. `kb_env` points the test
     build at the run's config; any other run never sees that variable. `kb_saved` lists the outputs of the
     transport script that were kept, which the export check reads. `kb_draft` is the draft file and its
@@ -728,8 +752,7 @@ def finish_review(command, work, raw_file, out_file, template, binary, case_dir,
     else:
         fields = answer_fields(extract_json(meta["result"]))
     run = {**template, **fields, "measurements": measurements(meta, wall_ms)}
-    # The work folder also holds the findings file and the kb session folder, so its parent is the prefix.
-    run = scrub_run(run, spellings(work.parent))
+    run = scrub_run(run, scrub_prefixes(work, rcr, kb_root))
     write_validated(out_file, run, binary, case_dir)
     m = run["measurements"]
     cost = "null" if m["cost_usd"] is None else f"${m['cost_usd']:.4f}"
@@ -957,19 +980,40 @@ DIFF = {"base": "init", "head": "head"}
 
 
 def self_test_scrub(refused) -> None:
-    top = Path(tempfile.gettempdir()) / "kb-baseline-claude-x"
-    prefixes = [top, Path("/private/tmp/kb-baseline-claude-x")]
-    run = {"case": "c", "n": 3, "gaps": [{"code": "kb_x"}], "outward_draft": f"see {top}/kb/findings.json",
-           "findings": [{"body": {"text": "a /private/tmp/kb-baseline-claude-x/w/repo b"}}], "withdrawn": []}
+    temp = Path(tempfile.gettempdir())
+    work, root = temp / "kb-baseline-claude-x" / "case", temp / "kb-baseline-claude-x" / "kb-baseline-kb.y"
+    rcr = (Path("/opt/skill"), Path("/opt/bin/rcr"), None)
+    prefixes = scrub_prefixes(work, rcr, root)
+    alt = str(spellings(work)[-1])  # the resolved spelling (/private/var/... on macOS)
+    run = {"case": "c", "n": 3, "gaps": [{"code": "kb_x"}], "outward_draft": f"see {work}/repo/a.py and {root}/bin.",
+           "findings": [{"body": {"text": f"a {alt}/repo b {work}.findings.z"}}], "withdrawn": [],
+           "open_questions": ["ran /opt/bin/rcr with /opt/skill/SKILL.md"]}
     got = scrub_run(run, prefixes)
-    assert got["outward_draft"] == "see <work>/kb/findings.json", got
-    assert got["findings"][0]["body"]["text"] == "a <work>/w/repo b", got
-    assert got["n"] == 3 and got["gaps"] == run["gaps"] and str(top) in run["outward_draft"], "input changed"
-    clean = {"a": ["src/lib.rs", {"b": "no paths"}], "c": None}
+    assert got["outward_draft"] == "see <work>/repo/a.py and <work>/bin.", got
+    assert got["findings"][0]["body"]["text"] == "a <work>/repo b <work>.findings.z", got
+    assert got["open_questions"] == ["ran <rcr-binary> with <rcr-skill>/SKILL.md"], got
+    assert got["n"] == 3 and got["gaps"] == run["gaps"] and str(work) in run["outward_draft"], "input changed"
+    clean = {"a": ["src/lib.rs", "src/tmpl.rs", {"b": "no paths"}], "c": None}
     assert scrub_run(clean, prefixes) == clean
-    for leak in (str(Path.home() / "notes.txt"), "/tmp/other/file", "/private/tmp/y",
-                 str(Path(tempfile.gettempdir()) / "other")):
+    assert refused(scrub_run, f"{work}x/y", prefixes), "a longer sibling name is not the work folder"
+    assert replace_path("a/tmp/x and /tmp/xy", "/tmp/x", "<w>") == "a/tmp/x and /tmp/xy"
+    assert replace_path("(/tmp/x) '/tmp/x'", "/tmp/x", "<w>") == "(<w>) '<w>'"
+    for leak in (str(Path.home() / "notes.txt"), "/tmp/other/file", "/private/tmp/y", str(temp / "other"),
+                 "file:///tmp/x", "`/tmp/x`", "see /tmp/x in prose", "(/tmp)", "at /tmp", "/private/tmp",
+                 str(Path.home()), str(temp)):
         assert refused(scrub_run, {"open_questions": ["x", [f"see {leak}"]]}, prefixes), leak
+    for fine in ("tests/tmp/helper.py", "https://github.com/o/r/blob/x/tests/tmp/a.py", "/tmpl and /tmp2",
+                 "https://example.com/tmp/x", "/private/tmpl"):
+        assert scrub_run(fine, prefixes) == fine, fine
+    # With the system temp dir somewhere else, a bare `/tmp` and its directory are still refused.
+    old_tempdir = tempfile.tempdir
+    tempfile.tempdir = "/var/elsewhere/T"
+    try:
+        for leak in ("/var/elsewhere/T", "/var/elsewhere/T/x", "see /tmp"):
+            assert refused(scrub_run, leak, prefixes), leak
+        assert scrub_run("/var/elsewhere/Tx", prefixes) == "/var/elsewhere/Tx"
+    finally:
+        tempfile.tempdir = old_tempdir
 
 
 def sample_export(**changes) -> dict:
@@ -1203,6 +1247,10 @@ if case == "nested":
     answer["findings"] = [{"bogus": 1}]
 if case == "nulls":
     del meta["total_cost_usd"], meta["usage"]["output_tokens"]
+if case == "paths":
+    answer["outward_draft"] = f"see {os.getcwd()}/repo and src/tmpl.rs"
+if case == "leak":
+    answer["outward_draft"] = "see /tmp/other/file"
 meta["result"] = json.dumps(answer)
 print(json.dumps(meta))
 """
@@ -1478,7 +1526,7 @@ def self_test_main() -> None:
         assert f"Read(/{(root / 'real').resolve()}/**)" in link_rules
         frozen = {"guideline_version": GUIDELINE_VERSION, "model": "m", "temperature": 1.0}
         prepared = root / "prepared"
-        for case in ("ok", "bad", "nested", "nulls"):
+        for case in ("ok", "bad", "nested", "nulls", "paths", "leak"):
             folder = prepared / case / "local"
             (folder / "repo").mkdir(parents=True)
             (folder / "diff.patch").write_text("", encoding="utf-8")
@@ -1526,13 +1574,15 @@ def self_test_main() -> None:
         # PREPARED_DIR and RUNS_DIR are under the system temp dir, and so is the default work folder.
         assert run_main(["--kb-baseline", str(bin_dir / "kb-baseline")]) == 1
         cwds = [Path(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        assert len(cwds) == 4 and len(work_dirs) == 1
+        assert len(cwds) == 6 and len(work_dirs) == 1
         assert all(cwd.resolve().parent == work_dirs[0].resolve() for cwd in cwds), cwds
         ok = json.loads((runs / "ok" / "local.json").read_text(encoding="utf-8"))
         assert ok["measurements"] == {"latency_ms": 50, "tokens": 10, "cost_usd": 0.02}
         nulls = json.loads((runs / "nulls" / "local.json").read_text(encoding="utf-8"))
         assert nulls["measurements"] == {"latency_ms": 50, "tokens": None, "cost_usd": None}
-        for case in ("bad", "nested"):
+        paths = json.loads((runs / "paths" / "local.json").read_text(encoding="utf-8"))
+        assert paths["outward_draft"] == "see <work>/repo and src/tmpl.rs", paths["outward_draft"]
+        for case in ("bad", "nested", "leak"):
             assert not (runs / case / "local.json").exists(), case
             assert (root / "runs.raw" / case / "local.json").is_file(), case
         leftovers = [p.name for p in runs.rglob("*") if p.is_file() and p.name.endswith(".tmp")]
