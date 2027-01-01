@@ -153,31 +153,31 @@ fn deadline_of(body: &[u8], cap_ms: u64) -> Duration {
 
 async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let started = Instant::now();
-    // No token in a form that could be looked up: refuse before reading anything.
-    if authorization(headers).and_then(bearer_token).is_none() {
-        return Err(ApiError::Unauthorized);
-    }
     // The body is read within the shortest time the service ever gives a query, counted from the
     // first byte: a client that is too slow gets a 408 and holds nothing. The request's own
-    // deadline is only known once the body is here.
+    // deadline is only known once the body is here, so the same time bounds the lookup of the
+    // caller below.
     let body_time = state
         .body_read_timeout
         .min(Duration::from_millis(state.query_max_ms));
+    // Who is asking, and may that role query at all, before a byte of the body is read: a missing
+    // or unknown token (the same 401 for both) and a connector, policy or operator token (403)
+    // never make the service buffer or decode a body.
+    let principal = reader(state, headers, started, body_time).await?;
     let bytes = read_body(headers, body, QUERY_BODY_LIMIT, body_time).await?;
     let budget = Budget {
         started,
         deadline: deadline_of(&bytes, state.query_max_ms),
     };
-    // The body took longer than the request allows: stop before any authentication or database
-    // work. Nothing is known about the caller yet, so this is the same 503 as any other deadline
-    // that passes before authorization.
+    // The body took longer than the request allows: stop before any more database work. This is the
+    // same 503 as any other deadline that passes before authorization.
     if budget.remaining().is_zero() {
         return Err(ApiError::Unavailable);
     }
     // Set once authentication and authorization have succeeded. The outer timer drops the work
     // from outside, so the work reports its progress through this cell.
     let authorized = AtomicBool::new(false);
-    let work = answer(state, headers, &bytes, budget, &authorized);
+    let work = answer(state, &principal, &bytes, budget, &authorized);
     let outcome = tokio::time::timeout(budget.remaining() + OUTER_GRACE, work).await;
     let response = match outcome {
         Ok(Ok(response)) => response,
@@ -190,12 +190,51 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     serde_json::to_vec(&response).map_err(|_| internal("encode_error"))
 }
 
+/// The principal behind the bearer token, if it is a reader. A missing, malformed or unknown token
+/// is one `Unauthorized`, and any other role is `Forbidden`. It runs in its own short transaction,
+/// bounded by `limit` from `started`, and gives the connection back before the body is read. A
+/// full pool or a slow database is the same 503 as any other deadline before authorization.
+async fn reader(
+    state: &AppState,
+    headers: &HeaderMap,
+    started: Instant,
+    limit: Duration,
+) -> Result<Principal, ApiError> {
+    // No token in a form that could be looked up: nothing to query the database with.
+    if authorization(headers).and_then(bearer_token).is_none() {
+        return Err(ApiError::Unauthorized);
+    }
+    let budget = Budget {
+        started,
+        deadline: limit,
+    };
+    let lookup = async {
+        let mut tx = tokio::time::timeout(budget.remaining(), state.pool.begin())
+            .await
+            .map_err(|_| Stop::Deadline)??;
+        budget.arm(&mut tx).await?;
+        let principal = authenticate(&mut *tx, authorization(headers)).await?;
+        Ok::<_, Stop>(principal)
+    };
+    let found = match tokio::time::timeout(budget.remaining() + OUTER_GRACE, lookup).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(Stop::Api(error))) => return Err(error),
+        Ok(Err(Stop::Deadline)) | Err(_) => return Err(ApiError::Unavailable),
+    };
+    let principal = found.ok_or(ApiError::Unauthorized)?;
+    if matches!(principal.role, Role::Reader { .. }) {
+        Ok(principal)
+    } else {
+        Err(ApiError::Forbidden)
+    }
+}
+
 /// Everything from the first connection to the shared answer, in one transaction. The outer timer
 /// of [`run`] is only the bound if the database's own limit does not fire first. Dropping this
 /// future alone would leave a statement running on a connection nobody can use.
 async fn answer(
     state: &AppState,
-    headers: &HeaderMap,
+    principal: &Principal,
     bytes: &[u8],
     budget: Budget,
     authorized: &AtomicBool,
@@ -204,11 +243,8 @@ async fn answer(
         .await
         .map_err(|_| Stop::Deadline)??;
     budget.arm(&mut tx).await?;
-    let principal = authenticate(&mut *tx, authorization(headers))
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
     let request: QueryRequest = decode_request(bytes)?;
-    let repository = authorize(&mut tx, budget, &principal, &request).await?;
+    let repository = authorize(&mut tx, budget, principal, &request).await?;
     authorized.store(true, Ordering::Relaxed);
     // A revision is never answered from the default branch: with no snapshot for it, a gap.
     let pin =

@@ -227,6 +227,88 @@ async fn a_connector_token_cannot_query() {
     w.db.finish().await;
 }
 
+/// A body that records whether the server ever asked for it, and would never finish if it did.
+fn unread_body(polled: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> axum::body::Body {
+    let polled = polled.clone();
+    axum::body::Body::from_stream(futures_util::stream::poll_fn(move |_| {
+        polled.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::task::Poll::<Option<Result<Vec<u8>, std::io::Error>>>::Pending
+    }))
+}
+
+async fn post_streamed(
+    w: &World,
+    token: Option<&str>,
+    body: axum::body::Body,
+) -> (StatusCode, Vec<u8>) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::post("/v1/query");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let response = app(&w.db, 5000)
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn a_wrong_role_is_a_403_even_with_a_malformed_or_oversized_body() {
+    let w = world().await;
+    let router = app(&w.db, 5000);
+    let tokens = [
+        w.db.connector("tenant-a", w.binding).await,
+        w.db.policy("tenant-a", w.repository).await,
+        w.db.operator("tenant-a", w.repository).await,
+    ];
+    for token in &tokens {
+        for body in [b"{not json".to_vec(), Vec::new(), vec![b' '; 65 * 1024]] {
+            let (status, bytes) = post(&router, "/v1/query", Some(token), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error_code(&parsed), ErrorCode::Forbidden);
+        }
+    }
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_wrong_role_or_unknown_token_is_refused_without_the_body_being_read() {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let w = world().await;
+    let connector = w.db.connector("tenant-a", w.binding).await;
+    for (token, expected) in [
+        (Some(connector.as_str()), StatusCode::FORBIDDEN),
+        (Some("not-a-token"), StatusCode::UNAUTHORIZED),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let polled = Arc::new(AtomicBool::new(false));
+        let (status, _) = post_streamed(&w, token, unread_body(&polled)).await;
+        assert_eq!(status, expected, "{token:?}");
+        assert!(!polled.load(Ordering::SeqCst), "{token:?}: body was read");
+    }
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_unknown_token_with_a_malformed_body_gets_the_same_401() {
+    let w = world().await;
+    let router = app(&w.db, 5000);
+    let (missing, body_missing) = post(&router, "/v1/query", None, b"{not json".to_vec()).await;
+    for body in [b"{not json".to_vec(), vec![b' '; 65 * 1024]] {
+        let (status, bytes) = post(&router, "/v1/query", Some("not-a-token"), body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(bytes, body_missing);
+    }
+    assert_eq!(missing, StatusCode::UNAUTHORIZED);
+    w.db.finish().await;
+}
+
 #[tokio::test]
 async fn a_bad_request_is_a_400_that_does_not_echo_the_input() {
     let w = world().await;
@@ -572,7 +654,9 @@ async fn a_full_pool_before_authorization_is_a_503_for_every_caller_never_a_200_
     let w = world().await;
     ingest(&w, "42", "text").await;
     let pool = w.db.api_pool(1);
-    let router = common::http::app_with_pool(pool.clone(), 5000);
+    // The service's cap bounds the lookup of the caller, which runs before the body (and its own
+    // deadline) is known.
+    let router = common::http::app_with_pool(pool.clone(), 500);
     let held = pool.acquire().await.unwrap();
     let request = query_request("repo-17", &json!({"deadline_ms": 200}));
     // A valid token must not look invalid; an invalid one must not get an answer.
