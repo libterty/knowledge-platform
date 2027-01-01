@@ -25,7 +25,7 @@ A client is found by the SHA-256 of its bearer token (`auth.rs:95`). Its tenant 
 
 ### Endpoints
 
-Each handler checks the role with a `let … else` right after authentication and before it reads the body.
+The ingest, revoke and rebuild handlers authenticate, then check the role with a `let … else`, and only then read the body. The query handler runs in another order (`http/query.rs:154`): it refuses a request without a well-formed bearer header (401) before reading anything, then reads the whole body (at most 64 KiB, within the shorter of 10 s and the service's query cap) to learn the deadline, then authenticates, decodes the body and only then checks the role (`http/query.rs:207`–`211`). So a connector, policy or operator token with a malformed query body gets 400, not 403.
 
 | Action | Connector | Reader | Policy | Operator | No or unknown token |
 |---|---|---|---|---|---|
@@ -71,7 +71,7 @@ In the order `http/query.rs` runs them, in one transaction:
 5. **Second check, before sharing** (`http/query.rs:622`, `db/query.rs:614`). The same predicates again with a fresh database clock, for the rows and for the evidence of the outgoing edges that brought a neighbor. It reads the sensitivity and the binding's recipient settings as they are now. A dropped direct hit gives the gap `permission_unverified`. Tests: `db_query::recheck_drops_what_turned_stale_after_the_first_read`, `db_query::recipient_settings_tightened_after_the_first_read_apply_at_sharing`, `db_query::a_sensitivity_tightened_after_the_first_read_withholds_the_excerpt`, `db_revocation_reads::the_second_check_drops_evidence_revoked_after_the_first_read`, `http_query_fence_race::a_neighbor_is_dropped_when_the_edge_evidence_goes_stale_between_the_checks`.
 6. **Excerpts.** Bodies are read only for rows that may be shared, cut in the database, and the read filters revoked evidence once more (`db/query.rs:734`; `db_revocation_reads::the_excerpt_of_revoked_evidence_is_never_read_even_before_the_purge`, `db_query::a_find_carries_no_body_and_an_excerpt_is_cut_in_the_database`).
 7. **Policy epoch guard.** The repository's `policy_epoch` is read before the first read and after the excerpts; if a revocation moved it, every item is dropped with the gap `policy_changed` (`http/query.rs:410`; `http_policy_changed::a_revocation_between_the_two_reads_drops_every_item_and_says_so`, `http_policy_changed::a_revocation_at_the_excerpt_read_drops_every_item_and_says_so`).
-8. **Snapshot state guard.** The pinned snapshot's state is the last read; a fence during the query drops everything with `snapshot_fenced` (`http/query.rs:417`; `http_query_fence_race::a_snapshot_fenced_while_the_query_runs_returns_no_content`).
+8. **Snapshot state guard.** The snapshot's state is the last read (`http/query.rs:417`). If a query that named a snapshot or revision finds it fenced, every item is dropped with `snapshot_fenced` (`http_query_fence_race::a_snapshot_fenced_while_the_query_runs_returns_no_content`). A query that named neither only borrowed the newest default generation for its neighbors: it keeps its direct hits, drops the rows that came through the fenced generation and, when it asked for objects, gets the gap `relations_unavailable` (`http_query_fence_race::an_unpinned_query_keeps_its_own_hits_when_the_generation_is_fenced_and_drops_the_neighbors`).
 9. **Sharing rules** (`share.rs:333`), below.
 
 ### Sharing rules
@@ -150,7 +150,7 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 1. **Isolation across tenants, repositories and identities.** Tested for tenants, repositories, provider instances, purposes and same-name objects (`db_query::two_provider_instances_with_the_same_repository_id_do_not_mix`). Not yet: identities of people (a reader is a client token), summaries (none exist), and inheritance of restrictions: derived evidence takes the sensitivity its connector sends, not the strictest of its basis (`db/evidence.rs:278`). The audience is only matched against the client's list.
 2. **No reappearance.** Revocation, late evidence, derived evidence, index writes and snapshot builds are covered above. Not yet: a person leaving, App removal (no connector), cache hits (no cache), backup restore. Revoked metadata (locator, native ID, derivation, `acl_checks`) is kept forever. Expired evidence is hidden but never deleted. Relations of fenced and purged generations stay.
-3. **Matrix, lifecycle, negative tests.** This page. Untested cells: an operator token on `/v1/query`, `/v1/ingest` and `/v1/revoke`, and disabling a client token. CI runs `make db-test` on every pull request (`.github/workflows/ci.yml:81`); whether that job is a required check is a repository setting, **unverified**. Nothing yet ties a failing access test to pilot expansion.
+3. **Matrix, lifecycle, negative tests.** This page. Untested cells: an operator token on `/v1/query`, `/v1/ingest` and `/v1/revoke`, and disabling a client token. CI runs `make db-test` on every pull request that is not a draft (`.github/workflows/ci.yml:82`, `:110`); whether that job is a required check is a repository setting, **unverified**. Nothing yet ties a failing access test to pilot expansion.
 4. **Backup, revoke, restore.** Not implemented. The ledger is in the data database; the restore procedure is manual and untested.
 5. **Two readers on a warm cache.** No cache exists. The policy epoch is per repository, not per source object.
 6. **Permission older than the maximum age.** Denied. No live recheck against a source.
@@ -166,7 +166,7 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 | 身分 | 是什麼 | 綁定 | 佐證 |
 |---|---|---|---|
 | Connector | `api_clients` 的一列，kind 是 `connector` | 一個 binding | `auth.rs:22`、`auth.rs:72` |
-| Reader | kind 是 `reader` | 一個 repo，以及允許的用途和收件對象清單 | `auth.rs:25`；`migrations/0002_access.sql:36` |
+| Reader | kind 是 `reader` | 一個 repo，以及允許的用途和受眾（`audience`）清單 | `auth.rs:25`；`migrations/0002_access.sql:36` |
 | Policy | kind 是 `policy` | 一個 repo | `auth.rs:32`；`migrations/0003_revocation.sql:20` |
 | Operator | kind 是 `operator` | 一個 repo | `auth.rs:34`；`migrations/0005_snapshots.sql:246` |
 | `kb_owner` | 執行 `kb-migrate` 和 owner SQL 的資料庫角色 | 全部 | `migrations/0001_core.sql:11`；[維運](operations.md#部署) |
@@ -178,12 +178,12 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 ### 端點
 
-每個 handler 在驗證身分之後、讀 body 之前，先用 `let … else` 確認角色。
+ingest、revoke、rebuild 三個 handler 先驗證身分，再用 `let … else` 確認角色，確認完才讀 body。query 的順序不同（`http/query.rs:154`）：沒有格式正確的 bearer header，什麼都不讀就回 401；有的話先讀完整個 body（最多 64 KiB，時間上限取 10 秒和服務查詢上限中較短的那個），從裡面取得截止時間，接著才驗證身分、解析 body，最後才確認角色（`http/query.rs:207`–`211`）。所以 connector、policy 或 operator 的 token 送來格式錯誤的查詢 body，會得到 400，不是 403。
 
 | 動作 | Connector | Reader | Policy | Operator | 沒有 token 或 token 不認得 |
 |---|---|---|---|---|---|
 | `POST /v1/ingest` | **允許**，只能寫自己的 binding（`http/ingest.rs:78`）；`http_ingest::an_item_is_written_and_queued_for_indexing` | 403；`http_ingest::a_reader_token_cannot_ingest` | 403；`http_revoke::only_a_policy_client_may_revoke_and_nothing_is_written_otherwise` | 程式碼回 403（`http/ingest.rs:78`），**沒有測試** | 401；`http_ingest::no_token_or_a_wrong_one_is_a_401_and_writes_nothing` |
-| `POST /v1/query` | 403；`http_query::a_connector_token_cannot_query` | **允許**，限自己的 repo、清單內的用途和收件對象（`http/query.rs:326`） | 403；`http_revoke::only_a_policy_client_may_revoke_and_nothing_is_written_otherwise` | 程式碼回 403（`http/query.rs:332`），**沒有測試** | 兩種情況都回同一個 401；`http_query::a_missing_or_unknown_token_gets_the_same_401` |
+| `POST /v1/query` | 403；`http_query::a_connector_token_cannot_query` | **允許**，限自己的 repo、清單內的用途和受眾（`http/query.rs:326`） | 403；`http_revoke::only_a_policy_client_may_revoke_and_nothing_is_written_otherwise` | 程式碼回 403（`http/query.rs:332`），**沒有測試** | 兩種情況都回同一個 401；`http_query::a_missing_or_unknown_token_gets_the_same_401` |
 | `POST /v1/revoke` | 403；`http_revoke::only_a_policy_client_may_revoke_and_nothing_is_written_otherwise` | 403；同一個測試 | **允許**，限自己 repo 的 binding（`http/revoke.rs:59`） | 程式碼回 403（`http/revoke.rs:59`），**沒有測試** | 401；同一個測試 |
 | `POST /v1/rebuild` | 403；`http_rebuild::only_an_operator_may_rebuild` | 403；同一個測試 | 403；同一個測試 | **允許**，限自己的 repo（`http/rebuild.rs:43`） | 401；同一個測試 |
 
@@ -192,7 +192,7 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 | 情況 | 回應 | 佐證 |
 |---|---|---|
 | Reader 指定別的租戶的 repo、同租戶的另一個 repo，或不存在的 repo | 同一個 404 | `http/query.rs:341`；`http_query::another_tenants_repository_looks_exactly_like_a_missing_one`、`http_query::a_reader_bound_to_one_repository_cannot_query_another_of_its_tenant` |
-| Reader 要求的用途或收件對象不在清單裡（空清單什麼都不允許） | 403 `unsupported_audience` | `http/query.rs:345`；`http_query::a_purpose_or_audience_the_client_may_not_use_is_a_403`；`db_access::a_new_client_may_use_no_purpose_and_no_audience` |
+| Reader 要求的用途或受眾不在清單裡（空清單什麼都不允許） | 403 `unsupported_audience` | `http/query.rs:345`；`http_query::a_purpose_or_audience_the_client_may_not_use_is_a_403`；`db_access::a_new_client_may_use_no_purpose_and_no_audience` |
 | Connector 送的項目寫了別的 binding 或來源 | 403，整批都不寫入 | `db/evidence.rs:532`；`http_ingest::an_item_for_another_binding_is_a_403_and_nothing_is_written` |
 | Connector 的 binding 屬於別的租戶 | 403 | `db/evidence.rs:170`；`db_evidence::a_binding_of_another_tenant_is_unknown_and_writes_nothing` |
 | Connector 的 binding 已撤權 | 403 | `db/evidence.rs:338`；`http_revoke::ingest_to_a_revoked_binding_is_a_403_and_writes_nothing` |
@@ -206,7 +206,7 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 | 動作 | 誰能做 | 佐證 |
 |---|---|---|
-| 建立 repo、binding、用戶端；設定 binding 的用途、`external_model`、`model_regions`，以及用戶端的用途和收件對象 | 只有 `kb_owner` 用 SQL。新資料列一開始什麼都不允許 | `migrations/0002_access.sql:4`；`db_access::a_new_binding_allows_no_external_model_and_no_region`、`db_access::the_api_and_the_worker_cannot_loosen_or_read_what_they_should_not` |
+| 建立 repo、binding、用戶端；設定 binding 的用途、`external_model`、`model_regions`，以及用戶端的用途和受眾 | 只有 `kb_owner` 用 SQL。新資料列一開始什麼都不允許 | `migrations/0002_access.sql:4`；`db_access::a_new_binding_allows_no_external_model_and_no_region`、`db_access::the_api_and_the_worker_cannot_loosen_or_read_what_they_should_not` |
 | 停用用戶端 token | `kb_owner` 刪除或修改 `api_clients` 那一列，沒有任何保護或紀錄 | **沒有測試**；也沒有對應的程式碼 |
 | 發布快照（`building` → `ready`） | `kb_worker` 的成員 | `migrations/0005_snapshots.sql:124`；`db_snapshots_schema::only_the_worker_publishes_and_only_the_owner_fences_and_purges` |
 | 封存（`building`/`ready` → `fenced`）和清除（`fenced` → `purged`）快照 | `kb_owner` 的成員，而且不是 `kb_worker` 的成員 | `migrations/0005_snapshots.sql:128`；同一個測試、`db_snapshots_schema::a_login_that_is_a_member_of_a_role_is_judged_by_that_role` |
@@ -217,26 +217,26 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 依 `http/query.rs` 的執行順序，全部在同一個交易裡：
 
-1. **角色、repo、用途和收件對象。** 見上面的表格（`http/query.rs:326`）。收件對象（audience）只在這裡和用戶端清單比對，其他地方都不看：SQL 和分享規則都沒有讀它（搜尋 `src/db` 和 `src/share.rs` 確認過）。
+1. **角色、repo、用途和受眾。** 見上面的表格（`http/query.rs:326`）。受眾（`audience`）只在這裡和用戶端清單比對，其他地方都不看：SQL 和分享規則都沒有讀它（搜尋 `src/db` 和 `src/share.rs` 確認過）。
 2. **快照。** 指定的世代或版本，必須是呼叫端 repo 裡 `ready` 的快照；否則回缺口 `snapshot_unavailable`，已封存或已清除的回 `snapshot_fenced`（`http/query.rs:286`；`http_query_snapshots::the_generation_number_of_another_repository_is_a_missing_snapshot`、`http_query_snapshots::a_generation_that_can_not_answer_gives_a_gap_and_no_items`）。
 3. **第一次檢查：檢索前，在 SQL 裡**（`db/query.rs:181`）。每一列都要全部通過：repo 屬於呼叫端的租戶；在 `as_of` 之前記錄、在 `as_of` 時有效、沒有超過 `expires_at`；不在 `revoked_evidence` 裡；權限檢查沒有過期；請求的用途在 binding 的 `purposes` 裡；指定快照的查詢只拿得到快照版本的程式碼證據。沒有權限檢查紀錄的證據沒有 `acl_state`，永遠不會被回傳。測試：`db_query::two_tenants_with_the_same_repository_name_see_only_their_own`、`db_query::evidence_of_another_purpose_is_invisible_and_leaves_no_gap`、`db_query::evidence_with_no_permission_state_is_invisible_and_no_gap`、`db_revocation_reads::revoked_evidence_is_not_found_by_listing_by_object_or_by_text`、`db_revocation_reads::a_replay_as_of_before_the_revocation_still_hides_the_revoked_evidence`。
-4. **相鄰證據**（查詢帶物件、又有快照時）。每條邊背後的證據要通過同樣的條件。從查詢物件出發的邊，這筆證據還要能分享給這次的收件對象；最多追 1,000 筆邊的證據、回 50 筆相鄰證據（`db/query.rs:324`、`db/query.rs:329`）。沒有收件對象的查詢不追出發的邊。測試：`http_query_snapshots::a_revoked_stale_or_out_of_purpose_edge_is_not_a_neighbor`、`http_query_snapshots::a_neighbor_is_not_followed_when_the_evidence_of_its_edge_is_restricted`、`http_query_snapshots::a_query_without_recipients_follows_no_outgoing_edge_and_reports_no_gap`。
+4. **相鄰證據**（查詢帶物件、又有快照時）。每條邊背後的證據要通過同樣的條件。從查詢物件出發的邊，這筆證據還要能分享給這次的收件者；最多追 1,000 筆邊的證據、回 50 筆相鄰證據（`db/query.rs:324`、`db/query.rs:329`）。沒有收件者的查詢不追出發的邊。測試：`http_query_snapshots::a_revoked_stale_or_out_of_purpose_edge_is_not_a_neighbor`、`http_query_snapshots::a_neighbor_is_not_followed_when_the_evidence_of_its_edge_is_restricted`、`http_query_snapshots::a_query_without_recipients_follows_no_outgoing_edge_and_reports_no_gap`。
 5. **第二次檢查：分享前**（`http/query.rs:622`、`db/query.rs:614`）。用資料庫的新時間再跑一次同樣的條件，對象是要回傳的列，以及帶進相鄰證據的那些出發邊的證據。這次讀的是當下的敏感度和 binding 的收件設定。直接命中的列被丟掉時，回缺口 `permission_unverified`。測試：`db_query::recheck_drops_what_turned_stale_after_the_first_read`、`db_query::recipient_settings_tightened_after_the_first_read_apply_at_sharing`、`db_query::a_sensitivity_tightened_after_the_first_read_withholds_the_excerpt`、`db_revocation_reads::the_second_check_drops_evidence_revoked_after_the_first_read`、`http_query_fence_race::a_neighbor_is_dropped_when_the_edge_evidence_goes_stale_between_the_checks`。
 6. **摘錄。** 只有可以分享的列才會讀內文，在資料庫裡就先截斷，而且讀的時候會再濾一次撤權（`db/query.rs:734`；`db_revocation_reads::the_excerpt_of_revoked_evidence_is_never_read_even_before_the_purge`、`db_query::a_find_carries_no_body_and_an_excerpt_is_cut_in_the_database`）。
 7. **Policy epoch 保護。** 第一次讀之前和讀完摘錄之後，各讀一次 repo 的 `policy_epoch`；中間有撤權讓它變了，就丟掉所有項目，回缺口 `policy_changed`（`http/query.rs:410`；`http_policy_changed::a_revocation_between_the_two_reads_drops_every_item_and_says_so`、`http_policy_changed::a_revocation_at_the_excerpt_read_drops_every_item_and_says_so`）。
-8. **快照狀態保護。** 指定的快照狀態是交易裡最後讀的東西；查詢進行中被封存，就全部丟掉，回 `snapshot_fenced`（`http/query.rs:417`；`http_query_fence_race::a_snapshot_fenced_while_the_query_runs_returns_no_content`）。
+8. **快照狀態保護。** 快照狀態是交易裡最後讀的東西（`http/query.rs:417`）。有指定快照或版本的查詢，發現快照已被封存，就全部丟掉，回 `snapshot_fenced`（`http_query_fence_race::a_snapshot_fenced_while_the_query_runs_returns_no_content`）。兩者都沒指定的查詢，只是借用最新的預設分支世代來找相鄰證據：它保留自己直接命中的結果，丟掉經由被封存世代找到的列；查詢有帶物件時，回缺口 `relations_unavailable`（`http_query_fence_race::an_unpinned_query_keeps_its_own_hits_when_the_generation_is_fenced_and_drops_the_neighbors`）。
 9. **分享規則**（`share.rs:333`），見下一節。
 
 ### 分享規則
 
 第二次檢查之後逐項套用。出處位置（locator）一律回傳，這裡只決定有沒有摘錄。
 
-| 生效的敏感度 | 沒有收件對象 | 收件對象全是 `person` | 有模型收件對象（其他任何類型），binding 開了 `external_model` 且列出它的區域 | 有 binding 不允許的模型收件對象 |
+| 生效的敏感度 | 沒有收件者 | 收件者全是 `person` | 有模型收件者（其他任何類型），binding 開了 `external_model` 且列出它的區域 | 有 binding 不允許的模型收件者 |
 |---|---|---|---|---|
 | `public`、`internal`、`confidential` | 只有出處 | 有摘錄 | 有摘錄 | 只有出處 |
 | `restricted`、`unknown`、其他任何文字 | 只有出處 | 只有出處 | 只有出處 | 只有出處 |
 
-佐證：`share.rs:77`（收件對象）、`share.rs:156` 和 `share.rs:162`（敏感度）；`share::tests::a_query_that_names_no_recipient_gets_locators_and_no_excerpt`、`share::tests::restricted_and_unknown_evidence_gets_no_excerpt_for_anyone`、`share::tests::a_model_is_refused_when_the_binding_allows_no_external_model`、`share::tests::an_unknown_recipient_type_is_treated_as_a_model`；同一條規則的 SQL 版本：`db_share_parity::the_sql_predicate_and_share_shareable_agree_for_every_combination`。生效的敏感度是所有檢查紀錄裡最嚴格的那一個，所以之後的檢查只能收緊、不能放寬（`migrations/0001_core.sql:133`；`db_acl::a_stricter_sensitivity_takes_effect_and_a_looser_one_does_not`）。看起來像指令的文字不會改變任何判斷（`http_query::text_that_looks_like_an_instruction_changes_no_decision`）。
+佐證：`share.rs:77`（收件者）、`share.rs:156` 和 `share.rs:162`（敏感度）；`share::tests::a_query_that_names_no_recipient_gets_locators_and_no_excerpt`、`share::tests::restricted_and_unknown_evidence_gets_no_excerpt_for_anyone`、`share::tests::a_model_is_refused_when_the_binding_allows_no_external_model`、`share::tests::an_unknown_recipient_type_is_treated_as_a_model`；同一條規則的 SQL 版本：`db_share_parity::the_sql_predicate_and_share_shareable_agree_for_every_combination`。生效的敏感度是所有檢查紀錄裡最嚴格的那一個，所以之後的檢查只能收緊、不能放寬（`migrations/0001_core.sql:133`；`db_acl::a_stricter_sensitivity_takes_effect_and_a_looser_one_does_not`）。看起來像指令的文字不會改變任何判斷（`http_query::text_that_looks_like_an_instruction_changes_no_decision`）。
 
 ### 權限時效
 
@@ -275,7 +275,7 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 | 資料 | 誰建立 | 誰讀 | 保留多久 | 撤權時 | 佐證 |
 |---|---|---|---|---|---|
-| 證據列：ID、物件類型、原始 ID、版本、出處、摘要值、衍生資訊 | connector，`POST /v1/ingest` | 查詢（兩次檢查）、worker | 永久。超過 `expires_at` 或 `valid_to` 只是看不到，不會刪 | 立刻擋下。資料列連同中繼資料都留著，因為撤權紀錄和衍生關係都指向它 | `migrations/0001_core.sql:70`；`db/query.rs:81`；`db_revocation_schema::purging_revoked_evidence_clears_its_body_index_and_relations_and_nothing_else` |
+| 證據列：ID、物件類型、原始 ID、版本、出處、雜湊值、衍生資訊 | connector，`POST /v1/ingest` | 查詢（兩次檢查）、worker | 永久。超過 `expires_at` 或 `valid_to` 只是看不到，不會刪 | 立刻擋下。資料列連同中繼資料都留著，因為撤權紀錄和衍生關係都指向它 | `migrations/0001_core.sql:70`；`db/query.rs:81`；`db_revocation_schema::purging_revoked_evidence_clears_its_body_index_and_relations_and_nothing_else` |
 | 內文（`evidence.body`） | connector | 查詢，只在兩次檢查都通過後當成摘錄 | 直到被清除 | 立刻擋下；清除時設成 `NULL` | `db/query.rs:734`；`migrations/0004_relation_candidates.sql:116`；`worker::a_purge_job_clears_the_body_the_index_entry_and_the_relations_of_revoked_evidence` |
 | `acl_checks` | connector，每個新的或內容沒變的項目各一列 | 把它併進 `acl_state` 的 trigger | 永久 | 不動 | `migrations/0001_core.sql:119`；`db_acl::a_recheck_of_unchanged_content_is_recorded_and_changes_nothing_else` |
 | `acl_state` | `acl_checks` 上的 trigger | 每次查詢 | 永久 | 不動（撤權另外過濾） | `migrations/0001_core.sql:145`；`db_acl::the_state_always_equals_the_aggregate_over_all_checks` |
@@ -301,9 +301,9 @@ Against the acceptance criteria of [#3](https://github.com/libterty/knowledge-pl
 
 對照 [#3](https://github.com/libterty/knowledge-platform/issues/3) 的驗收條件：
 
-1. **跨租戶、跨 repo、跨身分的隔離。** 租戶、repo、provider instance、用途和同名物件都有測試（`db_query::two_provider_instances_with_the_same_repository_id_do_not_mix`）。還沒做：人的身分（reader 是用戶端 token）、摘要（目前沒有）、限制的繼承：衍生證據的敏感度是 connector 送什麼就存什麼，不會取 basis 裡最嚴格的（`db/evidence.rs:278`）。收件對象只和用戶端清單比對。
+1. **跨租戶、跨 repo、跨身分的隔離。** 租戶、repo、provider instance、用途和同名物件都有測試（`db_query::two_provider_instances_with_the_same_repository_id_do_not_mix`）。還沒做：人的身分（reader 是用戶端 token）、摘要（目前沒有）、限制的繼承：衍生證據的敏感度是 connector 送什麼就存什麼，不會取 basis 裡最嚴格的（`db/evidence.rs:278`）。受眾只和用戶端清單比對。
 2. **撤權後不再出現。** 撤權、晚到的證據、衍生的證據、索引寫入和快照建置，上面都有涵蓋。還沒做：人員離職、移除 App（還沒有 connector）、快取命中（沒有快取）、備份還原。已撤權證據的中繼資料（出處、原始 ID、衍生資訊、`acl_checks`）永久保留。過期的證據只是看不到，從來不刪。封存和清除的世代，關聯都還留著。
-3. **權限矩陣、資料生命週期、負面測試。** 就是這頁。沒有測試的格子：operator token 呼叫 `/v1/query`、`/v1/ingest`、`/v1/revoke`，以及停用用戶端 token。CI 每個 PR 都會跑 `make db-test`（`.github/workflows/ci.yml:81`）；這個 job 是不是必要檢查，屬於 repo 設定，**未驗證**。目前也還沒有機制把權限測試失敗和試行擴大綁在一起。
+3. **權限矩陣、資料生命週期、負面測試。** 就是這頁。沒有測試的格子：operator token 呼叫 `/v1/query`、`/v1/ingest`、`/v1/revoke`，以及停用用戶端 token。CI 會對每個非草稿的 PR 跑 `make db-test`（`.github/workflows/ci.yml:82`、`:110`）；這個 job 是不是必要檢查，屬於 repo 設定，**未驗證**。目前也還沒有機制把權限測試失敗和試行擴大綁在一起。
 4. **備份、撤權、還原。** 還沒做。撤權紀錄和資料在同一個資料庫；還原程序是手動的，沒有測試。
 5. **兩個 reader 共用熱快取。** 沒有快取。policy epoch 以 repo 為單位，不是以來源物件為單位。
 6. **權限超過時效。** 會拒絕。還不能向來源即時重新確認。
