@@ -505,10 +505,21 @@ fn rules(build: &Build, path: &str) -> Vec<(String, String)> {
 fn every_claim_names_the_rule_that_decided_it() {
     let lib = "mod m;\nuse m::charge as bill;\nuse std::fmt;\nuse self::gone;\n\
                fn helper() {}\n\
-               fn run() {\n    helper();\n    bill();\n    crate::m::charge();\n    x.f();\n    std::mem::drop(1);\n    nothere();\n}\n\
+               fn run() {\n    helper();\n    bill();\n    crate::m::charge();\n    self::helper();\n    m::charge();\n    x.f();\n    std::mem::drop(1);\n    nothere();\n}\n\
                struct S;\nimpl S {\n    fn a() { Self::b(); }\n    fn b() {}\n}\n";
-    let built = run(&[("src/lib.rs", lib), ("src/m.rs", "pub fn charge() {}\n")]);
+    let built = run(&[
+        ("src/lib.rs", lib),
+        (
+            "src/m.rs",
+            "pub fn charge() {}\npub fn up() {\n    super::helper();\n}\n",
+        ),
+    ]);
     let got = rules(&built, "src/lib.rs");
+    let in_m = rules(&built, "src/m.rs");
+    assert!(
+        in_m.contains(&("src/lib.rs::helper".to_owned(), "module_path".to_owned())),
+        "{in_m:?}"
+    );
     let rule_of = |to: &str, rule: &str| {
         assert!(
             got.iter().any(|(t, r)| t == to && r == rule),
@@ -522,11 +533,28 @@ fn every_claim_names_the_rule_that_decided_it() {
     rule_of("src/lib.rs::helper", "same_module");
     rule_of("src/m.rs::charge", "use_alias");
     rule_of("src/m.rs::charge", "crate_path");
+    rule_of("src/m.rs::charge", "module_path");
+    rule_of("src/lib.rs::helper", "module_path");
     rule_of("src/lib.rs::S::b", "self_type");
     rule_of("f", "unknown_name");
     rule_of("std::mem::drop", "external_path");
     rule_of("nothere", "unknown_name");
     assert_eq!(got.len(), got.iter().filter(|(_, r)| !r.is_empty()).count());
+}
+
+#[test]
+fn two_rules_that_reach_the_same_edge_on_one_line_both_stay() {
+    let built = run(&[(
+        "src/lib.rs",
+        "fn helper() {}\nfn run() { helper(); self::helper(); }\n",
+    )]);
+    let mut got: Vec<String> = rules(&built, "src/lib.rs")
+        .into_iter()
+        .filter(|(to, rule)| to == "src/lib.rs::helper" && rule != "define")
+        .map(|(_, rule)| rule)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["module_path", "same_module"]);
 }
 
 #[test]

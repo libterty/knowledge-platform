@@ -498,6 +498,22 @@ async fn the_database_refuses_a_method_the_contract_refuses() {
         .execute(&w.db.owner)
         .await;
         assert!(refused.is_err(), "{bad:?}");
+        let refused = sqlx::query(
+            "INSERT INTO relations (repository_id, generation, from_kind, from_id, to_kind, to_id, \
+                 rel_type, resolution, confidence, evidence_id, method) \
+             VALUES ($1, 1, 'issue', 'a', 'symbol', 't', 'mentions', 'resolved', 1, $2, $3)",
+        )
+        .bind(w.repository)
+        .bind(&a)
+        .bind(bad)
+        .execute(&w.db.owner)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().and_then(|e| e.constraint()),
+            Some("relations_method_check"),
+            "{bad:?}"
+        );
     }
     w.db.finish().await;
 }

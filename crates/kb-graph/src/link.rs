@@ -298,10 +298,11 @@ impl<'a> Index<'a> {
         let head = segs.first().map_or("", String::as_str);
         let mut relative = !matches!(head, "crate" | "self" | "super");
         // The rule that resolves the call, when it resolves.
-        let mut by = if relative {
-            rule::SAME_MODULE
-        } else {
-            rule::CRATE_PATH
+        let mut by = match head {
+            "crate" => rule::CRATE_PATH,
+            "self" | "super" => rule::MODULE_PATH,
+            _ if segs.len() > 1 => rule::MODULE_PATH,
+            _ => rule::SAME_MODULE,
         };
         if head == "Self" {
             by = rule::SELF_TYPE;

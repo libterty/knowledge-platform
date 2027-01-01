@@ -12,6 +12,7 @@ pub mod rule {
     pub const SAME_MODULE: &str = "same_module";
     pub const USE_ALIAS: &str = "use_alias";
     pub const CRATE_PATH: &str = "crate_path";
+    pub const MODULE_PATH: &str = "module_path";
     pub const SELF_TYPE: &str = "self_type";
     pub const UNKNOWN_NAME: &str = "unknown_name";
     pub const EXTERNAL_PATH: &str = "external_path";
@@ -99,7 +100,18 @@ pub fn make_claim(
     })
 }
 
-type SortKey<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, u32, u32);
+/// The method is part of the key: two rules that reach the same edge on one line are both sent,
+/// and the service keeps one by a fixed rule.
+type SortKey<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    u32,
+    u32,
+    Option<&'a str>,
+);
 
 pub fn sort_key(claim: &RelationClaim) -> SortKey<'_> {
     let (start, end) = claim
@@ -114,5 +126,6 @@ pub fn sort_key(claim: &RelationClaim) -> SortKey<'_> {
         claim.to.id.as_str(),
         start,
         end,
+        claim.method.as_ref().map(RelationMethod::as_str),
     )
 }

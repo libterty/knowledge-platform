@@ -11,12 +11,15 @@
 -- candidates: see MATERIALIZE_SQL in `db::snapshots` (highest confidence, then the resolution, then
 -- the smallest method in byte order, a missing method last).
 
+-- Both checks are NOT VALID on purpose: the column is new, so every existing row has a NULL method
+-- and there is nothing to validate; this skips the scan of both tables under the lock. NOT VALID
+-- only skips the check of old rows: every INSERT and UPDATE after this migration is checked.
+ALTER TABLE relation_candidates ADD COLUMN method text;
 ALTER TABLE relation_candidates
-    ADD COLUMN method text
-    CONSTRAINT relation_candidates_method_check CHECK (method ~ '^[a-z0-9][a-z0-9._:/@-]{0,127}$');
+    ADD CONSTRAINT relation_candidates_method_check CHECK (method ~ '^[a-z0-9][a-z0-9._:/@-]{0,127}$') NOT VALID;
+ALTER TABLE relations ADD COLUMN method text;
 ALTER TABLE relations
-    ADD COLUMN method text
-    CONSTRAINT relations_method_check CHECK (method ~ '^[a-z0-9][a-z0-9._:/@-]{0,127}$');
+    ADD CONSTRAINT relations_method_check CHECK (method ~ '^[a-z0-9][a-z0-9._:/@-]{0,127}$') NOT VALID;
 
 -- kb_api appends candidates column by column (0004): it may write the new column too. kb_worker
 -- inserts relations with a table-wide grant, which covers it.
