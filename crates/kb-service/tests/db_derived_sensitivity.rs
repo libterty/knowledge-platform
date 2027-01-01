@@ -309,7 +309,9 @@ async fn the_migration_tightens_derivatives_written_before_it() {
 async fn wait_until_blocked(w: &World, pid: i32) {
     for _ in 0..500 {
         let blocked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')",
+            // An ungranted lock of the backend is the wait itself; wait_event_type in
+            // pg_stat_activity can still be empty at that moment (seen on CI, #131).
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)",
         )
         .bind(pid)
         .fetch_one(&w.db.owner)
