@@ -52,6 +52,15 @@ Decisions already made are recorded as ADRs: the [standalone service](design-doc
 
 An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code revision). The service numbers a new generation of the repository's relation graph and a worker builds it from the claims stored up to that moment, so a query can later repeat against the same generation. A reader pins a generation with `snapshot` or `revision`; a pinned query never reads past the generation's cutoff, still checks current permissions, and a revoked item disappears from it at once. A generation that is still building, missing, or for another revision answers with a gap, and a fenced or purged one answers with `snapshot_fenced` and no content. A query with objects also returns neighbor evidence one hop away in the graph, marked with the reason `relation`: for an edge that starts at a requested object, the evidence of the object it points to; for an edge that ends at one, the evidence that cites the edge. Code evidence is found only at the generation's revision. For an edge that starts at a requested object, the edge's own evidence must also pass the sharing rules for the recipients, and is checked again just before sharing; so a query without recipients never follows outgoing edges, and says nothing about it. Neighbors count against `limit` and are capped at 50; a cut by the cap is the gap `relations_truncated`. The graph is what was known at the generation's cutoff, so for a time before the cutoff, or a code object at another revision than the generation's, there are no neighbors and the gap is `relations_unavailable`. A snapshot fenced while a query runs returns no content (`snapshot_fenced`); a query that named no snapshot keeps what it found itself and gets `relations_unavailable` only when it had objects. A build that fails for good leaves its snapshot `building`; the owner clears it by fencing it.
 
+### Code graph builder
+
+`crates/kb-graph` is the first slice of the graph builder (#7): a pure library that turns an in-memory source tree at a pinned revision into relation claims. It does no I/O (no git, network, database or process), and it parses with tree-sitter. Rust is the only language so far.
+
+- **Claims.** `defines` (file to symbol), `imports` (from `use`) and `calls`, as `RelationClaim`s per file, sorted so the same tree always gives the same JSON. Each one is `resolved` (confidence 1.0) only when exactly one definition matches: a `use` alias, a definition in the same module, `Self::f` or `self.m()` inside an impl, or a full crate path. Everything else is `unknown` (confidence 0.0) with a target of `external:<path>` or `name:<text>`. Nothing is guessed.
+- **Bounds.** A file that has a syntax error, nests too deep, times out or panics gives no claims and is reported by path and reason only. Files over the content limit are skipped. A file with more claims than one item may carry is reported as an overflow gap, not truncated.
+- **Cache.** Parsing is cached by content (SHA-256, language, grammar version, builder version), so a moved file is reused. Linking reruns over the whole tree, so a build with a warm cache equals one with an empty cache.
+- **Not yet.** Other languages, re-exports, calls inside macros, trait dispatch, method calls on values other than `self`, tests, APIs and events, a CLI that reads a repository and posts to `/v1/ingest`, and temporary PR indexes. The contract is unchanged: claims carry no detection method yet.
+
 ## 繁體中文
 
 假設訂單事件把 `orderId` 改成 `order_id`，哪些程式還在讀舊欄位？平台會依指定版本找出相關程式碼和當初的設計決策，附上讀者有權查看的出處。如果接收端已經支援兩種欄位名稱，審查時就能排除這個疑慮。
@@ -72,3 +81,12 @@ An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code
 ### 快照
 
 維運人員可以要求重建（`POST /v1/rebuild`，帶上 repo 和程式碼版本）。服務會替該 repo 的關聯圖編下一個世代，由背景 worker 依當時已存的宣告建出來，之後查詢就能對同一個世代重跑。讀取端用 `snapshot` 或 `revision` 指定世代：指定後的查詢不會讀到世代截止時間之後的資料，仍然套用當下的權限，被撤權的項目會立刻從結果消失。世代還在建置中、不存在，或對應的是別的版本時，回覆會帶缺口；已封存或已清除的世代回 `snapshot_fenced`，不含任何內容。查詢指定物件時，也會附上關聯圖中相隔一步的出處，理由標為 `relation`：關聯從查詢的物件出發時，附上它所指向物件的出處；關聯指向查詢的物件時，附上引用這條關聯的出處。程式碼出處只找世代建置時那個版本的。關聯從查詢的物件出發時，這條關聯自己的出處也要通過對收件對象的分享規則，並在分享前再檢查一次；所以沒有收件對象的查詢不會沿著出發的關聯走，也不回任何缺口。這些出處也算在 `limit` 內，最多 50 筆，被上限截掉時回缺口 `relations_truncated`。關聯圖反映世代截止時間當下已知的內容，所以查詢的時間早於截止時間，或程式碼物件的版本與世代的版本不同時，不附任何相鄰出處，並回缺口 `relations_unavailable`。查詢進行中快照被封存，就不回任何內容（`snapshot_fenced`）；沒有指定快照的查詢則保留自己找到的內容，只有查詢帶物件時才回 `relations_unavailable`。建置永久失敗的快照會停在 `building`，由擁有者將它封存來清掉。
+
+### 程式碼關聯圖建置
+
+`crates/kb-graph` 是關聯圖建置器（#7）的第一個切片：純函式庫，把記憶體中、固定版本的原始碼目錄轉成關聯宣告。它不做任何 I/O（沒有 git、網路、資料庫或子行程），用 tree-sitter 解析。目前只支援 Rust。
+
+- **宣告。** `defines`（檔案到符號）、`imports`（來自 `use`）和 `calls`，以檔案為單位輸出 `RelationClaim`，並排序，同一份目錄永遠產生相同的 JSON。只有剛好一個定義符合時才標 `resolved`（信心 1.0）：`use` 別名、同一模組內的定義、impl 裡的 `Self::f` 或 `self.m()`，或完整的 crate 路徑。其餘一律標 `unknown`（信心 0.0），目標是 `external:<路徑>` 或 `name:<名稱>`，不做猜測。
+- **限制。** 檔案有語法錯誤、巢狀太深、逾時或 panic 時，不產生宣告，報告只記路徑和原因，不記內容。超過內容上限的檔案直接略過。宣告數超過單一項目上限的檔案會報成溢出缺口，不會截斷。
+- **快取。** 解析結果依內容快取（SHA-256、語言、文法版本、建置器版本），所以搬移過的檔案可以直接重用。連結步驟每次都對整份目錄重跑，因此快取是熱的還是空的，結果都一樣。
+- **尚未做。** 其他語言、re-export、巨集裡的呼叫、trait 分派、`self` 以外的方法呼叫、測試、API 與事件、讀取 repo 並送到 `/v1/ingest` 的 CLI，以及暫時性的 PR 索引。契約沒有改：宣告目前沒有偵測方法欄位。
