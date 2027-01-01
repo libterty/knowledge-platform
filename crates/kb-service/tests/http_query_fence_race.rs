@@ -121,7 +121,7 @@ async fn world_with(more: usize) -> World {
         .unwrap();
     }
     let mut tx = db.api.begin().await.unwrap();
-    let generation = create_building(&scope, &mut tx, repository, SHA, None)
+    let generation = create_building(&scope, &mut tx, repository, SHA, true, None)
         .await
         .unwrap()
         .unwrap();

@@ -37,7 +37,7 @@ To keep a rollback possible, split a breaking schema change over two releases: f
 ### Rollback
 
 1. **Fix forward by default.** Ship a new migration and a new binary.
-2. **Roll back binaries only.** This works when every migration since the older release only added things the older code ignores. Check the migrations in between before you do it. 0005 is not one of them for `kb-worker`: a worker older than #54 reads `outbox.evidence_id` as never empty, so once a rebuild has queued a `build_snapshot` job, that worker fails on the row each time it claims it, and every job due after it, purge jobs included, waits.
+2. **Roll back binaries only.** This works when every migration since the older release only added things the older code ignores. Check the migrations in between before you do it. 0007 only adds a column and an index, so it is safe for a binary rollback, with one effect: a default-branch rebuild that an older `kb-api` accepts is stored as non-default (the older service ignores `default`), so after you return to the new binary, rebuild the default branch once more with `"default": true` (or set the flag with the owner SQL in [snapshots](#snapshots)). 0005 is not one of them for `kb-worker`: a worker older than #54 reads `outbox.evidence_id` as never empty, so once a rebuild has queued a `build_snapshot` job, that worker fails on the row each time it claims it, and every job due after it, purge jobs included, waits.
 3. **Roll back the schema by restoring a backup.** There is no other way. A restore is subject to the revocation rule below, so a schema rollback is also a revocation replay.
 
 ### Backup and restore
@@ -56,7 +56,7 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 2. As `kb_owner`, read from the live database (or from a ledger copy kept outside the data backups) every `revocations` row whose `policy_epoch` is higher than the restored `repositories.policy_epoch` of its repository. If neither source is available or complete, stop here: the data stays quarantined.
 3. Start `kb-api` on loopback on the restore host. For each missing row, in epoch order, send `POST /v1/revoke` with a policy client bound to that repository: the same binding key, target, object and reason, and the original `effective_at`. Each call walks the lineage of the restored data again and queues purge jobs. Each one takes a new epoch and a new `recorded_at`.
 4. Wait until `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` is 0. Investigate any `failed` row (see [outbox jobs](#outbox-jobs)).
-5. Snapshot states. The ledger copy holds only `revocations` and `revoked_evidence`, so it cannot say which snapshots were fenced or purged after the backup; only the live database can. With the live database, as `kb_owner` fence again every snapshot that is `fenced` or `purged` there and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)). Without it, or when its snapshot table cannot be confirmed to be complete, fail closed: fence every restored `building` or `ready` snapshot, and ask for new rebuilds after the service is open.
+5. Snapshot states. The ledger copy holds only `revocations` and `revoked_evidence`, so it cannot say which snapshots were fenced or purged after the backup; only the live database can. With the live database, as `kb_owner` fence again every snapshot that is `fenced` or `purged` there and `building` or `ready` in the restored one, then purge it if it was purged ([snapshots](#snapshots)). Without it, or when its snapshot table cannot be confirmed to be complete, fail closed: fence every restored `building` or `ready` snapshot, and ask for new rebuilds after the service is open. A rebuild of the default branch needs `"default": true`, or unpinned queries will not read it ([snapshots](#snapshots)).
 6. Generation numbers. The restore rolled each repository's `last_generation` back, so a rebuild would reuse numbers the live database already issued, and a replay pinned to such a number would get a different generation with no gap. Before any rebuild is requested, as `kb_owner` (a login that is a member of `kb_owner` and not of `kb_worker`), reserve the numbers and fence them. With the live database, read each repository's `last_generation` there, after stopping rebuild requests on the live service if you can (revoke or disable the operator client that calls `POST /v1/rebuild`; the number is taken when the request commits, not when the worker builds): a request that commits after the read takes a number the restored database would give out again. If you cannot stop them, add a generous margin (for example 10,000) to the value you read. Insert placeholder snapshots (`git_sha` any valid 40-digit hex) until the restored counter reaches that number, then fence exactly the generations you inserted, by number and not by their `git_sha`, since a real build can have the same revision:
 
    ```sql
@@ -87,11 +87,11 @@ A `failed` purge job leaves the body of revoked evidence in the database (still 
 
 A `build_snapshot` job builds one generation in the job's own transaction. It writes the generation's relations, then takes the repository's shared lock (a revocation takes the exclusive one), purges the evidence of the generation that was revoked while it built, and sets the snapshot `ready`. A failure rolls the whole build back, so a retry starts over and leaves no partial generation. A job whose snapshot is no longer `building` is marked done without building. There is one build job per generation (a unique index on `repository_id` and `generation`).
 
-**A build that failed for good** leaves its snapshot `building`. It never answers: a query pinned to it gets `snapshot_unavailable`, and an unpinned query keeps reading the newest `ready` generation. Either fix the cause and set the job back to `pending` with `attempts = 0` (**manual**), or fence the snapshot ([snapshots](#snapshots)) and ask for a new rebuild, which takes the next generation. If the old job runs again after the fence, it finds the snapshot no longer building and is marked done.
+**A build that failed for good** leaves its snapshot `building`. It never answers: a query pinned to it gets `snapshot_unavailable`, and an unpinned query keeps reading the newest `ready` default-branch generation. Either fix the cause and set the job back to `pending` with `attempts = 0` (**manual**), or fence the snapshot ([snapshots](#snapshots)) and ask for a new rebuild, which takes the next generation. If the old job runs again after the fence, it finds the snapshot no longer building and is marked done.
 
 ### Snapshots
 
-An operator client asks for a generation with `POST /v1/rebuild`; the worker builds and publishes it. Fencing and purging have no endpoint: `kb_owner` runs them as SQL (**manual**). The lifecycle trigger judges the role of whoever runs the statement, so use a login that is a member of `kb_owner` and not of `kb_worker`.
+An operator client asks for a generation with `POST /v1/rebuild`; the worker builds and publishes it. **A rebuild of the default branch must send `"default": true`.** A query that names no snapshot reads the newest ready generation with that flag; a request that leaves `default` out (or sends `false`) makes a generation that only a pinned query reads, as a pull request head should. Fencing and purging have no endpoint: `kb_owner` runs them as SQL (**manual**). The lifecycle trigger judges the role of whoever runs the statement, so use a login that is a member of `kb_owner` and not of `kb_worker`.
 
 ```sql
 -- Stop a generation from answering. Works on a building or a ready snapshot.
@@ -103,7 +103,7 @@ UPDATE snapshots SET state = 'purged'
 WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
 ```
 
-- A fence does not change the policy epoch. A query pinned to the snapshot checks its state again as the last read of its transaction, so a fence that commits while the query runs drops every item with the gap `snapshot_fenced`. A query that names neither `snapshot` nor `revision` reads the newest generation that is still `ready`; if that generation is fenced while the query runs, the query keeps the evidence it found itself, drops the neighbors and adds the gap `relations_unavailable`.
+- A fence does not change the policy epoch. A query pinned to the snapshot checks its state again as the last read of its transaction, so a fence that commits while the query runs drops every item with the gap `snapshot_fenced`. A query that names neither `snapshot` nor `revision` reads the newest default-branch generation (`is_default`) that is still `ready`; if that generation is fenced while the query runs, the query keeps the evidence it found itself, drops the neighbors and adds the gap `relations_unavailable`.
 - Nothing goes back: a fenced snapshot cannot become ready again, and no snapshot row can be deleted. To serve again, ask for a new rebuild.
 - Purging changes only the state. The relations of a purged generation stay in `relations` (see known limits).
 - The relations of revoked evidence leave every generation, fenced and purged ones included, through the revocation's purge job.
@@ -125,6 +125,9 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - A build is one transaction, and its end takes the repository's shared lock, so a revocation waits for the tail of a build in progress.
 - The binding a rebuild names is recorded only; every build covers the whole repository.
 - Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
+- A rebuild without `"default": true` is never read by a query that names no snapshot. Until the first `default: true` rebuild after an upgrade or a restore, those queries read an older default generation, or none.
+- **Upgrading to migration 0007.** The migration marks every existing snapshot default, including one that was built for a pull request head before the upgrade, so an unpinned query may still read such a snapshot. After upgrading, send one rebuild of the default branch with `"default": true`: it is the newest default generation, so unpinned queries move to it. Switch rebuild automation to send `default: true` before the deploy (a service older than 0007 ignores the unknown field).
+- **Correcting the flag.** `snapshots.is_default` is the one column of a ready snapshot that `kb_owner` may still change; the lifecycle trigger does not guard it, and `kb_api` and `kb_worker` cannot update it. To take a pull request snapshot out of the unpinned read, or to put a default one back: `UPDATE snapshots SET is_default = false WHERE repository_id = <id> AND generation = <n>;` (or `true`). It changes what unpinned queries read on the next query, with no rebuild.
 - A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
 - At most 1,000 outgoing-edge evidence rows per query are followed; beyond that the rest are not followed and the answer has the gap `relations_truncated`. The cut is by evidence ID, and only edge evidence that passes the sharing rules for the request's recipients counts toward the 1,000, so the gap never reveals edges the recipients may not be told about.
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
@@ -169,7 +172,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 ### 回退
 
 1. **預設往前修。** 出一個新的 migration 和新的執行檔。
-2. **只回退執行檔。** 前提是舊版之後的每個 migration 都只有新增，而且舊程式會略過這些新增的部分。回退前先逐一檢查中間的 migration。對 `kb-worker` 來說，0005 不符合這個前提：#54 以前的 worker 認定 `outbox.evidence_id` 一定有值，所以只要有重建排進 `build_snapshot` 工作，舊 worker 每次認領到那一列都會失敗，排在它後面到期的工作（包括 purge）全部卡住。
+2. **只回退執行檔。** 前提是舊版之後的每個 migration 都只有新增，而且舊程式會略過這些新增的部分。回退前先逐一檢查中間的 migration。0007 只新增一個欄位和一個索引，可以安全地只回退執行檔，但有一個影響：舊版 `kb-api` 接受的預設分支重建會被存成非預設（舊版忽略 `default`），所以換回新版執行檔後，要再對預設分支送一次帶 `"default": true` 的重建（或用[快照](#快照)裡的 owner SQL 修正旗標）。對 `kb-worker` 來說，0005 不符合這個前提：#54 以前的 worker 認定 `outbox.evidence_id` 一定有值，所以只要有重建排進 `build_snapshot` 工作，舊 worker 每次認領到那一列都會失敗，排在它後面到期的工作（包括 purge）全部卡住。
 3. **schema 要回退，只能還原備份。** 沒有別的方法。還原要遵守下面的撤權規則，所以 schema 回退同時也是一次撤權重播。
 
 ### 備份與還原
@@ -188,7 +191,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 2. 用 `kb_owner` 從正式資料庫（或另外保存、不在資料備份裡的撤權紀錄副本）讀出 `revocations`：每個 repo 中，`policy_epoch` 大於還原後 `repositories.policy_epoch` 的那些列。兩個來源都沒有，或無法確認完整，就停在這裡，資料保持隔離。
 3. 在還原主機上只監聽 loopback 啟動 `kb-api`。缺少的每一列依 epoch 順序，用綁定該 repo 的 policy 用戶端送 `POST /v1/revoke`：binding key、撤銷對象、物件和原因都相同，`effective_at` 用原本的值。每次呼叫都會在還原後的資料上重新找出衍生證據，並排入 purge 工作。每次都會取得新的 epoch 和新的 `recorded_at`。
 4. 等到 `SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'` 變成 0。有 `failed` 的列就查原因（見 [outbox 工作](#outbox-工作)）。
-5. 快照狀態。撤權紀錄副本只有 `revocations` 和 `revoked_evidence`，看不出備份之後哪些快照被封存或清除，只有正式資料庫看得出來。拿得到正式資料庫時，用 `kb_owner` 找出在正式資料庫是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。拿不到，或無法確認它的快照資料表是完整的，就一律從嚴處理：把還原後所有 `building` 或 `ready` 的快照都封存，開放服務後再重新要求重建。
+5. 快照狀態。撤權紀錄副本只有 `revocations` 和 `revoked_evidence`，看不出備份之後哪些快照被封存或清除，只有正式資料庫看得出來。拿得到正式資料庫時，用 `kb_owner` 找出在正式資料庫是 `fenced` 或 `purged`、在還原資料庫卻是 `building` 或 `ready` 的快照，重新封存；原本已清除的，再標成清除（見[快照](#快照)）。拿不到，或無法確認它的快照資料表是完整的，就一律從嚴處理：把還原後所有 `building` 或 `ready` 的快照都封存，開放服務後再重新要求重建。重建預設分支要帶 `"default": true`，否則沒指定快照的查詢讀不到它（見[快照](#快照)）。
 6. 世代編號。還原讓每個 repo 的 `last_generation` 倒退，重建會重用正式資料庫已經發過的編號，釘在那個編號的重播會拿到另一個世代，而且沒有缺口。要求任何重建之前，用 `kb_owner`（屬於 `kb_owner`、不屬於 `kb_worker` 的登入）把編號保留下來並封存。拿得到正式資料庫時，先讀出各 repo 在那裡的 `last_generation`；能的話，先停掉正式服務上的重建要求（撤銷或停用呼叫 `POST /v1/rebuild` 的維運用戶端；編號是在要求提交時取得，不是 worker 建置時）再讀，因為讀完才提交的要求，會拿走還原後的資料庫之後又會發出的編號。停不下來，就在讀到的值上加一段足夠的餘裕（例如 10,000）。再插入佔位快照（`git_sha` 用任一個合法的 40 位十六進位字串），直到還原後的計數追上這個編號，然後只封存剛插入的那些世代，用編號範圍選，不用 `git_sha`，因為真正的建置也可能是同一個版本：
 
    ```sql
@@ -219,11 +222,11 @@ purge 工作 `failed` 時，已撤銷證據的內文會留在資料庫裡（透�
 
 `build_snapshot` 工作在工作本身的交易裡建出一個世代：先寫入這個世代的關係邊，再取得 repo 的共用鎖（撤權取的是獨占鎖），清掉這個世代裡、建置期間撤銷的證據，最後把快照改成 `ready`。中途失敗時整個建置一起回復，重試會從頭開始，不會留下建到一半的世代。快照已經不是 `building` 的工作，直接標成完成，不再建置。每個世代只有一個建置工作（`repository_id` 和 `generation` 上有唯一索引）。
 
-**建置永久失敗時**，快照會停在 `building`，不會用來回答查詢：指定這個快照的查詢回 `snapshot_unavailable`，沒指定的查詢繼續讀最新的 `ready` 世代。處理方式有兩種：排除原因後把工作改回 `pending`、`attempts = 0`（**手動**）；或是封存這個快照（見[快照](#快照)），再要求一次重建，新的建置會用下一個世代編號。封存後舊工作如果又跑起來，會發現快照已經不是建置中，直接標成完成。
+**建置永久失敗時**，快照會停在 `building`，不會用來回答查詢：指定這個快照的查詢回 `snapshot_unavailable`，沒指定的查詢繼續讀最新的 `ready` 預設分支世代。處理方式有兩種：排除原因後把工作改回 `pending`、`attempts = 0`（**手動**）；或是封存這個快照（見[快照](#快照)），再要求一次重建，新的建置會用下一個世代編號。封存後舊工作如果又跑起來，會發現快照已經不是建置中，直接標成完成。
 
 ### 快照
 
-operator 用戶端用 `POST /v1/rebuild` 要求新的世代，由 worker 建置並發布。封存和清除沒有端點，要由 `kb_owner` 執行 SQL（**手動**）。狀態變更的 trigger 依執行者所屬的角色判斷，所以要用屬於 `kb_owner`、但不屬於 `kb_worker` 的登入帳號。
+operator 用戶端用 `POST /v1/rebuild` 要求新的世代，由 worker 建置並發布。**重建預設分支必須帶 `"default": true`。** 沒指定快照的查詢，讀的是帶這個旗標的最新已就緒世代；請求沒寫 `default`（或寫 `false`）建出來的世代，只有指定它的查詢讀得到，這正是 pull request head 該有的行為。封存和清除沒有端點，要由 `kb_owner` 執行 SQL（**手動**）。狀態變更的 trigger 依執行者所屬的角色判斷，所以要用屬於 `kb_owner`、但不屬於 `kb_worker` 的登入帳號。
 
 ```sql
 -- 讓一個世代不再回答查詢。建置中或 ready 的快照都可以。
@@ -235,7 +238,7 @@ UPDATE snapshots SET state = 'purged'
 WHERE repository_id = <repository_id> AND generation = <generation> AND state = 'fenced';
 ```
 
-- 封存不會改 policy epoch。指定快照的查詢，在交易的最後一次讀取會再確認一次快照狀態，所以查詢途中封存生效，就丟掉所有項目，回缺口 `snapshot_fenced`。沒指定 `snapshot` 也沒指定 `revision` 的查詢，讀的是仍然 `ready` 的最新世代；查詢途中這個世代被封存，查詢保留自己找到的證據，丟掉相隔一步的項目，並加上缺口 `relations_unavailable`。
+- 封存不會改 policy epoch。指定快照的查詢，在交易的最後一次讀取會再確認一次快照狀態，所以查詢途中封存生效，就丟掉所有項目，回缺口 `snapshot_fenced`。沒指定 `snapshot` 也沒指定 `revision` 的查詢，讀的是仍然 `ready` 的最新預設分支世代（`is_default`）；查詢途中這個世代被封存，查詢保留自己找到的證據，丟掉相隔一步的項目，並加上缺口 `relations_unavailable`。
 - 狀態不能倒回：封存的快照不能再變回 ready，快照的資料列也不能刪。要重新提供服務，就再要求一次重建。
 - 清除只改狀態，已清除世代的關係邊仍留在 `relations`（見已知限制）。
 - 已撤銷證據的關係邊，會由撤權的 purge 工作從所有世代刪掉，封存和清除的世代也一樣。
@@ -257,6 +260,9 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 一次建置是一個交易，最後還要取得 repo 的共用鎖，所以撤權要等進行中的建置跑完最後一段。
 - 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
 - 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。
+- 沒帶 `"default": true` 的重建，沒指定快照的查詢永遠讀不到。升級或還原後，在第一次帶 `default: true` 的重建完成之前，這類查詢讀的是較舊的預設世代，或什麼都沒有。
+- **升級到 migration 0007。** 這個 migration 把所有現有快照都標成預設，包括升級前為 pull request head 建的快照，所以沒指定快照的查詢仍可能讀到它。升級後請對預設分支送一次帶 `"default": true` 的重建：它會成為最新的預設世代，沒指定快照的查詢就會移過去。請在部署前先讓重建自動化帶上 `default: true`（早於 0007 的服務會忽略這個未知欄位）。
+- **修正旗標。** `snapshots.is_default` 是已就緒快照裡唯一還能由 `kb_owner` 修改的欄位；生命週期 trigger 不管它，`kb_api` 和 `kb_worker` 不能更新。要讓 pull request 的快照不再被沒指定快照的查詢讀到，或把預設世代標回去：`UPDATE snapshots SET is_default = false WHERE repository_id = <id> AND generation = <n>;`（或 `true`）。下一次查詢就生效，不需要重建。
 - 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
 - 每次查詢最多追 1,000 筆出發邊證據；超過的邊不追，回覆帶缺口 `relations_truncated`。依證據 ID 截斷，只有通過這次請求收件對象分享規則的邊證據才計入這 1,000 筆，所以缺口不會透露收件對象不該知道的邊。
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。

@@ -1104,6 +1104,30 @@ fn a_rebuild_request_may_leave_the_revision_out_but_not_make_one_up() {
 }
 
 #[test]
+fn a_rebuild_request_may_say_it_is_for_the_default_branch_and_nothing_else_is_a_flag() {
+    let mut request = example("rebuild-request.json");
+    let decoded: RebuildRequest = decode(&request).unwrap();
+    assert_eq!(decoded.default, Some(true));
+    request.as_object_mut().unwrap().remove("default");
+    assert!(validator("rebuild-request", &registry()).is_valid(&request));
+    let decoded: RebuildRequest = decode(&request).unwrap();
+    assert_eq!(decoded.default, None);
+
+    for flag in [true, false] {
+        request["default"] = json!(flag);
+        assert!(validator("rebuild-request", &registry()).is_valid(&request));
+        let decoded: RebuildRequest = decode(&request).unwrap();
+        assert_eq!(decoded.default, Some(flag));
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), request);
+    }
+    for bad in [json!("yes"), json!(1), json!(null)] {
+        request["default"] = bad;
+        assert!(!validator("rebuild-request", &registry()).is_valid(&request));
+        assert!(decode::<RebuildRequest>(&request).is_err());
+    }
+}
+
+#[test]
 fn an_absent_snapshot_is_written_as_null() {
     let mut doc = example("query-response.onboarding.json");
     doc["snapshot"] = Value::Null;

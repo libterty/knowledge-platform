@@ -370,6 +370,15 @@ pub struct RebuildRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub binding: Option<NonEmpty>,
+    /// `true` when the snapshot is of the repository's default branch: a query that names no
+    /// snapshot reads the newest ready one of those. Absent means `false` (a pull request head or
+    /// any other revision).
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default: Option<bool>,
     pub reason: NonEmpty,
 }
 
