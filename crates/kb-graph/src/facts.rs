@@ -1,0 +1,105 @@
+//! What one Rust file holds that the linker needs. Nothing here depends on the path.
+
+use std::num::NonZeroU32;
+
+/// `r#match` is the name `match`.
+#[must_use]
+pub fn unraw(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// 1-based, inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lines {
+    pub start: NonZeroU32,
+    pub end: NonZeroU32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefKind {
+    /// A function or a method: the only kind a call can resolve to.
+    Function,
+    /// A struct or an enum.
+    Type,
+    Trait,
+    /// `mod x { .. }`.
+    Module,
+    /// `mod x;`: the module is in another file.
+    ModuleDecl,
+    /// `#[path = ".."] mod x;`: the file is not the conventional one, and we do not follow it.
+    PathModule,
+}
+
+/// Where a definition sits. Only free functions and inherent methods can be the target of a
+/// call: a trait's methods are reached through dispatch the tree does not fully show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Free,
+    /// `impl Type { fn m() }`.
+    Inherent,
+    /// `impl Trait for Type { fn m() }`.
+    TraitImpl,
+    /// A method declared or given a default in `trait Tr { .. }`.
+    TraitBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Def {
+    /// Inside the file: `Type::method`, `inner::f`. Inline modules prefix it.
+    pub qname: String,
+    pub kind: DefKind,
+    pub origin: Origin,
+    /// Under `#[cfg(..)]` or `#[cfg_attr(..)]` (its own, or an enclosing item's): it may not
+    /// exist, or may be another item, in a given build.
+    pub cfg: bool,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    /// The inline modules the declaration sits in.
+    pub scope: Vec<String>,
+    /// The function the declaration sits in; `None` at module level.
+    pub fn_id: Option<usize>,
+    /// A leading `::` is an empty first segment.
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    /// Not followed: inside a function-local module, or the path may name something the
+    /// function binds itself. The import is unknown and binds no alias.
+    pub opaque: bool,
+    /// Under `#[cfg(..)]` or `#[cfg_attr(..)]`: the name may be bound to something else, or not.
+    pub cfg: bool,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Callee {
+    Path(Vec<String>),
+    /// A method call `x.name()`, or any call whose target we do not follow: only the text is
+    /// known, and the claim is unknown.
+    Member {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub scope: Vec<String>,
+    pub fn_id: Option<usize>,
+    /// The type of the enclosing `impl` when `Self` is that one local type; never for a trait.
+    pub impl_type: Option<String>,
+    /// The enclosing definition; `None` outside any function.
+    pub caller: Option<String>,
+    pub callee: Callee,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileFacts {
+    /// The inline module scope of each macro invocation outside a function: a macro may define
+    /// items there.
+    pub macro_scopes: Vec<Vec<String>>,
+    pub defs: Vec<Def>,
+    pub uses: Vec<Use>,
+    pub calls: Vec<Call>,
+}
