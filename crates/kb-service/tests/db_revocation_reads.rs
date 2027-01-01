@@ -166,6 +166,10 @@ async fn a_replay_as_of_before_the_revocation_still_hides_the_revoked_evidence()
 }
 
 async fn stale_gap(w: &World) -> Vec<&'static str> {
+    stale_gap_at(w, None).await
+}
+
+async fn stale_gap_at(w: &World, code_revision: Option<&str>) -> Vec<&'static str> {
     let window = now_window(w, None).await;
     let repo = repo();
     let filter = Filter {
@@ -175,7 +179,7 @@ async fn stale_gap(w: &World) -> Vec<&'static str> {
         text: None,
         purpose: "review",
         limit: 10,
-        code_revision: None,
+        code_revision,
     };
     let mut conn = w.db.api.acquire().await.unwrap();
     find_gaps(&w.scope, &mut conn, &filter).await.unwrap()
@@ -202,6 +206,51 @@ async fn the_stale_gap_does_not_report_revoked_evidence() {
     // Stale evidence that is not revoked still shows.
     w.db.put_evidence(strict, "old-2", "x").await;
     assert_eq!(stale_gap(&w).await, ["permission_unverified"]);
+    w.db.finish().await;
+}
+
+const MAIN_SHA: &str = "1111111111111111111111111111111111111111";
+const HEAD_SHA: &str = "2222222222222222222222222222222222222222";
+
+/// Turns a piece of evidence into a `file` object at `revision`.
+async fn as_code_at(w: &World, evidence_id: &str, revision: &str) {
+    sqlx::query("UPDATE evidence SET object_type = 'file', revision = $2 WHERE evidence_id = $1")
+        .bind(evidence_id)
+        .bind(revision)
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_stale_gap_of_a_pinned_query_ignores_code_evidence_at_another_revision() {
+    let w = world().await;
+    let strict =
+        w.db.binding(
+            w.repository,
+            "tracker-strict",
+            ("tracker", "tracker-strict.example.invalid"),
+            1,
+        )
+        .await;
+    let main_code = w.db.put_evidence(strict, "main-code", "x").await;
+    as_code_at(&w, &main_code, MAIN_SHA).await;
+
+    // Only the default branch's code is stale: a query pinned to the head can never return it.
+    assert!(stale_gap_at(&w, Some(HEAD_SHA)).await.is_empty());
+    // The default branch's own pinned query and an unpinned one still report it.
+    assert_eq!(
+        stale_gap_at(&w, Some(MAIN_SHA)).await,
+        ["permission_unverified"]
+    );
+    assert_eq!(stale_gap(&w).await, ["permission_unverified"]);
+
+    // Stale evidence that is not code is a gap whatever the pin.
+    w.db.put_evidence(strict, "issue-1", "x").await;
+    assert_eq!(
+        stale_gap_at(&w, Some(HEAD_SHA)).await,
+        ["permission_unverified"]
+    );
     w.db.finish().await;
 }
 

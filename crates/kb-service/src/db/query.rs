@@ -206,7 +206,9 @@ const FRESH_SQL: &str = concat!(
 /// Whether the repository holds retained evidence, valid at `now`, with a stale check. Evidence
 /// whose `valid_from` is still ahead, or whose (earliest) `valid_to` has passed, is not a gap: it
 /// can not be visible now, whatever its check says. Parameters: `$1` to `$4`
-/// the repository, `$5` now, `$6` the purpose. Nothing else the caller chose goes in: no text, no
+/// the repository, `$5` now, `$6` the purpose, `$7` the pinned code revision and `$8` the code
+/// object types, as in [`FRESH_SQL`]: code evidence at another revision than the pin can never be
+/// returned, so it is not a gap either. Nothing else the caller chose goes in: no text, no
 /// objects, no as-of time. The purpose is there so a binding made for another purpose is not a gap.
 const STALE_SQL: &str = concat!(
     "SELECT EXISTS (SELECT 1 FROM evidence e \
@@ -220,7 +222,7 @@ const STALE_SQL: &str = concat!(
     not_revoked!(),
     " AND ",
     stale_expr!("$5"),
-    ")"
+    " AND ($7::text IS NULL OR e.object_type <> ALL($8::text[]) OR e.revision = $7))"
 );
 
 struct ObjectColumns {
@@ -293,6 +295,8 @@ pub async fn find_gaps(
         .bind(&params.repository)
         .bind(params.now)
         .bind(filter.purpose)
+        .bind(filter.code_revision)
+        .bind(CODE_OBJECT_TYPES.as_slice())
         .fetch_one(conn)
         .await?;
     Ok(if stale_exists {
