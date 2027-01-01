@@ -11,6 +11,13 @@
 ALTER TABLE snapshots ADD COLUMN is_default boolean NOT NULL DEFAULT true;
 ALTER TABLE snapshots ALTER COLUMN is_default SET DEFAULT false;
 
--- kb_api appends snapshots column by column (0005): it may write the new column too. The state of a
--- snapshot changes, its kind does not: kb_worker gets no UPDATE on it.
+-- kb_api appends snapshots column by column (0005): it may write the new column too. kb_api and
+-- kb_worker cannot change it afterwards. The owner can, on purpose, and `snapshots_keep_lifecycle`
+-- does not guard it: an operator corrects a wrong flag with SQL (design-docs/operations.md), for
+-- example a snapshot of a pull request head that this migration marked default.
 GRANT INSERT (is_default) ON snapshots TO kb_api;
+
+-- The read of a query that names no snapshot (`latest_ready`): the newest ready snapshot of one
+-- repository with the flag set. The predicate is the one that query uses.
+CREATE INDEX snapshots_default_ready_idx ON snapshots (repository_id, generation DESC)
+    WHERE is_default AND state = 'ready';

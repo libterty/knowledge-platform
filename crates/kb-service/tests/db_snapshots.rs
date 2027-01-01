@@ -1017,3 +1017,27 @@ async fn a_snapshot_written_without_saying_is_not_of_the_default_branch() {
     assert!(!is_default);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn only_the_owner_can_correct_the_default_flag_of_a_snapshot() {
+    let w = world().await;
+    let g = snapshot_of(&w, SHA, false).await;
+    publish_now(&w, g).await;
+    assert_eq!(unpinned(&w).await, None);
+    for pool in [&w.db.api, &w.db.worker] {
+        let refused = sqlx::query("UPDATE snapshots SET is_default = true")
+            .execute(pool)
+            .await;
+        assert!(refused.is_err());
+    }
+    sqlx::query(
+        "UPDATE snapshots SET is_default = true WHERE repository_id = $1 AND generation = $2",
+    )
+    .bind(w.repository)
+    .bind(g)
+    .execute(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(unpinned(&w).await, Some(g));
+    w.db.finish().await;
+}
