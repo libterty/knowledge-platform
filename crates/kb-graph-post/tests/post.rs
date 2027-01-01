@@ -99,16 +99,22 @@ fn read_request(stream: &mut TcpStream) -> Seen {
 
 /// Serves `answers` in order, one request per connection, then stops.
 fn serve(answers: Vec<Answer>) -> Server {
+    serve_with(answers, |_| {})
+}
+
+/// Like [`serve`], and calls `before_answer(n)` (from 0) after the nth request was read.
+fn serve_with(answers: Vec<Answer>, before_answer: impl Fn(usize) + Send + 'static) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     std::thread::spawn(move || {
-        for answer in answers {
+        for (n, answer) in answers.into_iter().enumerate() {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
             log.lock().expect("lock").push(read_request(&mut stream));
+            before_answer(n);
             let mut head = format!(
                 "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
                 answer.status,
@@ -322,6 +328,66 @@ fn an_invalid_batch_sends_nothing_even_when_the_first_is_fine() {
     )
     .expect("write");
     assert!(post_nothing_on(dir.path()).contains("batch-0002.json"));
+}
+
+/// Posts `dir` while `change` alters the directory as the first batch is in flight, so after
+/// validation and before the second batch. Returns the error and what the server saw.
+fn post_with_change_after_first(
+    dir: &tempfile::TempDir,
+    change: impl Fn(&Path) + Send + 'static,
+) -> (String, Vec<Seen>) {
+    let path = dir.path().to_owned();
+    let server = serve_with(
+        vec![ok(&["created"]), ok(&["created"]), ok(&["created"])],
+        move |n| {
+            if n == 0 {
+                change(&path);
+            }
+        },
+    );
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("refused")
+        .to_string();
+    std::thread::sleep(Duration::from_millis(100));
+    (err, server.seen())
+}
+
+#[test]
+fn a_batch_changed_after_validation_is_refused_and_nothing_after_it_is_posted() {
+    let dir = batch_dir(3);
+    let (err, seen) = post_with_change_after_first(&dir, |path| {
+        // Still a valid batch, so only the digest can tell.
+        let file = path.join("batch-0002.json");
+        let text = std::fs::read_to_string(&file).expect("read");
+        std::fs::write(&file, text.replace("batch-2", "batch-X")).expect("write");
+    });
+    assert!(err.contains("batch-0002.json"), "{err}");
+    assert!(err.contains("changed"), "{err}");
+    assert!(err.contains("1 of 3 batches were accepted"), "{err}");
+    assert_eq!(seen.len(), 1, "only the first batch was sent");
+}
+
+#[test]
+fn a_batch_removed_after_validation_is_refused_and_nothing_after_it_is_posted() {
+    let dir = batch_dir(3);
+    let (err, seen) = post_with_change_after_first(&dir, |path| {
+        std::fs::remove_file(path.join("batch-0002.json")).expect("remove");
+    });
+    assert!(err.contains("batch-0002.json"), "{err}");
+    assert!(err.contains("1 of 3 batches were accepted"), "{err}");
+    assert_eq!(seen.len(), 1);
+}
+
+#[test]
+fn a_batch_grown_over_the_limit_after_validation_is_refused() {
+    let dir = batch_dir(2);
+    let (err, seen) = post_with_change_after_first(&dir, |path| {
+        let big = vec![b' '; usize::try_from(kb_graph_post::MAX_BATCH_BYTES).expect("fits") + 1];
+        std::fs::write(path.join("batch-0002.json"), big).expect("write");
+    });
+    assert!(err.contains("batch-0002.json"), "{err}");
+    assert!(err.contains("8 MiB"), "{err}");
+    assert_eq!(seen.len(), 1);
 }
 
 #[test]

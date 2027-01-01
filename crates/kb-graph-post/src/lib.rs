@@ -82,14 +82,21 @@ pub fn post_all(options: &Options) -> Result<Report, Error> {
     let total = batches.len();
     let mut report = Report::default();
     for batch in &batches {
-        let outcome = client
-            .post(&batch.bytes)
-            .map_err(|err| {
-                format!(
-                    "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
-                )
-            })
-            .and_then(|reply| check(reply, batch.items));
+        // One batch in memory at a time: read again here, checked against the digest of the
+        // first read, and these are the bytes that are sent.
+        let outcome = batch
+            .load()
+            .map_err(|err| err.reason().to_owned())
+            .and_then(|bytes| {
+                client
+                    .post(&bytes)
+                    .map_err(|err| {
+                        format!(
+                            "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
+                        )
+                    })
+                    .and_then(|reply| check(reply, batch.items))
+            });
         match outcome {
             Ok(answer) => report.add(&answer),
             Err(why) => {
