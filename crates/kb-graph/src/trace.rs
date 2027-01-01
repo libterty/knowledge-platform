@@ -23,6 +23,14 @@
 //! - Gaps: a changed file that has no claims on a side (parse error, too large, too many claims)
 //!   is listed in `unanalyzed` with the reason, as are the paths the caller passes in.
 //!
+//! - Events: a changed symbol that publishes an event lists the symbols that subscribe to the
+//!   same event as consumers, and one that subscribes lists the publishers, each with resolution
+//!   `inferred` (an event name is a string literal found by text, see `event.rs`). They are
+//!   one hop, not followed further, and a symbol never lists itself. A `publishes` or
+//!   `subscribes` call whose name is not a literal is unknown: it is listed in `possible` for
+//!   every changed symbol that has an event edge of the other side, since it may be the same
+//!   event.
+//!
 //! Only Rust files are traced. Limits: `max_depth` hops, and `max_hops` hops in all (consumers,
 //! tests, importers and possible consumers together); past either the output says so
 //! (`depth_limited`, `truncated`). Output is sorted, so one input gives one document.
@@ -85,7 +93,8 @@ pub struct Hop {
     pub line_end: u32,
     pub revision: String,
     pub method: Option<String>,
-    /// Always `resolved`: an unresolved edge is never a hop.
+    /// `resolved`, or `inferred` for a hop over an event (a `publishes` or `subscribes` edge
+    /// found by the text of a call). An unknown edge is never a hop.
     pub resolution: &'static str,
     /// The call site is on a line the diff changed.
     pub touched_by_diff: bool,

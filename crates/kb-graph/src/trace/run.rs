@@ -5,7 +5,7 @@ use super::view::{Def, View, last_segment};
 use super::walk::{Edges, walk};
 use super::{
     Budget, Change, ChangedFile, ChangedSymbol, Gap, MAX_DEPTH, Side, TRACE_FORMAT, Trace,
-    TraceConfig, TraceInput, Unattributed,
+    TraceConfig, TraceInput, Unattributed, Walked,
 };
 use crate::Build;
 use crate::diff::LineRange;
@@ -98,7 +98,10 @@ fn symbol_entry(
     budget: &mut Budget,
 ) -> ChangedSymbol {
     let view = pick(views, seed.side);
-    let walked = walk(view, seed.id, Edges::Calls, config, budget);
+    let mut walked = walk(view, seed.id, Edges::Calls, config, budget);
+    add_event_hops(view, seed.id, &mut walked, budget);
+    walked.consumers.sort();
+    walked.tests.sort();
     ChangedSymbol {
         symbol: seed.id.to_owned(),
         name: last_segment(seed.id).to_owned(),
@@ -116,10 +119,40 @@ fn symbol_entry(
     }
 }
 
+/// The other side of the events the symbol publishes or subscribes. Inferred, one hop, and not
+/// followed further: a handler is registered, not called.
+fn add_event_hops(view: &View, symbol: &str, walked: &mut Walked, budget: &mut Budget) {
+    for claim in view.event_peers(symbol) {
+        let Some(hop) = view.event_hop(claim) else {
+            continue;
+        };
+        if !budget.take() {
+            walked.truncated = true;
+            break;
+        }
+        let range = LineRange {
+            start: hop.line_start,
+            end: hop.line_end,
+        };
+        if view.is_test(&hop.path, range) {
+            walked.tests.push(hop);
+        } else {
+            walked.consumers.push(hop);
+        }
+    }
+}
+
 /// Lists the unresolved calls that may reach the symbol, as far as the budget goes.
 fn fill_possible(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
     let view = pick(views, entry.traced_in);
     for claim in view.possible_calls(&entry.name) {
+        if !budget.take() {
+            entry.truncated = true;
+            break;
+        }
+        entry.possible.extend(view.possible_of(claim));
+    }
+    for claim in view.event_unknowns(&entry.symbol) {
         if !budget.take() {
             entry.truncated = true;
             break;

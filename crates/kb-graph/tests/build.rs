@@ -587,3 +587,134 @@ fn changing_the_grammar_config_or_depth_version_reuses_nothing() {
         assert_eq!((report.parsed, report.reused), (2, 0));
     }
 }
+
+fn events(built: &Build, path: &str) -> Vec<String> {
+    lines(built, path)
+        .into_iter()
+        .filter(|l| l.starts_with("publishes") || l.starts_with("subscribes"))
+        .collect()
+}
+
+#[test]
+fn a_publish_with_a_literal_name_is_an_inferred_edge_to_an_event_node() {
+    let built = run(&[(
+        "src/lib.rs",
+        "fn a(bus: Bus) {\n    bus.publish(\"order.created\");\n    events::emit(\"order.paid\", 1);\n}\n",
+    )]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "publishes symbol:src/lib.rs::a -> event:event:order.created Inferred 2-2",
+            "publishes symbol:src/lib.rs::a -> event:event:order.paid Inferred 3-3",
+        ]
+    );
+    let claim = built.claims["src/lib.rs"]
+        .iter()
+        .find(|c| c.relation_type.as_str() == "publishes")
+        .unwrap();
+    assert!(claim.confidence > 0.0 && claim.confidence < 1.0);
+    assert_eq!(
+        claim.method.as_ref().unwrap().as_str(),
+        "tree-sitter/rust@0.24.2:event_literal"
+    );
+    // The call itself is still a call.
+    assert!(has(
+        &built,
+        "src/lib.rs",
+        "calls symbol:src/lib.rs::a -> name:publish Unknown 2-2"
+    ));
+}
+
+#[test]
+fn a_subscribe_is_an_inferred_edge_and_a_top_level_call_comes_from_the_file() {
+    let built = run(&[(
+        "src/lib.rs",
+        "impl S {\n    fn start(&self) {\n        self.bus.subscribe(\"order.created\", handle);\n    }\n}\nstatic X: () = on(r#\"raw \"name\"\"#, h);\n",
+    )]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "subscribes file:src/lib.rs -> event:event:raw \"name\" Inferred 6-6",
+            "subscribes symbol:src/lib.rs::S::start -> event:event:order.created Inferred 3-3",
+        ]
+    );
+}
+
+#[test]
+fn a_name_that_is_not_a_plain_literal_is_an_unknown_edge() {
+    let source = "fn a(n: &str) {\n    bus.publish(n);\n    bus.publish(&format!(\"x{}\", 1));\n    bus.publish(\"a\\nb\");\n    bus.publish(\"\");\n    bus.publish(concat!(\"a\", \"b\"));\n    events::emit(NAME);\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        [
+            "publishes symbol:src/lib.rs::a -> name:events::emit Unknown 7-7",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 2-2",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 3-3",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 4-4",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 5-5",
+            "publishes symbol:src/lib.rs::a -> name:publish Unknown 6-6",
+        ]
+    );
+    for claim in built.claims["src/lib.rs"]
+        .iter()
+        .filter(|c| c.relation_type.as_str() == "publishes")
+    {
+        assert_eq!(claim.confidence, 0.0);
+        assert!(
+            claim
+                .method
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .ends_with(":event_dynamic")
+        );
+    }
+}
+
+#[test]
+fn a_literal_that_is_too_long_or_has_control_characters_is_not_an_id() {
+    let long = "x".repeat(300);
+    let source = format!(
+        "fn a() {{\n    bus.publish(\"{long}\");\n    bus.publish(\"a\u{1}b\");\n    bus.publish(\"{}\");\n}}\n",
+        "y".repeat(256)
+    );
+    let built = run(&[("src/lib.rs", &source)]);
+    let got = events(&built, "src/lib.rs");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(got[0].contains("-> event:event:yyyy"), "{got:?}");
+    assert!(got[1].contains("-> name:publish Unknown 2-2"), "{got:?}");
+    assert!(got[2].contains("-> name:publish Unknown 3-3"), "{got:?}");
+}
+
+#[test]
+fn macro_bodies_and_other_method_names_give_no_event_edges() {
+    let source = "fn a() {\n    println!(\"{:?}\", bus.publish(\"x\"));\n    let v = vec![bus.emit(\"y\")];\n    bus.send(\"z\");\n    bus.listen(\"w\");\n    Publish(\"q\");\n    bus.publish();\n}\n";
+    let built = run(&[("src/lib.rs", source)]);
+    assert_eq!(events(&built, "src/lib.rs"), Vec::<String>::new());
+}
+
+#[test]
+fn an_event_name_in_a_closure_belongs_to_the_enclosing_symbol() {
+    let built = run(&[(
+        "src/lib.rs",
+        "fn a() {\n    let f = || bus.publish(\"x\");\n}\n",
+    )]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        ["publishes symbol:src/lib.rs::a -> event:event:x Inferred 2-2"]
+    );
+}
+
+#[test]
+fn a_cache_from_before_event_detection_is_not_reused() {
+    let files = [("src/lib.rs", "fn a() { bus.publish(\"x\"); }\n")];
+    let tree = tree_at(REV, &files);
+    let old = Config {
+        config_version: 9,
+        ..Config::default()
+    };
+    let mut cache = ParseCache::default();
+    assert_eq!(build(&tree, &old, &mut cache).report.parsed, 1);
+    let report = build(&tree, &Config::default(), &mut cache).report;
+    assert_eq!((report.parsed, report.reused), (1, 0));
+}

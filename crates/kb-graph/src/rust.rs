@@ -15,7 +15,8 @@
 //! we follow. The initializer of a `const` or `static` is treated as a function body.
 
 use crate::bindings::{Bindings, identifiers};
-use crate::facts::{Call, Callee, DefKind, FileFacts, Lines, Origin, Use, unraw};
+use crate::event::{literal_name, role_of};
+use crate::facts::{Call, Callee, DefKind, EventSite, FileFacts, Lines, Origin, Use, unraw};
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
 use std::num::NonZeroU32;
@@ -249,6 +250,7 @@ impl Walker<'_> {
             },
             other => other,
         };
+        self.event_site(node, &callee, here.caller.as_ref());
         self.facts.calls.push(Call {
             scope: here.scope,
             fn_id: here.fn_id,
@@ -258,6 +260,37 @@ impl Walker<'_> {
             },
             caller: here.caller,
             callee,
+            lines: lines_of(node),
+        });
+    }
+
+    /// A call of a name in the event lists. A macro never gets here: its arguments are not walked.
+    fn event_site(&mut self, node: Node, callee: &Callee, caller: Option<&String>) {
+        let (last, text) = match callee {
+            Callee::Path(segs) => (segs.last(), segs.join("::")),
+            Callee::Member { name } => (Some(name), name.clone()),
+        };
+        let Some(role) = last.and_then(|name| role_of(name)) else {
+            return;
+        };
+        let mut cursor = node.walk();
+        let first = node.child_by_field_name("arguments").and_then(|args| {
+            args.named_children(&mut cursor)
+                .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+        });
+        // No argument names no event.
+        let Some(first) = first else {
+            return;
+        };
+        let name = matches!(first.kind(), "string_literal" | "raw_string_literal")
+            .then(|| literal_name(first.utf8_text(self.src).unwrap_or_default()))
+            .flatten()
+            .map(str::to_owned);
+        self.facts.events.push(EventSite {
+            role,
+            caller: caller.cloned(),
+            callee: text,
+            name,
             lines: lines_of(node),
         });
     }

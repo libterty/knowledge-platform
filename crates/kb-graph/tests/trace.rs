@@ -559,3 +559,85 @@ fn a_spent_budget_still_gives_sorted_output_and_the_depth_is_clamped() {
     );
     assert_eq!(symbol(&full, "src/lib.rs::f0").consumers.len(), 5);
 }
+
+const BUS_LIB: &str = "mod pubs;\nmod subs;\n";
+const PUB: &str = "pub fn create(bus: Bus) {\n    bus.publish(\"order.created\");\n}\n";
+const PUB_CHANGED: &str =
+    "pub fn create(bus: Bus) {\n    let x = 1;\n    bus.publish(\"order.created\");\n}\n";
+const SUB: &str = "pub fn on_created(bus: Bus) {\n    bus.subscribe(\"order.created\", handler);\n}\npub fn on_other(bus: Bus) {\n    bus.subscribe(\"order.paid\", handler);\n}\npub fn on_dynamic(bus: Bus, n: &str) {\n    bus.subscribe(n, handler);\n}\n";
+const SUB_CHANGED: &str = "pub fn on_created(bus: Bus) {\n    let x = 1;\n    bus.subscribe(\"order.created\", handler);\n}\npub fn on_other(bus: Bus) {\n    bus.subscribe(\"order.paid\", handler);\n}\npub fn on_dynamic(bus: Bus, n: &str) {\n    bus.subscribe(n, handler);\n}\n";
+
+fn bus<'a>(publisher: &'a str, subscriber: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("src/lib.rs", BUS_LIB),
+        ("src/pubs.rs", publisher),
+        ("src/subs.rs", subscriber),
+    ]
+}
+
+#[test]
+fn a_changed_publisher_lists_the_subscribers_of_its_event_as_inferred_consumers() {
+    let got = run(&bus(PUB, SUB), &bus(PUB_CHANGED, SUB));
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert_eq!(
+        hops(&create.consumers),
+        ["1 src/subs.rs::on_created src/subs.rs:2"]
+    );
+    let hop = &create.consumers[0];
+    assert_eq!(hop.relation, "subscribes");
+    assert_eq!(hop.consumes.kind, "event");
+    assert_eq!(hop.consumes.id, "event:order.created");
+    assert_eq!(hop.resolution, "inferred");
+    assert_eq!(hop.revision, HEAD);
+    assert!(hop.method.as_deref().unwrap().ends_with(":event_literal"));
+    // The subscriber of another event is not listed; the one with a dynamic name is possible.
+    assert_eq!(create.possible.len(), 1);
+    let possible = &create.possible[0];
+    assert_eq!(possible.from.id, "src/subs.rs::on_dynamic");
+    assert_eq!(possible.relation, "subscribes");
+    assert_eq!(possible.resolution, "unknown");
+    assert_eq!(possible.path, "src/subs.rs");
+}
+
+#[test]
+fn a_changed_subscriber_lists_the_publishers_of_its_event() {
+    let got = run(&bus(PUB, SUB), &bus(PUB, SUB_CHANGED));
+    let sub = symbol(&got, "src/subs.rs::on_created");
+    assert_eq!(
+        hops(&sub.consumers),
+        ["1 src/pubs.rs::create src/pubs.rs:2"]
+    );
+    assert_eq!(sub.consumers[0].relation, "publishes");
+    assert_eq!(sub.consumers[0].resolution, "inferred");
+    assert!(sub.possible.is_empty());
+}
+
+#[test]
+fn a_symbol_does_not_list_itself_and_test_code_goes_to_tests() {
+    let base = "pub fn relay(bus: Bus) {\n    bus.subscribe(\"x\", h);\n    bus.publish(\"x\");\n}\n#[test]\nfn check() {\n    bus.subscribe(\"x\", h);\n}\n";
+    let head = base.replace(
+        "pub fn relay(bus: Bus) {",
+        "pub fn relay(bus: Bus) {\n    let a = 1;",
+    );
+    let got = run(&[("src/lib.rs", base)], &[("src/lib.rs", head.as_str())]);
+    let relay = symbol(&got, "src/lib.rs::relay");
+    assert!(relay.consumers.is_empty(), "{:?}", relay.consumers);
+    assert_eq!(hops(&relay.tests), ["1 src/lib.rs::check src/lib.rs:8"]);
+}
+
+#[test]
+fn event_hops_count_against_the_hop_budget() {
+    let subs: String = (0..5)
+        .map(|i| {
+            format!("pub fn s{i}(bus: Bus) {{\n    bus.subscribe(\"order.created\", h);\n}}\n")
+        })
+        .collect();
+    let config = TraceConfig {
+        max_depth: 3,
+        max_hops: 2,
+    };
+    let got = run_with(&bus(PUB, &subs), &bus(PUB_CHANGED, &subs), &config);
+    let create = symbol(&got, "src/pubs.rs::create");
+    assert_eq!(create.consumers.len(), 2);
+    assert!(create.truncated);
+}
