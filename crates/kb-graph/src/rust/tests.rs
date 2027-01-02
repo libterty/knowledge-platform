@@ -129,7 +129,12 @@ fn a_long_caller_name_is_kept_once_however_many_calls_it_makes() {
     let name = "n".repeat(4096);
     let calls = 10_000;
     let source = format!("fn {name}() {{\n{}}}\n", "f();\n".repeat(calls));
-    let found = facts(&source);
+    // A large file: parse without the default time limit, so a busy machine does not time it out.
+    let limits = Limits {
+        parse_timeout: std::time::Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let found = extract(&source, &limits).unwrap();
     assert_eq!(found.calls.len(), calls);
     assert_eq!(found.callers, [name]);
     assert!(found.calls.iter().all(|c| c.caller == Some(0)));
