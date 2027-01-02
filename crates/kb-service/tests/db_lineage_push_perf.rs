@@ -16,6 +16,8 @@
 //! cargo test -p kb-service --features db-tests --locked --test db_lineage_push_perf -- --ignored --nocapture --test-threads=1
 //! ```
 //!
+//! The numbers in design-docs/operations.md are the median of five such runs.
+//!
 //! The lineage is synthetic: every node is a hand-written evidence row of one binding, and the
 //! edges are written straight into `evidence_basis`, as ingest does.
 
