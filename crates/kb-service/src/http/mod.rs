@@ -71,7 +71,11 @@ impl AppState {
     }
 }
 
-/// The longest the quarantine check may wait for a connection and an answer.
+/// The longest the quarantine check may wait for a connection and an answer. A request that
+/// cannot get a connection within it is answered 503 after at most this long, earlier than the
+/// pool's own acquire timeout would end it on any route: failing fast while the pool is full is
+/// intended. The check runs before everything else, so a query's `deadline_ms` budget starts after
+/// it, and the check can add up to this long to a query's wall time on top of its deadline.
 const QUARANTINE_CHECK_MAX: Duration = Duration::from_secs(1);
 
 /// Refuses every request while the database is quarantined (it was restored and its revocation
@@ -82,8 +86,8 @@ async fn refuse_while_quarantined(
     request: Request,
     next: Next,
 ) -> Response {
-    // Bounded by a constant, like the lookup of the caller: a full pool is "busy" (503 with
-    // `Retry-After`), not a failure of ours and not an answer about the state.
+    // A full pool is "busy" (503 with `Retry-After`), not a failure of ours and not an answer about
+    // the state. Any other failure to read the state is a 500, and refuses as well.
     match tokio::time::timeout(QUARANTINE_CHECK_MAX, restore::is_quarantined(&state.pool)).await {
         Ok(Ok(false)) => next.run(request).await,
         Ok(Ok(true)) => ApiError::Quarantined.into_response(),

@@ -33,7 +33,9 @@ struct Side {
 /// under `tracker-east`. The same function builds the live and the restored database, so both
 /// hold the state of the backup.
 async fn side() -> Side {
-    let db = TestDb::migrated().await;
+    // Own repository IDs: the live and the restored database must not share numeric IDs, so that
+    // a replay that mapped by ID would fail.
+    let db = TestDb::migrated_with_own_repository_ids().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
         .await;
@@ -423,4 +425,211 @@ fn an_export_file_round_trips_and_refuses_an_unknown_schema() {
         .is_err()
     );
     assert!(LedgerExport::from_json("not json").is_err());
+}
+
+async fn ledger_rows(side: &Side) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM revocations")
+        .fetch_one(&side.db.owner)
+        .await
+        .unwrap()
+}
+
+async fn repository_id(side: &Side) -> i64 {
+    sqlx::query_scalar("SELECT repository_id FROM repositories")
+        .fetch_one(&side.db.owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_two_databases_use_different_numeric_ids_and_the_replay_maps_by_natural_key() {
+    let (live, restored) = live_and_restored().await;
+    assert_ne!(repository_id(&live).await, repository_id(&restored).await);
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+    let report = restore::replay(&restored.db.owner, &export, true)
+        .await
+        .unwrap();
+    assert!(report.released, "{:?}", report.blockers);
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restored_ledger_that_differs_from_the_export_stays_quarantined() {
+    let live = side().await;
+    let restored = side().await;
+    // Same epoch, another history: the backup's epoch 1 revoked issue-2, the live one issue-1.
+    revoke_on(&live, "issue-1").await;
+    revoke_on(&live, "issue-2").await;
+    revoke_on(&restored, "issue-2").await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+
+    let report = restore::replay(&restored.db.owner, &export, true)
+        .await
+        .unwrap();
+    assert_eq!(report.replayed, 0);
+    assert!(matches!(
+        report.blockers.as_slice(),
+        [Blocker::LedgerDiverged { .. }]
+    ));
+    assert!(!report.released);
+    assert!(restore::is_quarantined(&restored.db.owner).await.unwrap());
+    assert_eq!(ledger_rows(&restored).await, 1);
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn two_replays_at_once_apply_each_revocation_once() {
+    let (live, restored) = live_and_restored().await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+
+    let (a, b) = tokio::join!(
+        restore::replay(&restored.db.owner, &export, true),
+        restore::replay(&restored.db.owner, &export, true),
+    );
+    // One runs; the other is refused while it runs, or finds nothing left to do.
+    let mut replayed = 0;
+    for outcome in [a, b] {
+        match outcome {
+            Ok(report) => {
+                assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+                replayed += report.replayed;
+            }
+            Err(error) => assert!(matches!(error, restore::RestoreError::Busy), "{error}"),
+        }
+    }
+    assert_eq!(replayed, 2);
+    assert_eq!(ledger_rows(&restored).await, 2);
+    assert_eq!(epoch(&restored).await, 2);
+    assert!(!restore::is_quarantined(&restored.db.owner).await.unwrap());
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_revocation_that_lost_the_epoch_writes_nothing() {
+    let restored = side().await;
+    let repository = repository_id(&restored).await;
+    let scope = kb_service::TenantScope::for_tests("tenant-a");
+    let request: kb_contract::RevokeRequest = decode(&revoke_object("issue-1")).unwrap();
+    let pool = &restored.db.owner;
+    let done = kb_service::db::revoke::revoke_expecting(&scope, pool, repository, &request, 1)
+        .await
+        .unwrap();
+    assert_eq!(done.policy_epoch, 1);
+    // A second run that computed the same plan: epoch 1 is taken, so it must not write.
+    let again =
+        kb_service::db::revoke::revoke_expecting(&scope, pool, repository, &request, 1).await;
+    assert!(matches!(
+        again,
+        Err(kb_service::db::revoke::RevokeError::EpochMoved)
+    ));
+    assert_eq!(ledger_rows(&restored).await, 1);
+    assert_eq!(epoch(&restored).await, 1);
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_revocation_that_lands_during_the_replay_stops_it_and_keeps_the_quarantine() {
+    let (live, restored) = live_and_restored().await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+    let repository = repository_id(&restored).await;
+    let binding: i64 = sqlx::query_scalar(
+        "SELECT binding_id FROM source_bindings WHERE binding_key = 'tracker-east'",
+    )
+    .fetch_one(&restored.db.owner)
+    .await
+    .unwrap();
+
+    // Hold the repository lock, so the replay has planned its work and waits inside its first
+    // revocation; then take epoch 1 ourselves and let go.
+    let mut tx = restored.db.owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.revocation:' || $1::text, 0))")
+        .bind(repository)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let pool = restored.db.owner.clone();
+    let task = tokio::spawn(async move { restore::replay(&pool, &export, true).await });
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    sqlx::query(
+        "INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
+         VALUES ($1, $2, 'binding', 'another writer (synthetic)', now())",
+    )
+    .bind(repository)
+    .bind(binding)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let report = task.await.unwrap().unwrap();
+    assert_eq!(report.replayed, 0);
+    assert!(matches!(
+        report.blockers.as_slice(),
+        [Blocker::EpochMismatch { .. }]
+    ));
+    assert!(!report.released);
+    // Nothing of the replay was written: the only row is the other writer's.
+    assert_eq!(ledger_rows(&restored).await, 1);
+    assert!(restore::is_quarantined(&restored.db.owner).await.unwrap());
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_state_that_cannot_be_read_refuses_with_500() {
+    let restored = side().await;
+    sqlx::query("REVOKE SELECT (quarantined) ON service_state FROM kb_api")
+        .execute(&restored.db.owner)
+        .await
+        .unwrap();
+    let (status, body) = query(&restored).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({"error": "internal_error"}));
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_export_file_is_private_complete_and_never_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let live = side().await;
+    revoke_on(&live, "issue-1").await;
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.json");
+
+    export.write_new(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(LedgerExport::from_json(&text).unwrap(), export);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A second export to the same name is refused and leaves the first one as it was.
+    let empty = LedgerExport::from_json(
+        r#"{"schema":"ledger-export/v1","repositories":[],"revocations":[]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        empty.write_new(&path),
+        Err(restore::RestoreError::FileExists)
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    // A different failure has its own error, and no temporary file is left behind.
+    let missing = dir.path().join("no-such-dir").join("ledger.json");
+    assert!(matches!(
+        export.write_new(&missing),
+        Err(restore::RestoreError::FileWrite)
+    ));
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["ledger.json"]);
+    live.db.finish().await;
 }

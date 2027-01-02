@@ -15,7 +15,6 @@
 use kb_service::config::DatabaseUrl;
 use kb_service::restore::{LedgerExport, export_ledger, is_quarantined, quarantine, replay};
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use std::io::Write;
 use std::process::ExitCode;
 
 const USAGE: &str =
@@ -24,18 +23,11 @@ const USAGE: &str =
 async fn connect() -> Result<PgPool, Box<dyn std::error::Error>> {
     let url = DatabaseUrl::owner_from_env()?;
     Ok(PgPoolOptions::new()
-        .max_connections(1)
+        // Two: `replay` keeps one connection for its lock and revokes on another.
+        .max_connections(2)
         .connect(url.expose())
         .await
         .map_err(|_| "could not connect to the database")?)
-}
-
-fn write_new_file(path: &str, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())
 }
 
 async fn replay_file(file: &str, flags: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
@@ -67,8 +59,7 @@ async fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         [command, file] if command == "export" => {
             let pool = connect().await?;
             let export = export_ledger(&pool).await?;
-            write_new_file(file, &export.to_json()?)
-                .map_err(|_| "could not create the file (it must not exist yet)")?;
+            export.write_new(std::path::Path::new(file))?;
             println!(
                 "exported {} revocations of {} repositories",
                 export.revocations.len(),

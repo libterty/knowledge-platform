@@ -19,13 +19,14 @@
 //! before `kb-api` starts.
 
 use crate::TenantScope;
-use crate::db::revoke::{RevokeError, revoke};
+use crate::db::revoke::{RevokeError, revoke_expecting};
 use kb_contract::schema_tag::decode;
 use kb_contract::{RevokeRequest, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 use std::fmt;
+use std::io::Write;
 
 const EXPORT_SCHEMA: &str = "ledger-export/v1";
 
@@ -88,6 +89,40 @@ impl LedgerExport {
         }
     }
 
+    /// Writes the export to a new file `path`, mode 0600, never replacing a file that exists. The
+    /// text goes to a temporary file in the same directory first and is flushed to disk; the
+    /// temporary file is then linked to `path`, which fails if `path` exists, so a reader never
+    /// sees half a file and an earlier export is never overwritten.
+    ///
+    /// # Errors
+    /// [`RestoreError::FileExists`] when `path` exists, [`RestoreError::FileWrite`] when the file
+    /// cannot be written, [`RestoreError::Export`] when the export cannot be encoded.
+    pub fn write_new(&self, path: &std::path::Path) -> Result<(), RestoreError> {
+        let text = self.to_json()?;
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(format!(".tmp-{}", std::process::id()));
+        let temporary = std::path::PathBuf::from(temporary);
+        let written = (|| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })();
+        let linked = written.and_then(|()| std::fs::hard_link(&temporary, path));
+        // Best effort: a leftover temporary file holds the same text, with the same mode.
+        let _ = std::fs::remove_file(&temporary);
+        linked.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                RestoreError::FileExists
+            } else {
+                RestoreError::FileWrite
+            }
+        })
+    }
+
     /// # Errors
     /// [`RestoreError::Export`] when the export cannot be encoded.
     pub fn to_json(&self) -> Result<String, RestoreError> {
@@ -109,6 +144,10 @@ pub enum Blocker {
     ExportOlderThanDatabase { repository_id: i64 },
     /// The export lacks a revocation between the restored epoch and the exported one.
     LedgerGap { repository_id: i64 },
+    /// A revocation the restored database already holds differs from the export's revocation at
+    /// the same epoch (another binding, object, reason or time), or the export lacks it: the two
+    /// ledgers are not the same history, and counting epochs proves nothing.
+    LedgerDiverged { repository_id: i64 },
     /// A revocation names a binding the restored database does not have (created after the
     /// backup). Its later revocations are not applied, because epochs follow each other.
     BindingMissing { repository_id: i64 },
@@ -141,6 +180,12 @@ impl fmt::Display for Blocker {
                     "repository {repository_id}: a revocation names a binding the database does not have"
                 )
             }
+            Self::LedgerDiverged { repository_id } => {
+                write!(
+                    f,
+                    "repository {repository_id}: the restored ledger differs from the export"
+                )
+            }
             Self::EpochMismatch { repository_id } => {
                 write!(
                     f,
@@ -165,6 +210,12 @@ pub struct ReplayReport {
 pub enum RestoreError {
     /// The export file is unusable. A fixed text: nothing from the file.
     Export(&'static str),
+    /// `write_new`: the target file exists. It is left as it was.
+    FileExists,
+    /// `write_new`: the file could not be written.
+    FileWrite,
+    /// Another replay holds the replay lock of this database.
+    Busy,
     Revoke(RevokeError),
     Db(sqlx::Error),
 }
@@ -173,6 +224,9 @@ impl fmt::Display for RestoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Export(why) => f.write_str(why),
+            Self::FileExists => f.write_str("the file exists already; it was not overwritten"),
+            Self::FileWrite => f.write_str("the file could not be written"),
+            Self::Busy => f.write_str("another replay is running on this database"),
             Self::Revoke(error) => write!(f, "replay failed: {error}"),
             Self::Db(error) => write!(f, "database error: {error}"),
         }
@@ -192,23 +246,20 @@ impl From<sqlx::Error> for RestoreError {
 /// # Errors
 /// Fails when the database refuses a statement.
 pub async fn export_ledger(pool: &PgPool) -> Result<LedgerExport, RestoreError> {
+    // One snapshot for both reads: a revocation between two statements would list an epoch whose
+    // row is not in the file.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
     let repositories: Vec<(String, String, String, String, i64)> = sqlx::query_as(
         "SELECT tenant_key, org_key, provider_instance, provider_repo_id, policy_epoch \
          FROM repositories ORDER BY tenant_key, org_key, provider_instance, provider_repo_id",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT r.tenant_key, r.org_key, r.provider_instance, r.provider_repo_id, b.binding_key, \
-             v.target, v.object_type, v.native_id, v.revision, v.fragment, v.reason, \
-             extract(epoch FROM v.effective_at)::bigint, v.policy_epoch \
-         FROM revocations v \
-         JOIN repositories r ON r.repository_id = v.repository_id \
-         JOIN source_bindings b ON b.binding_id = v.binding_id \
-         ORDER BY r.tenant_key, r.org_key, r.provider_instance, r.provider_repo_id, v.policy_epoch",
-    )
-    .fetch_all(pool)
-    .await?;
+    let revocations = read_ledger(&mut tx).await?;
+    tx.commit().await?;
     Ok(LedgerExport {
         schema: EXPORT_SCHEMA.to_owned(),
         repositories: repositories
@@ -227,8 +278,24 @@ pub async fn export_ledger(pool: &PgPool) -> Result<LedgerExport, RestoreError> 
                 },
             )
             .collect(),
-        revocations: rows.into_iter().map(ExportRevocation::from).collect(),
+        revocations,
     })
+}
+
+/// Every ledger row, by repository and epoch.
+async fn read_ledger(conn: &mut PgConnection) -> Result<Vec<ExportRevocation>, sqlx::Error> {
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT r.tenant_key, r.org_key, r.provider_instance, r.provider_repo_id, b.binding_key, \
+             v.target, v.object_type, v.native_id, v.revision, v.fragment, v.reason, \
+             extract(epoch FROM v.effective_at)::bigint, v.policy_epoch \
+         FROM revocations v \
+         JOIN repositories r ON r.repository_id = v.repository_id \
+         JOIN source_bindings b ON b.binding_id = v.binding_id \
+         ORDER BY r.tenant_key, r.org_key, r.provider_instance, r.provider_repo_id, v.policy_epoch",
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(ExportRevocation::from).collect())
 }
 
 type Row = (
@@ -335,6 +402,39 @@ pub async fn replay(
     export: &LedgerExport,
     confirm_current: bool,
 ) -> Result<ReplayReport, RestoreError> {
+    // One replay at a time on a database: a session lock, held on its own connection for the whole
+    // run and keyed by schema (tests run many schemas in one database). `pool` therefore needs a
+    // second connection for the revocations. Failing at once beats waiting: by the time the lock
+    // is free, the other run has done the work and this one's view of the ledger is stale.
+    let mut guard = pool.acquire().await?;
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('kb.restore.replay:' || current_schema(), 0))",
+    )
+    .fetch_one(&mut *guard)
+    .await?;
+    if !locked {
+        return Err(RestoreError::Busy);
+    }
+    let result = replay_locked(pool, export, confirm_current).await;
+    // The lock is the session's: unlock it before the connection goes back to the pool. If this
+    // fails the connection is closed instead, which releases it as well.
+    let unlocked = sqlx::query(
+        "SELECT pg_advisory_unlock(hashtextextended('kb.restore.replay:' || current_schema(), 0))",
+    )
+    .execute(&mut *guard)
+    .await;
+    if unlocked.is_err() {
+        let _ = guard.close().await;
+    }
+    result
+}
+
+async fn replay_locked(
+    pool: &PgPool,
+    export: &LedgerExport,
+    confirm_current: bool,
+) -> Result<ReplayReport, RestoreError> {
+    let held = read_ledger(&mut *pool.acquire().await?).await?;
     let restored: Vec<(i64, String, String, String, String, i64)> = sqlx::query_as(
         "SELECT repository_id, tenant_key, org_key, provider_instance, provider_repo_id, policy_epoch \
          FROM repositories ORDER BY repository_id",
@@ -354,7 +454,15 @@ pub async fn replay(
             provider_instance,
             provider_repo_id,
         };
-        replay_repository(pool, export, repository_id, &key, epoch, &mut report).await?;
+        let held: Vec<&ExportRevocation> = held.iter().filter(|r| r.repository == key).collect();
+        replay_repository(
+            pool,
+            export,
+            (repository_id, &key, epoch),
+            &held,
+            &mut report,
+        )
+        .await?;
     }
     if !confirm_current {
         report.blockers.push(Blocker::NotConfirmedCurrent);
@@ -392,12 +500,18 @@ fn pending_rows<'a>(
     complete.then_some(pending)
 }
 
+/// Whether every ledger row the restored database holds is also in the export, unchanged: same
+/// repository, epoch, binding, target, object, reason and time.
+fn same_history(export: &LedgerExport, held: &[&ExportRevocation]) -> bool {
+    held.iter()
+        .all(|row| export.revocations.iter().any(|theirs| theirs == *row))
+}
+
 async fn replay_repository(
     pool: &PgPool,
     export: &LedgerExport,
-    repository_id: i64,
-    key: &RepositoryKey,
-    restored_epoch: i64,
+    (repository_id, key, restored_epoch): (i64, &RepositoryKey, i64),
+    held: &[&ExportRevocation],
     report: &mut ReplayReport,
 ) -> Result<(), RestoreError> {
     let Some(listed) = export.repositories.iter().find(|r| &r.repository == key) else {
@@ -412,17 +526,24 @@ async fn replay_repository(
             .push(Blocker::ExportOlderThanDatabase { repository_id });
         return Ok(());
     }
+    if !same_history(export, held) {
+        report
+            .blockers
+            .push(Blocker::LedgerDiverged { repository_id });
+        return Ok(());
+    }
     let Some(pending) = pending_rows(export, key, restored_epoch, listed.policy_epoch) else {
         report.blockers.push(Blocker::LedgerGap { repository_id });
         return Ok(());
     };
     let scope = TenantScope::new(key.tenant_key.as_str());
     for row in pending {
-        match revoke(&scope, pool, repository_id, &request_of(row)?).await {
+        let request = request_of(row)?;
+        match revoke_expecting(&scope, pool, repository_id, &request, row.policy_epoch).await {
             Ok(done) if i64::try_from(done.policy_epoch).ok() == Some(row.policy_epoch) => {
                 report.replayed += 1;
             }
-            Ok(_) => {
+            Ok(_) | Err(RevokeError::EpochMoved) => {
                 report
                     .blockers
                     .push(Blocker::EpochMismatch { repository_id });
