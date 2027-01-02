@@ -4,7 +4,7 @@
 
 ## English
 
-**Status:** Accepted (owner decisions of 2027-01-02 on #6) · **Date:** 2027-01-02 · **Implemented in:** migration 0009, `POST /v1/checkpoint` and the `checkpoint` field of ingest (first slice of #6); what happens to cursors in a restore is **pending owner sign-off** (item 6)
+**Status:** Accepted (owner decisions of 2027-01-02 on #6) · **Date:** 2027-01-02 · **Implemented in:** migration 0009, `POST /v1/checkpoint` and the `checkpoint` field of ingest (first slice of #6); cursors roll back with a restore (item 6, owner sign-off of 2027-01-02 on #6)
 
 ### Context
 
@@ -17,7 +17,7 @@ A connector reads its source in pages and sends each page as an ingest batch. Af
 3. **Optimistic fence.** `after` is the `seq` the connector last read. The service takes a lock per binding and then locks the cursor row (after the repository's shared lock, before the first item: that order, always) and compares. A mismatch is `409 conflict` without `item`, and nothing is written, not even the items that would have been unchanged. Two writers that send the same `after` give one `200` and one `409`. A binding with no row has no row to lock, so the per-binding advisory lock (its own key space) does it: every request that carries a checkpoint, a fence-only one too, waits there, and the insert at the end is a second line of defence that rolls a loser back. A revoked binding is answered `403` before the cursor is looked at, on ingest and on `POST /v1/checkpoint` alike: the position is written by the connector and may carry source information, and a revocation covers what is derived from the binding.
 4. **The position is opaque.** 1 to 1024 bytes of text. The service stores it and returns it unchanged; it never parses, orders or logs it.
 5. **The response proves it.** A response to a request with a checkpoint carries `checkpoint: {seq, position?}`. An older server ignores the unknown request field and writes the items unfenced and answers without one, so a connector must stop when the response lacks it. The error code `conflict` is reused, so the closed set of codes does not change.
-6. **Restore (pending owner sign-off).** The cursor table is part of the database and is rolled back by a restore. The proposal: replay is idempotent, so a connector resumes from the older cursor and sends pages again; the ledger is replayed first ([ADR 0003](0003-permission-and-revocation.md)), so evidence of revoked objects is written revoked at once. Whether cursors should instead be kept out of the restore is open on #6. A restore also renumbers: the restored row may say `seq` 5 for one position while the live service had already issued `seq` 5 for another, so one `seq` can stand for two positions, and a connector uses it only as the fence of the row it reads now, never as the name of a position.
+6. **Restore (owner sign-off of 2027-01-02 on #6).** The cursor table is part of the database and is rolled back by a restore, and that is the decision: replay is idempotent, so a connector resumes from the older cursor and sends pages again; the ledger is replayed first ([ADR 0003](0003-permission-and-revocation.md)), so evidence of revoked objects is written revoked at once. Keeping cursors out of the restore was rejected: it would skip the pages whose items the restore lost. A restore also renumbers: the restored row may say `seq` 5 for one position while the live service had already issued `seq` 5 for another, so one `seq` can stand for two positions, and a connector uses it only as the fence of the row it reads now, never as the name of a position.
 7. **Publishing is the operator's.** No webhook is received by `kb-api`, and the cursor does not publish anything: after a connector finishes, the operator asks for a rebuild. The rebuild records each binding's cursor with the generation and fixes its end exactly, so the cursor and the batches agree ([ADR 0005](0005-exact-snapshot-cutoff.md)).
 
 ### Consequences
@@ -31,7 +31,7 @@ A connector reads its source in pages and sends each page as an ingest batch. Af
 
 ## 繁體中文
 
-**狀態：** 已採用（owner 在 #6 於 2027-01-02 的決定） · **日期：** 2027-01-02 · **實作：** migration 0009、`POST /v1/checkpoint` 和匯入的 `checkpoint` 欄位（#6 的第一個切片）；還原時游標怎麼處理（第 6 點）**待 owner 簽核**
+**狀態：** 已採用（owner 在 #6 於 2027-01-02 的決定） · **日期：** 2027-01-02 · **實作：** migration 0009、`POST /v1/checkpoint` 和匯入的 `checkpoint` 欄位（#6 的第一個切片）；還原時游標跟著倒退（第 6 點，owner 於 2027-01-02 在 #6 簽核）
 
 ### 背景
 
@@ -44,7 +44,7 @@ connector 分頁讀取來源，每一頁送成一個匯入批次。當機後它�
 3. **樂觀柵欄。** `after` 是 connector 上次讀到的 `seq`。服務先取這個 binding 的鎖，再鎖住游標那一列（順序永遠是 repo 的共用鎖、binding 的鎖、那一列，都在第一個項目之前）再比對。不相符回 `409 conflict`，不帶 `item`，什麼都不寫，連本來會是 `unchanged` 的項目也不寫。兩個寫入者送同一個 `after`，結果是一個 `200`、一個 `409`。沒有資料列的 binding 沒有列可鎖，改由每個 binding 的 advisory lock（自己的鍵空間）負責：只要請求帶 checkpoint，只檢查柵欄的也一樣，都在這裡排隊；最後的 insert 是第二道防線，輸的交易回滾。已撤銷的 binding 先回 `403`，不會去看游標，匯入和 `POST /v1/checkpoint` 都一樣：position 是 connector 寫的，可能帶著來源資訊，而撤權涵蓋從這個 binding 衍生的內容。
 4. **position 是不透明字串。** 1 到 1024 個位元組的文字。服務原樣存、原樣回傳，不解析、不排序、不寫進 log。
 5. **回應就是證明。** 帶 checkpoint 的請求，回應會帶 `checkpoint: {seq, position?}`。舊版伺服器會忽略不認得的請求欄位，不加柵欄就寫入項目，回應也沒有這個欄位，所以 connector 看到回應沒有它就必須停下來。錯誤碼沿用 `conflict`，封閉的錯誤碼集合不變。
-6. **還原（待 owner 簽核）。** 游標表在資料庫裡，還原會一起倒退。提議的做法：重播是冪等的，所以 connector 從較舊的游標接續，重送那幾頁；撤權紀錄先重播（[ADR 0003](0003-permission-and-revocation.md)），所以已撤銷物件的證據一寫入就是已撤銷。游標是否該改成不跟著還原，仍在 #6 上待決定。還原也會讓編號對不上：還原後的那一列可能把 `seq` 5 對到某個位置，而正式環境早已把 `seq` 5 發給另一個位置，所以同一個 `seq` 可能代表兩個位置。connector 只能把 `seq` 當成它當下讀到的那一列的柵欄，不能拿它當位置的名字。
+6. **還原（owner 於 2027-01-02 在 #6 簽核）。** 游標表在資料庫裡，還原會一起倒退，這就是決定的做法：重播是冪等的，所以 connector 從較舊的游標接續，重送那幾頁；撤權紀錄先重播（[ADR 0003](0003-permission-and-revocation.md)），所以已撤銷物件的證據一寫入就是已撤銷。不採用讓游標不跟著還原的做法，因為那會跳過還原時遺失項目的那幾頁。還原也會讓編號對不上：還原後的那一列可能把 `seq` 5 對到某個位置，而正式環境早已把 `seq` 5 發給另一個位置，所以同一個 `seq` 可能代表兩個位置。connector 只能把 `seq` 當成它當下讀到的那一列的柵欄，不能拿它當位置的名字。
 7. **發布由維運人員觸發。** `kb-api` 不接 webhook，游標也不會發布任何東西：connector 跑完之後，由維運人員要求重建。重建會把每個 binding 的游標和世代一起記下來，並且確切地固定世代的截止點，所以游標和批次一定一致（[ADR 0005](0005-exact-snapshot-cutoff.md#繁體中文)）。
 
 ### 影響
