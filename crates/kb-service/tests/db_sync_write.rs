@@ -124,6 +124,7 @@ async fn a_batch_and_its_cursor_are_one_write() {
     let BatchOutcome::Written {
         results,
         cursor: Some(cursor),
+        ..
     } = outcome
     else {
         panic!("not written with a cursor: {outcome:?}");

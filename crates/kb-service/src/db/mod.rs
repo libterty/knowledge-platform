@@ -1,6 +1,7 @@
 //! Data access. Every query function takes a `TenantScope` first and filters by it.
 
 pub(crate) mod candidates;
+mod delete;
 pub mod evidence;
 pub mod outbox;
 pub mod query;

@@ -1,0 +1,13 @@
+{
+  "schema": "ingest-response/v1",
+  "items": [],
+  "deletes": [
+    {
+      "status": "deleted"
+    }
+  ],
+  "checkpoint": {
+    "seq": 8,
+    "position": "page-8-cursor-2026-01-05"
+  }
+}

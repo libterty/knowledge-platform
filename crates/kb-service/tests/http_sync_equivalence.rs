@@ -19,6 +19,11 @@
 //! a "lost response" (a check sent twice, an advance sent twice and refused the second time, then
 //! the cursor is read and the connector goes on). The cursor must end at one step per commit.
 //!
+//! The log also holds deletes (#148). A delete covers the revisions the connector retrieved at or
+//! before the time it saw the object gone, so a late older write stays deleted and a recreate
+//! (retrieved later, another revision) reads, whatever the order. Deletes and writes carry fixed
+//! timestamps, so the events of one object compare the same way in every run.
+//!
 //! The harness is not a guarantee beyond its precondition. `two_claim_lists_for_one_identity_are_
 //! order_dependent_on_purpose` shows what happens without it.
 //!
@@ -52,6 +57,49 @@ enum Op {
         binding: &'static str,
         native_id: &'static str,
     },
+    /// The source says the object is gone, seen `observed` seconds before the run's base time.
+    Delete {
+        native_id: &'static str,
+        observed: i64,
+    },
+}
+
+/// One moment for the whole test binary, so the timestamps of the events compare the same in
+/// every run of a log (`ago` moves on with the clock).
+fn at(seconds_ago: i64) -> String {
+    static BASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let base = *BASE.get_or_init(|| time::OffsetDateTime::now_utc().unix_timestamp());
+    kb_contract::Timestamp::from_unix(base - seconds_ago).to_string()
+}
+
+/// `op` with the time the connector retrieved it set.
+fn retrieved(op: Op, seconds_ago: i64) -> Op {
+    let Op::Ingest { west, mut item } = op else {
+        panic!("only an ingest is retrieved");
+    };
+    item["retrieved_at"] = json!(at(seconds_ago));
+    Op::Ingest { west, item }
+}
+
+/// The request that carries `op` to the service.
+fn request_of(op: &Op) -> Value {
+    match op {
+        Op::Ingest { item, .. } => ingest_request(std::slice::from_ref(item)),
+        Op::Delete {
+            native_id,
+            observed,
+        } => json!({
+            "schema": "ingest-request/v1",
+            "items": [],
+            "deletes": [{
+                "binding": "tracker-east",
+                "source": {"provider": "tracker", "instance": "tracker-east.example.invalid"},
+                "object": {"type": "issue", "native_id": native_id},
+                "observed_at": at(*observed)
+            }]
+        }),
+        Op::RevokeObject { .. } => panic!("a revocation is not an ingest"),
+    }
 }
 
 struct World {
@@ -141,6 +189,11 @@ fn log() -> Vec<Op> {
     let a2 = issue(false, "2", "3", 'c', &[]);
     let secret = issue(false, "secret-7", "3", 'd', &[("secret-7", "1")]);
     let secret_revision_4 = issue(false, "secret-7", "4", 'e', &[("secret-7", "2")]);
+    // One object the source deletes and brings back: revision 3 is read before the delete is seen,
+    // revision 2 is an older one that arrives late, revision 5 is read after it (the recreate).
+    let gone = retrieved(issue(false, "20", "3", 'a', &[("20", "1")]), 300);
+    let gone_older = retrieved(issue(false, "20", "2", 'b', &[("20", "2")]), 400);
+    let gone_recreated = retrieved(issue(false, "20", "5", 'c', &[("20", "3")]), 100);
     let w1 = issue(true, "10", "3", 'f', &[("10", "1")]);
     let w2 = issue(true, "11", "3", 'a', &[]);
     let w2_revision_4 = issue(true, "11", "4", 'b', &[("11", "10")]);
@@ -160,6 +213,15 @@ fn log() -> Vec<Op> {
         // Late events about the revoked object: a resend of the old one and a newer revision.
         secret,
         secret_revision_4,
+        gone.clone(),
+        Op::Delete {
+            native_id: "20",
+            observed: 200,
+        },
+        // Late events about the deleted object: a resend and an older revision.
+        gone,
+        gone_older,
+        gone_recreated,
         w1.clone(),
         w1.clone(),
         recheck(&w1, "confidential", "acl-8", 45),
@@ -191,15 +253,19 @@ fn twice(ops: &[Op]) -> Vec<Op> {
 
 async fn apply(w: &World, op: &Op) {
     let (status, body) = match op {
-        Op::Ingest { west, item } => {
+        Op::Ingest { west, .. } => {
             let token = if *west { &w.west } else { &w.east };
-            post_json(
-                &w.router,
-                "/v1/ingest",
-                Some(token),
-                &ingest_request(std::slice::from_ref(item)),
-            )
-            .await
+            post_json(&w.router, "/v1/ingest", Some(token), &request_of(op)).await
+        }
+        Op::Delete { .. } => {
+            let (status, body) =
+                post_json(&w.router, "/v1/ingest", Some(&w.east), &request_of(op)).await;
+            let answer = body["deletes"][0]["status"].as_str();
+            assert!(
+                matches!(answer, Some("deleted" | "unchanged")),
+                "{op:?}: {body}"
+            );
+            (status, body)
         }
         Op::RevokeObject { binding, native_id } => {
             post_json(
@@ -235,13 +301,13 @@ struct Connector {
 }
 
 impl Connector {
-    async fn ingest(&mut self, w: &World, west: bool, item: &Value, resend: bool) {
+    async fn ingest(&mut self, w: &World, west: bool, body: &Value, resend: bool) {
         let which = usize::from(west);
         let token = if west { &w.west } else { &w.east };
         let after = self.after[which];
         let position = format!("commit-{}-{}", which, after + 1);
         let send = |advance_to: Option<&str>| {
-            let mut request = ingest_request(std::slice::from_ref(item));
+            let mut request = body.clone();
             request["checkpoint"] = json!({"after": after});
             if let Some(position) = advance_to {
                 request["checkpoint"]["advance_to"] = json!(position);
@@ -356,6 +422,8 @@ struct Projection {
     /// The permission state in effect, without the time of the check.
     acl: Vec<AclRow>,
     revoked: Vec<String>,
+    /// The newest delete of each object: what the ledger says about when it was seen gone.
+    deletes: Vec<(String, String)>,
     /// The edges of the newest claim set of each piece of evidence.
     claims: BTreeMap<String, BTreeSet<String>>,
     /// The identities of the relations of the rebuilt generation.
@@ -381,6 +449,13 @@ async fn project(w: &World, generation: i64) -> Projection {
         .fetch_all(owner)
         .await
         .unwrap();
+    let deletes = sqlx::query_as(
+        "SELECT native_id, max(effective_at)::text FROM revocations WHERE target = 'delete' \
+         GROUP BY native_id ORDER BY 1",
+    )
+    .fetch_all(owner)
+    .await
+    .unwrap();
     let edges: Vec<(String, String)> = sqlx::query_as(
         "SELECT c.evidence_id, c.from_kind || ':' || c.from_id || ' ' || c.rel_type || ' ' \
                 || c.to_kind || ':' || c.to_id || ' ' || c.resolution || ' ' || c.confidence::text \
@@ -406,11 +481,13 @@ async fn project(w: &World, generation: i64) -> Projection {
         ask(w, generation, &[("1", "3")]).await,
         ask(w, generation, &[("10", "3"), ("11", "4")]).await,
         ask(w, generation, &[("secret-7", "3"), ("secret-7", "4")]).await,
+        ask(w, generation, &[("20", "2"), ("20", "3"), ("20", "5")]).await,
     ];
     Projection {
         evidence,
         acl,
         revoked,
+        deletes,
         claims,
         relations,
         answers,
@@ -422,6 +499,7 @@ fn same(got: &Projection, want: &Projection, what: &str) {
     assert_eq!(got.evidence, want.evidence, "{what}: evidence");
     assert_eq!(got.acl, want.acl, "{what}: acl state");
     assert_eq!(got.revoked, want.revoked, "{what}: revoked");
+    assert_eq!(got.deletes, want.deletes, "{what}: deletes");
     assert_eq!(got.claims, want.claims, "{what}: claims");
     assert_eq!(got.relations, want.relations, "{what}: relations");
     assert_eq!(got.answers, want.answers, "{what}: reader answers");
@@ -435,9 +513,13 @@ async fn run_with(ops: &[Op], mode: Mode) -> Projection {
     let mut commits = [0_u64; 2];
     for op in ops {
         match (mode, op) {
-            (Mode::Checkpointed { resend }, Op::Ingest { west, item }) => {
-                connector.ingest(&w, *west, item, resend).await;
+            (Mode::Checkpointed { resend }, Op::Ingest { west, .. }) => {
+                connector.ingest(&w, *west, &request_of(op), resend).await;
                 commits[usize::from(*west)] += 1;
+            }
+            (Mode::Checkpointed { resend }, Op::Delete { .. }) => {
+                connector.ingest(&w, false, &request_of(op), resend).await;
+                commits[0] += 1;
             }
             _ => apply(&w, op).await,
         }
@@ -495,12 +577,14 @@ fn seeded_orders(log: &[Op]) -> Vec<Vec<Op>> {
 }
 
 fn assert_not_empty(projection: &Projection) {
-    assert_eq!(projection.evidence.len(), 8);
-    assert_eq!(projection.revoked.len(), 2);
-    assert_eq!(projection.relations.len(), 4);
+    assert_eq!(projection.evidence.len(), 11);
+    // Two of the revoked object, revisions 3 and 2 of the deleted one (5 is the recreate).
+    assert_eq!(projection.revoked.len(), 4);
+    assert_eq!(projection.deletes.len(), 1);
+    assert_eq!(projection.relations.len(), 5);
     assert_eq!(
         projection.claims.len(),
-        4,
+        5,
         "only evidence with edges, and not the revoked ones"
     );
     assert!(projection.acl.iter().any(|row| row.2 == "confidential"));
@@ -667,6 +751,81 @@ async fn a_late_event_about_revoked_evidence_never_brings_it_back_in_any_order()
             for id in &secret_ids {
                 assert!(!answer.contains(id.as_str()), "{what}: {objects:?}");
             }
+        }
+        w.db.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_late_older_write_after_a_delete_stays_deleted_and_a_recreate_reads_in_any_order() {
+    let gone = retrieved(issue(false, "20", "3", 'a', &[("20", "1")]), 300);
+    let older = retrieved(issue(false, "20", "2", 'b', &[("20", "2")]), 400);
+    let recreated = retrieved(issue(false, "20", "5", 'c', &[("20", "3")]), 100);
+    let delete = Op::Delete {
+        native_id: "20",
+        observed: 200,
+    };
+    let events = vec![
+        gone.clone(),
+        gone,
+        older,
+        recreated,
+        delete.clone(),
+        delete.clone(),
+    ];
+    let mut orders = vec![
+        events.clone(),
+        // The delete first: every write is "late".
+        std::iter::once(delete)
+            .chain(events.iter().take(4).cloned())
+            .collect(),
+    ];
+    orders
+        .extend((1..=8_u64).map(|seed| permute(&events, seed.wrapping_mul(0x2545_F491_4F6C_DD1D))));
+    let mut first = None;
+    for (number, order) in orders.iter().enumerate() {
+        let w = world().await;
+        for op in order {
+            apply(&w, op).await;
+        }
+        drain_worker(&w).await;
+        let generation = rebuild(&w).await;
+        let what = format!("order {number}");
+
+        let rows: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT e.revision, e.body IS NOT NULL, r.evidence_id IS NOT NULL FROM evidence e \
+             LEFT JOIN revoked_evidence r ON r.evidence_id = e.evidence_id \
+             WHERE e.native_id = '20' ORDER BY 1",
+        )
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+        // Revisions 2 and 3 were read before the delete was seen: deleted, purged. 5 reads.
+        assert_eq!(
+            rows,
+            [
+                ("2".to_owned(), false, true),
+                ("3".to_owned(), false, true),
+                ("5".to_owned(), true, false)
+            ],
+            "{what}"
+        );
+        let answer = ask(&w, generation, &[("20", "2"), ("20", "3"), ("20", "5")]).await;
+        let items = answer["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{what}: {answer}");
+        assert_eq!(items[0]["evidence"]["object"]["revision"], "5", "{what}");
+        let edges: Vec<String> = sqlx::query_scalar(
+            "SELECT to_id FROM relations WHERE from_id = '20' AND generation = $1 ORDER BY 1",
+        )
+        .bind(generation)
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+        assert_eq!(edges, ["3"], "{what}: only the recreate's edge");
+        // Same whichever way it arrived.
+        match &first {
+            None => first = Some(answer),
+            Some(want) => assert_eq!(&answer, want, "{what}"),
         }
         w.db.finish().await;
     }

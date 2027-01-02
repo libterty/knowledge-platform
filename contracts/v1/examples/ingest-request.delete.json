@@ -1,0 +1,22 @@
+{
+  "schema": "ingest-request/v1",
+  "items": [],
+  "deletes": [
+    {
+      "binding": "tracker-east",
+      "source": {
+        "provider": "tracker",
+        "instance": "tracker-east.example.invalid"
+      },
+      "object": {
+        "type": "issue",
+        "native_id": "42"
+      },
+      "observed_at": "2026-01-05T08:00:00Z"
+    }
+  ],
+  "checkpoint": {
+    "after": 7,
+    "advance_to": "page-8-cursor-2026-01-05"
+  }
+}

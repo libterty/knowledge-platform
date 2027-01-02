@@ -21,11 +21,14 @@
 //! ```
 
 use super::candidates;
-use super::revoke::{KIND_PURGE, lock_repository};
+use super::delete;
+use super::revoke::{KIND_PURGE, lock_repository, lock_repository_exclusive};
 use super::sync::{self, Checkpoint, Cursor, MAX_SEQ, Settled};
 use crate::TenantScope;
 use crate::evidence_id::evidence_id;
-use kb_contract::{IngestItem, Object, Scope, Sensitivity, Source, Timestamp};
+use kb_contract::{
+    DeleteStatus, IngestDelete, IngestItem, Object, Scope, Sensitivity, Source, Timestamp,
+};
 use sqlx::postgres::{PgConnection, PgPool};
 use std::fmt;
 use time::OffsetDateTime;
@@ -138,11 +141,11 @@ pub struct EvidenceRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct BindingRow {
-    repository_id: i64,
-    binding_key: String,
-    provider: String,
-    source_instance: String,
+pub(super) struct BindingRow {
+    pub(super) repository_id: i64,
+    pub(super) binding_key: String,
+    pub(super) provider: String,
+    pub(super) source_instance: String,
     org_key: String,
     provider_instance: String,
     provider_repo_id: String,
@@ -221,16 +224,23 @@ async fn checked_at_to_store(
     conn: &mut PgConnection,
     item: &IngestItem,
 ) -> Result<OffsetDateTime, WriteError> {
-    let (too_late, stored): (bool, OffsetDateTime) = sqlx::query_as(
+    let (too_late, retrieved_too_late, stored): (bool, bool, OffsetDateTime) = sqlx::query_as(
         "SELECT $1::timestamptz > now() + make_interval(secs => $2), \
+                $3::timestamptz > now() + make_interval(secs => $2), \
                 LEAST($1::timestamptz, date_trunc('second', now()))",
     )
     .bind(to_time(item.acl_checked_at)?)
     .bind(MAX_CLOCK_SKEW_SECONDS)
+    .bind(to_time(item.retrieved_at)?)
     .fetch_one(conn)
     .await?;
     if too_late {
         return Err(WriteError::Invalid("acl_checked_at is in the future"));
+    }
+    // A delete covers what was retrieved at or before its `observed_at`, which is capped the same
+    // way: a `retrieved_at` far ahead would outlive every delete (see `delete`).
+    if retrieved_too_late {
+        return Err(WriteError::Invalid("retrieved_at is in the future"));
     }
     Ok(stored)
 }
@@ -393,8 +403,9 @@ async fn insert_basis(
 }
 
 /// Revokes the new evidence at once when an earlier revocation covers it: its object was revoked
-/// (every revision, also later ones) or something in its basis is revoked. Queues the purge.
-/// Returns whether it did.
+/// (every revision, also later ones), its object was deleted at or after the time the item was
+/// retrieved (`delete`: a revision retrieved later is a recreate and is not covered), or something
+/// in its basis is revoked. Queues the purge. Returns whether it did.
 async fn revoke_if_covered(
     conn: &mut PgConnection,
     id: &str,
@@ -410,6 +421,11 @@ async fn revoke_if_covered(
                AND rv.object_type = $4 AND rv.native_id = $5 \
                AND (rv.fragment IS NULL OR rv.fragment = $6) \
              UNION ALL \
+             SELECT rv.revocation_id FROM revocations rv \
+             WHERE rv.repository_id = $2 AND rv.target = 'delete' AND rv.binding_id = $3 \
+               AND rv.object_type = $4 AND rv.native_id = $5 \
+               AND (rv.fragment IS NULL OR rv.fragment = $6) AND rv.effective_at >= $7 \
+             UNION ALL \
              SELECT re.revocation_id FROM evidence_basis eb \
              JOIN revoked_evidence re ON re.evidence_id = eb.basis_id WHERE eb.evidence_id = $1 \
          ) x ORDER BY x.revocation_id LIMIT 1",
@@ -420,6 +436,7 @@ async fn revoke_if_covered(
     .bind(item.object.object_type.as_str())
     .bind(item.object.native_id.as_str())
     .bind(item.object.fragment.as_ref().map_or("", |f| f.as_str()))
+    .bind(to_time(item.retrieved_at)?)
     .execute(&mut *conn)
     .await?;
     if revoked.rows_affected() == 1 {
@@ -487,6 +504,8 @@ pub enum BatchOutcome {
     /// Every item was written, in the order given. The transaction is committed.
     Written {
         results: Vec<WriteResult>,
+        /// One status per delete of the request, in order. Empty without deletes.
+        deletes: Vec<DeleteStatus>,
         /// With a checkpoint in the request: the binding's cursor as committed (advanced, or as it
         /// was for a request that only checks). `None` without one.
         cursor: Option<Cursor>,
@@ -521,6 +540,27 @@ pub async fn write_batch(
     items: &[IngestItem],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<BatchOutcome, WriteError> {
+    write_batch_with_deletes(scope, pool, binding_id, items, &[], checkpoint).await
+}
+
+/// [`write_batch`] with deletes (#148, see `delete`): the deletes are applied first, then the items,
+/// in the same transaction and under the same fence. A batch with a delete takes the repository's
+/// exclusive lock, as a revocation does, instead of the shared one: the delete walks the evidence
+/// that exists, and a write in flight that it could not see would otherwise be stored live beside
+/// a delete that covers it. Items of the batch are judged against the deletes of the batch too,
+/// whatever order they are given in.
+///
+/// # Errors
+/// As [`write_batch`], and for a delete as `delete::apply` says: [`WriteError::BindingMismatch`]
+/// and [`WriteError::Invalid`] (`observed_at` ahead of the database clock by more than a minute).
+pub async fn write_batch_with_deletes(
+    scope: &TenantScope,
+    pool: &PgPool,
+    binding_id: i64,
+    items: &[IngestItem],
+    deletes: &[IngestDelete],
+    checkpoint: Option<&Checkpoint>,
+) -> Result<BatchOutcome, WriteError> {
     if checkpoint.is_some_and(|c| c.advance_to.is_some() && c.after >= MAX_SEQ) {
         return Err(WriteError::Invalid("the checkpoint seq is out of range"));
     }
@@ -528,7 +568,11 @@ pub async fn write_batch(
     let binding = load_binding(scope, &mut tx, binding_id).await?;
     // From here on no revocation of this repository can commit until this transaction ends: it
     // waits for us, and a revocation that came first is seen by the statements below.
-    lock_repository(&mut tx, binding.repository_id).await?;
+    if deletes.is_empty() {
+        lock_repository(&mut tx, binding.repository_id).await?;
+    } else {
+        lock_repository_exclusive(&mut tx, binding.repository_id).await?;
+    }
     if binding_is_revoked(&mut tx, binding_id).await? {
         return Err(WriteError::BindingRevoked);
     }
@@ -542,6 +586,8 @@ pub async fn write_batch(
         }
         held = Some(cursor);
     }
+    // The deletes first, so the epoch below is the one after them and the items see their rows.
+    let statuses = delete::apply_all(&mut tx, binding_id, &binding, deletes).await?;
     let epoch = current_epoch(&mut tx, binding.repository_id).await?;
     let mut results = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
@@ -562,7 +608,11 @@ pub async fn write_batch(
         Settled::Moved => return Ok(BatchOutcome::CheckpointMoved),
     };
     tx.commit().await?;
-    Ok(BatchOutcome::Written { results, cursor })
+    Ok(BatchOutcome::Written {
+        results,
+        deletes: statuses,
+        cursor,
+    })
 }
 
 fn claims_of(item: &IngestItem) -> &[kb_contract::RelationClaim] {

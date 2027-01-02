@@ -221,6 +221,7 @@ fn request(items: Vec<IngestItem>) -> IngestRequest {
     IngestRequest {
         schema: Tag::default(),
         items,
+        deletes: None,
         checkpoint: None,
     }
 }

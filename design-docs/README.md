@@ -72,6 +72,7 @@ What is built so far, and the decisions behind it:
 - [ADR 0003: Check permission before retrieval and before sharing; revoke through a ledger](adr/0003-permission-and-revocation.md)
 - [ADR 0004: Cursors per binding, committed with ingest](adr/0004-sync-cursors.md)
 - [ADR 0005: The exact end of a generation, and the cursors it was made with](adr/0005-exact-snapshot-cutoff.md)
+- [ADR 0006: Delete tombstones](adr/0006-delete-tombstones.md)
 - [Data flow and privileges](data-flow.md): who reads and writes which tables, and the database grants
 - [Permission matrix and data lifecycle](permissions.md): who may do what, and what happens to each kind of stored data, with evidence from the code and tests
 - [Operations, rollback and maintenance](operations.md): deploy, forward-only migrations, backup and restore with the revocation ledger, known limits

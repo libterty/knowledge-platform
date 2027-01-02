@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/ingest-response.schema.json",
   "title": "IngestResponse",
-  "description": "One result per ingested item.",
+  "description": "One result per ingested item, and one per delete when the request carried deletes.",
   "type": "object",
   "properties": {
     "schema": {
@@ -28,6 +28,26 @@
           "status"
         ]
       }
+    },
+    "deletes": {
+      "type": "array",
+      "description": "Present exactly when the request carried `deletes`: one result per delete, in the order sent. `deleted`: the service recorded the delete. `unchanged`: an earlier delete of the object with the same `observed_at` or a later one is already recorded and covers nothing that is still unmarked, so nothing was written. A repeat that still marks covered evidence answers `deleted`. A connector that sent deletes must stop when this is missing.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "enum": [
+              "deleted",
+              "unchanged"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 100
     },
     "checkpoint": {
       "type": "object",

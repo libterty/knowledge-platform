@@ -156,11 +156,15 @@ async fn append_to_ledger(
 /// of an object in it), the second part follows `evidence_basis` to what was built from the
 /// evidence found so far. `UNION` drops repeats, so a diamond or a cycle ends the walk. Evidence
 /// that is revoked already is walked through and not inserted again, so it gets no second purge.
-const REVOKE_SQL: &str = "WITH RECURSIVE hit AS ( \
+///
+/// `$8` is for a delete (see `delete`): when it is set, the first part names only the evidence the
+/// connector retrieved at or before it. A revocation passes NULL.
+pub(super) const REVOKE_SQL: &str = "WITH RECURSIVE hit AS ( \
         SELECT e.evidence_id FROM evidence e \
         WHERE e.repository_id = $1 AND e.binding_id = $2 \
           AND ($3::text IS NULL OR (e.object_type = $3 AND e.native_id = $4 \
                AND ($5::text IS NULL OR e.fragment = $5))) \
+          AND ($8::timestamptz IS NULL OR e.retrieved_at <= $8) \
         UNION \
         SELECT eb.evidence_id FROM evidence_basis eb JOIN hit h ON eb.basis_id = h.evidence_id \
         WHERE eb.repository_id = $1 \
@@ -249,6 +253,7 @@ pub async fn revoke(
         .bind(object.and_then(|o| o.fragment.as_ref().map(|f| f.as_str())))
         .bind(revocation_id)
         .bind(KIND_PURGE)
+        .bind(None::<OffsetDateTime>)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
