@@ -22,6 +22,7 @@
 
 use super::candidates;
 use super::revoke::{KIND_PURGE, lock_repository};
+use super::sync::{self, Checkpoint, Cursor, MAX_SEQ, Settled};
 use crate::TenantScope;
 use crate::evidence_id::evidence_id;
 use kb_contract::{IngestItem, Object, Scope, Sensitivity, Source, Timestamp};
@@ -459,14 +460,16 @@ pub async fn write_evidence(
     binding_id: i64,
     item: &IngestItem,
 ) -> Result<WriteResult, WriteError> {
-    match write_batch(scope, pool, binding_id, std::slice::from_ref(item)).await? {
-        BatchOutcome::Written(mut results) => results
+    match write_batch(scope, pool, binding_id, std::slice::from_ref(item), None).await? {
+        BatchOutcome::Written { mut results, .. } => results
             .pop()
             .ok_or(WriteError::Invalid("no result for the item")),
         BatchOutcome::Conflict { evidence_id, .. } => Ok(WriteResult {
             evidence_id,
             outcome: WriteOutcome::Conflict,
         }),
+        // Only a request with a checkpoint can be fenced, and this one has none.
+        BatchOutcome::CheckpointMoved => Err(WriteError::Invalid("unexpected checkpoint outcome")),
     }
 }
 
@@ -474,24 +477,45 @@ pub async fn write_evidence(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchOutcome {
     /// Every item was written, in the order given. The transaction is committed.
-    Written(Vec<WriteResult>),
+    Written {
+        results: Vec<WriteResult>,
+        /// With a checkpoint in the request: the binding's cursor as committed (advanced, or as it
+        /// was for a request that only checks). `None` without one.
+        cursor: Option<Cursor>,
+    },
     /// The item at `index` has the identity of stored evidence with another digest. Nothing of the
     /// batch was written, not even the items before it.
     Conflict { index: usize, evidence_id: String },
+    /// The request's `after` is not the seq the binding's cursor holds. Nothing was written, and
+    /// no item was looked at.
+    CheckpointMoved,
 }
 
 /// Writes all items of one request to one binding in a single transaction: all of them, or none.
 /// Each item is handled as [`write_evidence`] does. The first conflict or error ends the batch and
 /// rolls everything back.
 ///
+/// With a `checkpoint` the binding's sync cursor is fenced and, when it names `advance_to`,
+/// advanced in this same transaction (see `sync`). The cursor row is locked before the first item
+/// is written (after the repository lock, so the order is always repository, then cursor), and a
+/// request whose `after` is not the seq the row holds is [`BatchOutcome::CheckpointMoved`] without a
+/// single item written. The cursor is written last, so a failure there rolls the items back; a
+/// conflict or an error on an item leaves the cursor where it was. A binding that is revoked is
+/// refused first, whatever the cursor says.
+///
 /// # Errors
-/// As [`write_evidence`], for any item. Nothing is written then.
+/// As [`write_evidence`], for any item, and [`WriteError::Invalid`] when `after + 1` would pass the
+/// largest integer the contract allows. Nothing is written then.
 pub async fn write_batch(
     scope: &TenantScope,
     pool: &PgPool,
     binding_id: i64,
     items: &[IngestItem],
+    checkpoint: Option<&Checkpoint>,
 ) -> Result<BatchOutcome, WriteError> {
+    if checkpoint.is_some_and(|c| c.advance_to.is_some() && c.after >= MAX_SEQ) {
+        return Err(WriteError::Invalid("the checkpoint seq is out of range"));
+    }
     let mut tx = pool.begin().await?;
     let binding = load_binding(scope, &mut tx, binding_id).await?;
     // From here on no revocation of this repository can commit until this transaction ends: it
@@ -499,6 +523,16 @@ pub async fn write_batch(
     lock_repository(&mut tx, binding.repository_id).await?;
     if binding_is_revoked(&mut tx, binding_id).await? {
         return Err(WriteError::BindingRevoked);
+    }
+    // The fence. Two writers with the same `after` meet here: the second waits for the first to
+    // commit and then sees its seq.
+    let mut held = None;
+    if let Some(checkpoint) = checkpoint {
+        let cursor = sync::lock_cursor(&mut tx, binding_id).await?;
+        if cursor.seq != checkpoint.after {
+            return Ok(BatchOutcome::CheckpointMoved);
+        }
+        held = Some(cursor);
     }
     let epoch = current_epoch(&mut tx, binding.repository_id).await?;
     let mut results = Vec::with_capacity(items.len());
@@ -513,8 +547,14 @@ pub async fn write_batch(
         }
         results.push(result);
     }
+    let ids = (binding_id, binding.repository_id);
+    let cursor = match sync::settle(&mut tx, ids, checkpoint, held.as_ref()).await? {
+        Settled::Cursor(Some(advanced)) => Some(advanced),
+        Settled::Cursor(None) => held,
+        Settled::Moved => return Ok(BatchOutcome::CheckpointMoved),
+    };
     tx.commit().await?;
-    Ok(BatchOutcome::Written(results))
+    Ok(BatchOutcome::Written { results, cursor })
 }
 
 fn claims_of(item: &IngestItem) -> &[kb_contract::RelationClaim] {

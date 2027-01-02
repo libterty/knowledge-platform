@@ -1,8 +1,8 @@
 //! Requests and responses of the four operations (ingest, query, revoke, rebuild) and the error.
 
 use crate::common::{
-    CodeRevision, ContentDigest, Derivation, EvidenceId, Locator, NonEmpty, Object, Retention,
-    Sensitivity, Source, Timestamp,
+    CodeRevision, ContentDigest, CursorPosition, Derivation, EvidenceId, Locator, NonEmpty, Object,
+    Retention, Sensitivity, Source, Timestamp,
 };
 use crate::error::ContractError;
 use crate::evidence::{Evidence, check_evidence_parts};
@@ -85,6 +85,23 @@ impl IngestItem {
     }
 }
 
+/// The connector's sync cursor for its binding, checked and advanced with one ingest batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestCheckpoint {
+    /// The `seq` the connector last read. 0 means it has read none.
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
+    pub after: u64,
+    /// Where the connector will have read to once this batch is in. With it the service sets the
+    /// cursor to `seq = after + 1` and this position in the batch's transaction; without it the
+    /// request only checks the fence.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub advance_to: Option<CursorPosition>,
+}
+
 /// A batch of 1 to [`MAX_INGEST_ITEMS`] items, each with at most [`MAX_CONTENT_BYTES`] of content.
 /// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
 /// batch of items near the per-item limit holds fewer than 100.
@@ -92,6 +109,15 @@ impl IngestItem {
 pub struct IngestRequest {
     pub schema: Tag<IngestRequest>,
     pub items: Vec<IngestItem>,
+    /// Optional fence and cursor advance for the connector's binding (added in v1 as a minor
+    /// change, #6). A server that predates it ignores it and writes the items unfenced, which is
+    /// why a response without the matching `checkpoint` means the connector must stop.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub checkpoint: Option<IngestCheckpoint>,
 }
 
 impl Record for IngestRequest {
@@ -137,10 +163,63 @@ pub struct IngestResult {
 pub struct IngestResponse {
     pub schema: Tag<IngestResponse>,
     pub items: Vec<IngestResult>,
+    /// The binding's cursor after the request. Present exactly when the request carried a
+    /// checkpoint: a connector that sent one must stop when this is missing.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub checkpoint: Option<Cursor>,
+}
+
+/// A binding's sync cursor as the service holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    /// How many times the cursor has advanced; 0 when it never has.
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
+    pub seq: u64,
+    /// What the connector last stored, unchanged. Absent while `seq` is 0.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub position: Option<CursorPosition>,
 }
 
 impl Record for IngestResponse {
     const SCHEMA: &'static str = "ingest-response/v1";
+}
+
+// ---- checkpoint ----
+
+/// Asks for the sync cursor of the calling connector's own binding. The binding comes from the
+/// client, never from the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointRequest {
+    pub schema: Tag<CheckpointRequest>,
+}
+
+impl Record for CheckpointRequest {
+    const SCHEMA: &'static str = "checkpoint-request/v1";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointResponse {
+    pub schema: Tag<CheckpointResponse>,
+    #[serde(deserialize_with = "crate::safe_int::safe_u64")]
+    pub seq: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub position: Option<CursorPosition>,
+}
+
+impl Record for CheckpointResponse {
+    const SCHEMA: &'static str = "checkpoint-response/v1";
 }
 
 // ---- query ----

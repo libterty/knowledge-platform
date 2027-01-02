@@ -19,6 +19,9 @@ pub enum ApiError {
     UnsupportedSchemaVersion,
     /// A conflict. For an ingest request, the 0-based index of the item that conflicts.
     Conflict(Option<u32>),
+    /// The `after` of an ingest request's checkpoint is not the seq the binding's cursor holds.
+    /// The same `conflict` code, without an item and with a text that does not blame one.
+    CheckpointMoved,
     PayloadTooLarge,
     UnsupportedAudience,
     /// The body did not arrive in time. The contract has no code for it; the body says `invalid_request`.
@@ -38,7 +41,7 @@ impl ApiError {
             Self::Forbidden | Self::UnsupportedAudience => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::InvalidRequest | Self::UnsupportedSchemaVersion => StatusCode::BAD_REQUEST,
-            Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Conflict(_) | Self::CheckpointMoved => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -59,6 +62,10 @@ impl ApiError {
             Self::Conflict(_) => (
                 ErrorCode::Conflict,
                 "an item conflicts with stored evidence; nothing was written",
+            ),
+            Self::CheckpointMoved => (
+                ErrorCode::Conflict,
+                "the checkpoint moved; nothing was written",
             ),
             Self::PayloadTooLarge => (ErrorCode::PayloadTooLarge, "the request body is too large"),
             Self::UnsupportedAudience => (
@@ -115,7 +122,7 @@ mod tests {
     use kb_contract::ErrorResponse;
     use kb_contract::schema_tag::decode_str;
 
-    const ALL: [ApiError; 12] = [
+    const ALL: [ApiError; 13] = [
         ApiError::Unauthorized,
         ApiError::Forbidden,
         ApiError::NotFound,
@@ -123,6 +130,7 @@ mod tests {
         ApiError::UnsupportedSchemaVersion,
         ApiError::Conflict(None),
         ApiError::Conflict(Some(3)),
+        ApiError::CheckpointMoved,
         ApiError::PayloadTooLarge,
         ApiError::UnsupportedAudience,
         ApiError::RequestTimeout,
@@ -158,6 +166,7 @@ mod tests {
         assert_eq!(ApiError::InvalidRequest.status(), 400);
         assert_eq!(ApiError::UnsupportedSchemaVersion.status(), 400);
         assert_eq!(ApiError::Conflict(None).status(), 409);
+        assert_eq!(ApiError::CheckpointMoved.status(), 409);
         assert_eq!(ApiError::PayloadTooLarge.status(), 413);
         assert_eq!(ApiError::RequestTimeout.status(), 408);
         assert_eq!(ApiError::Unavailable.status(), 503);

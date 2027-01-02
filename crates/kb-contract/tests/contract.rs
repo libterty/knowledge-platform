@@ -64,6 +64,8 @@ fn kinds() -> Vec<(&'static str, &'static str)> {
         ("revoke-response", RevokeResponse::SCHEMA),
         ("rebuild-request", RebuildRequest::SCHEMA),
         ("rebuild-response", RebuildResponse::SCHEMA),
+        ("checkpoint-request", CheckpointRequest::SCHEMA),
+        ("checkpoint-response", CheckpointResponse::SCHEMA),
         ("error", ErrorResponse::SCHEMA),
     ]
 }
@@ -140,6 +142,8 @@ fn read_as(kind: &str, value: &Value, exact: bool) -> Result<(), ContractError> 
         "revoke-response" => round_trip::<RevokeResponse>(value, exact),
         "rebuild-request" => round_trip::<RebuildRequest>(value, exact),
         "rebuild-response" => round_trip::<RebuildResponse>(value, exact),
+        "checkpoint-request" => round_trip::<CheckpointRequest>(value, exact),
+        "checkpoint-response" => round_trip::<CheckpointResponse>(value, exact),
         "error" => round_trip::<ErrorResponse>(value, exact),
         other => panic!("no Rust type for kind {other}"),
     }
@@ -1298,7 +1302,12 @@ fn integer_limit(field: &str) -> u64 {
     match field {
         "version" | "config_version" | "line_start" | "line_end" | "max_excerpt_chars"
         | "limit" | "deadline_ms" | "item" => MAX_U32,
-        "generation" | "policy_epoch" | "epoch" | "max_permission_age_seconds" => MAX_SAFE_INTEGER,
+        "generation"
+        | "policy_epoch"
+        | "epoch"
+        | "max_permission_age_seconds"
+        | "after"
+        | "seq" => MAX_SAFE_INTEGER,
         other => panic!("integer field {other} has no limit in integer_limit"),
     }
 }
@@ -1637,4 +1646,194 @@ fn a_relation_method_is_checked_on_a_relation_too() {
     let mut doc = base;
     doc.as_object_mut().unwrap().remove("method");
     assert!(schema.is_valid(&doc) && decode::<Relation>(&doc).is_ok());
+}
+
+// ---- sync cursor (#6) ----
+
+const MAX_POSITION_BYTES: usize = 1024;
+
+/// Where a cursor position appears, as (example, pointer to the position, kind).
+const POSITION_PLACES: [(&str, &str); 3] = [
+    ("ingest-request.checkpoint.json", "/checkpoint/advance_to"),
+    ("ingest-response.checkpoint.json", "/checkpoint/position"),
+    ("checkpoint-response.json", "/position"),
+];
+
+#[test]
+fn a_cursor_position_is_one_to_one_thousand_and_twenty_four_bytes() {
+    let registry = registry();
+    for (file, pointer) in POSITION_PLACES {
+        let base = example(file);
+        let kind = kind_of(&base);
+        let schema = validator(&kind, &registry);
+        assert!(base.pointer(pointer).is_some(), "{file} has no {pointer}");
+        // One byte per character: schema and Rust agree on both limits.
+        for (len, ok) in [
+            (0, false),
+            (1, true),
+            (MAX_POSITION_BYTES, true),
+            (MAX_POSITION_BYTES + 1, false),
+        ] {
+            let doc = with_leaf(&base, pointer, json!("p".repeat(len)));
+            assert_eq!(schema.is_valid(&doc), ok, "schema, {file}, {len} bytes");
+            assert_eq!(rust_accepts(&kind, &doc), ok, "Rust, {file}, {len} bytes");
+        }
+        // Three bytes per character: the limit is in bytes, so Rust refuses what a character
+        // count lets through. Same kind of difference as ingest `content`.
+        let at = with_leaf(&base, pointer, json!("訂".repeat(MAX_POSITION_BYTES / 3)));
+        assert!(rust_accepts(&kind, &at), "{file}: 1023 bytes");
+        let over = with_leaf(
+            &base,
+            pointer,
+            json!("訂".repeat(MAX_POSITION_BYTES / 3 + 1)),
+        );
+        assert!(!rust_accepts(&kind, &over), "{file}: 1026 bytes");
+        assert!(
+            schema.is_valid(&over),
+            "{file}: the schema counts characters"
+        );
+        // A position is text: nothing else reads as one.
+        for bad in [json!(7), json!(true), json!(["a"]), json!({"a": 1})] {
+            let doc = with_leaf(&base, pointer, bad.clone());
+            assert!(!schema.is_valid(&doc), "schema {file} {bad}");
+            assert!(!rust_accepts(&kind, &doc), "Rust {file} {bad}");
+        }
+    }
+}
+
+#[test]
+fn a_checkpoint_needs_after_and_a_cursor_needs_seq() {
+    let registry = registry();
+    for (file, parent, field) in [
+        ("ingest-request.checkpoint.json", "/checkpoint", "after"),
+        ("ingest-response.checkpoint.json", "/checkpoint", "seq"),
+        ("checkpoint-response.json", "", "seq"),
+    ] {
+        let base = example(file);
+        let kind = kind_of(&base);
+        let mut doc = base.clone();
+        let holder = if parent.is_empty() {
+            &mut doc
+        } else {
+            doc.pointer_mut(parent).unwrap()
+        };
+        holder.as_object_mut().unwrap().remove(field);
+        assert!(!validator(&kind, &registry).is_valid(&doc), "schema {file}");
+        assert!(!rust_accepts(&kind, &doc), "Rust {file}");
+        // A number is the only thing they are: not text, not a fraction, not negative.
+        for bad in [json!("3"), json!(-1), json!(1.5), json!(null)] {
+            let pointer = format!("{parent}/{field}");
+            let doc = with_leaf(&base, &pointer, bad.clone());
+            assert!(!validator(&kind, &registry).is_valid(&doc), "{file} {bad}");
+            assert!(!rust_accepts(&kind, &doc), "Rust {file} {bad}");
+        }
+    }
+}
+
+#[test]
+fn after_zero_means_no_cursor_yet_and_advance_to_is_optional() {
+    let registry = registry();
+    let base = example("ingest-request.checkpoint.json");
+    let schema = validator("ingest-request", &registry);
+    let mut first = base.clone();
+    first["checkpoint"] = json!({"after": 0, "advance_to": "page-1"});
+    assert!(schema.is_valid(&first));
+    let request: IngestRequest = decode(&first).unwrap();
+    let checkpoint = request.checkpoint.unwrap();
+    assert_eq!(checkpoint.after, 0);
+    assert_eq!(checkpoint.advance_to.unwrap().as_str(), "page-1");
+    // Without advance_to the request is a fence check only.
+    let mut fence = base;
+    fence["checkpoint"] = json!({"after": 4});
+    assert!(schema.is_valid(&fence));
+    let request: IngestRequest = decode(&fence).unwrap();
+    assert!(request.checkpoint.unwrap().advance_to.is_none());
+    assert_eq!(
+        serde_json::to_value(decode::<IngestRequest>(&fence).unwrap()).unwrap(),
+        fence
+    );
+}
+
+#[test]
+fn a_request_without_a_checkpoint_is_written_without_one() {
+    let request: IngestRequest = decode(&example("ingest-request.json")).unwrap();
+    assert!(request.checkpoint.is_none());
+    assert!(
+        serde_json::to_value(&request)
+            .unwrap()
+            .get("checkpoint")
+            .is_none()
+    );
+    let response: IngestResponse = decode(&example("ingest-response.json")).unwrap();
+    assert!(response.checkpoint.is_none());
+    assert!(
+        serde_json::to_value(&response)
+            .unwrap()
+            .get("checkpoint")
+            .is_none()
+    );
+}
+
+/// An older connector and an older server know neither field. The document with a checkpoint must
+/// still read for a reader that only knows `schema` and `items`, and the same document without
+/// the field must stay valid: the change is a minor one.
+#[derive(Debug, Deserialize)]
+struct OldIngestResponse {
+    schema: String,
+    items: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OldIngestRequest {
+    schema: String,
+    items: Vec<Value>,
+}
+
+#[test]
+fn a_reader_that_does_not_know_checkpoints_reads_a_document_that_has_one() {
+    let response = example("ingest-response.checkpoint.json");
+    let old: OldIngestResponse = serde_json::from_value(response.clone()).unwrap();
+    assert_eq!(old.schema, "ingest-response/v1");
+    assert_eq!(old.items.len(), 1);
+    let request = example("ingest-request.checkpoint.json");
+    let old: OldIngestRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(old.schema, "ingest-request/v1");
+    assert_eq!(old.items.len(), request["items"].as_array().unwrap().len());
+    // Without the field both documents are the v1 they always were.
+    for (doc, kind) in [(response, "ingest-response"), (request, "ingest-request")] {
+        let mut without = doc;
+        without.as_object_mut().unwrap().remove("checkpoint");
+        assert!(validator(kind, &registry()).is_valid(&without), "{kind}");
+        assert!(rust_accepts(kind, &without), "{kind}");
+    }
+}
+
+#[test]
+fn a_checkpoint_request_names_nothing_but_its_schema() {
+    let doc = example("checkpoint-request.json");
+    assert_eq!(doc, json!({"schema": "checkpoint-request/v1"}));
+    assert!(validator("checkpoint-request", &registry()).is_valid(&doc));
+    assert!(decode::<CheckpointRequest>(&doc).is_ok());
+    // Other fields are ignored, as everywhere in v1.
+    let mut extra = doc;
+    extra["binding"] = json!("another-binding");
+    assert!(validator("checkpoint-request", &registry()).is_valid(&extra));
+    assert!(decode::<CheckpointRequest>(&extra).is_ok());
+}
+
+#[test]
+fn a_cursor_that_was_never_advanced_has_seq_zero_and_no_position() {
+    let doc = json!({"schema": "checkpoint-response/v1", "seq": 0});
+    assert!(validator("checkpoint-response", &registry()).is_valid(&doc));
+    let response: CheckpointResponse = decode(&doc).unwrap();
+    assert_eq!((response.seq, response.position), (0, None));
+}
+
+#[test]
+fn a_checkpoint_conflict_is_a_conflict_without_an_item() {
+    let doc = example("error.conflict-checkpoint.json");
+    assert_eq!(doc["error"]["code"], "conflict");
+    assert!(doc["error"].get("item").is_none());
+    assert!(validator("error", &registry()).is_valid(&doc));
+    assert!(decode::<ErrorResponse>(&doc).is_ok());
 }

@@ -70,6 +70,7 @@ What is built so far, and the decisions behind it:
 - [ADR 0001: A standalone knowledge base service on PostgreSQL](adr/0001-standalone-kb-service.md)
 - [ADR 0002: A versioned wire contract, v1, with versioned claim sets](adr/0002-versioned-contract.md)
 - [ADR 0003: Check permission before retrieval and before sharing; revoke through a ledger](adr/0003-permission-and-revocation.md)
+- [ADR 0004: Cursors per binding, committed with ingest](adr/0004-sync-cursors.md)
 - [Data flow and privileges](data-flow.md): who reads and writes which tables, and the database grants
 - [Operations, rollback and maintenance](operations.md): deploy, forward-only migrations, backup and restore with the revocation ledger, known limits
 

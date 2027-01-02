@@ -12,7 +12,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 |---|---|---|---|
 | `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | Applies the migrations embedded at build time, then exits |
 | `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | Processes `index`, `purge` and `build_snapshot` jobs from `outbox`. Several workers may run: a job is claimed with `FOR UPDATE SKIP LOCKED`, and a test runs two at once |
-| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`, `KB_API_LISTEN` (default `127.0.0.1:8080`), `KB_QUERY_MAX_MS` (default `5000`) | Serves `POST /v1/query`, `/v1/ingest`, `/v1/revoke`, `/v1/rebuild` |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`, `KB_API_LISTEN` (default `127.0.0.1:8080`), `KB_QUERY_MAX_MS` (default `5000`) | Serves `POST /v1/query`, `/v1/ingest`, `/v1/checkpoint`, `/v1/revoke`, `/v1/rebuild` |
 
 `kb-api` and `kb-worker` stop gracefully on SIGTERM or ctrl-c. `kb-api` does not terminate TLS and sets no header read timeout, connection cap or rate limit. A reverse proxy in front of it MUST do all four.
 
@@ -32,6 +32,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 - An older `kb-migrate` refuses a database that has migrations it does not know (`VersionMissing`). Do not turn that check off.
 - Some steps cannot be undone by running older code. For example, 0002 copies `source_bindings.purpose` into the new `purposes` list and drops the old column.
 - 0008 raises the sensitivity of derived evidence to that of its basis for the lineage that exists. It updates only the `acl_state` rows whose level rises, at most four times each, with one indexed lookup per basis; it rewrites no table. Those rows stay locked until the migration commits, so a writer that touches one waits. Run it in the same window as the other migrations. It has not been timed on a large database.
+- 0009 only adds the table `sync_cursors` ([ADR 0004](adr/0004-sync-cursors.md)), so it is safe for a binary rollback as far as the schema goes. **The fence hazard.** A `kb-api` older than 0009 ignores the unknown `checkpoint` field of an ingest request: it writes the items without the fence, moves no cursor and answers without `checkpoint`. Nothing fails. A connector must stop when the response to a request that carried a checkpoint has none (contract rule), so rolling back the binary while a connector runs stops it at its next batch; the items of that one batch are written, and they are safe to send again. Do not run an older `kb-api` beside a connector that relies on the cursor, and start the new `kb-api` before the connector that sends checkpoints.
 
 To keep a rollback possible, split a breaking schema change over two releases: first add (new column, new table, both readable by old and new code), and remove the old part only after no running binary reads it.
 
@@ -50,6 +51,8 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 **The revocation rule (decision C10).** A restore must never bring back revoked content or drop ledger entries made after the backup. The ledger is `revocations` plus `revoked_evidence`; the lineage (`evidence_basis`) is what a replay walks. The decided procedure is: restore in quarantine, replay the current ledger, recheck every binding's permissions against its source, then serve. If the ledger's completeness since the backup cannot be confirmed, the restored data stays quarantined.
 
 **Current state.** Not implemented. The ledger lives in the same database as the data and is part of every full backup. A plain restore of an older backup brings back evidence revoked since then, with its body, search entry, candidates and relations, and lowers each repository's `policy_epoch` and `last_generation`. A snapshot fenced or purged since the backup comes back in its older state, `ready` included. Migration 0003 records this as a known limit.
+
+**Sync cursors (pending owner sign-off; not decided).** `sync_cursors` is in the same database, so a restore rolls each cursor back to its state in the backup. The proposal: a connector reads its cursor (`POST /v1/checkpoint`), finds it older than it remembers, takes the service's value as the truth and reads the source again from that position. Its resent items are safe: an item with the same identity and digest is `unchanged`, claims that equal the newest claim set write nothing, and a permission recheck only tightens. The ledger is replayed first (the procedure below), so evidence of an object revoked since the backup is written revoked at once when it is sent again, and its content never comes back. A connector whose `after` is higher than the restored `seq` gets `409` once and then resumes from the value it reads. The alternative, keeping cursors out of the restore so that they keep their live value, would skip the pages whose items the restore lost, so it is not proposed. Whether cursors roll back with a restore is open on #6 until the owner signs off; do not treat this paragraph as a decision.
 
 **Manual procedure until it is implemented** (not automated, not tested):
 
@@ -135,6 +138,9 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
+- A request whose checkpoint only checks the fence (no `advance_to`) on a binding that has no cursor row yet takes no lock, because there is no row to lock, so it can pass while a first advance is in flight. An advance is always exact: the insert at the end of the transaction decides, and a loser is rolled back.
+- A revoked binding can still read its own cursor with `POST /v1/checkpoint`. It can no longer ingest, and the cursor is the connector's own progress, not content.
+- `sync_cursors.updated_at` is the start of the transaction cut to the second, like the other times.
 - The append-only triggers stop accidents, not a table owner who disables them.
 - The lineage walk holds an exclusive lock per repository; its production cost is unmeasured.
 - A customer-hosted installation repeats every upgrade, migration, backup and recovery drill ([ADR 0001](adr/0001-standalone-kb-service.md)).
@@ -149,7 +155,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 |---|---|---|---|
 | `kb-migrate` | `kb_owner` | `KB_OWNER_DATABASE_URL` | 套用建置時內嵌的 migration，完成後結束 |
 | `kb-worker` | `kb_worker` | `KB_WORKER_DATABASE_URL` | 處理 `outbox` 裡的 `index`、`purge` 和 `build_snapshot` 工作。可以同時跑多個：工作用 `FOR UPDATE SKIP LOCKED` 認領，有測試同時跑兩個 |
-| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`、`KB_API_LISTEN`（預設 `127.0.0.1:8080`）、`KB_QUERY_MAX_MS`（預設 `5000`） | 提供 `POST /v1/query`、`/v1/ingest`、`/v1/revoke`、`/v1/rebuild` |
+| `kb-api` | `kb_api` | `KB_API_DATABASE_URL`、`KB_API_LISTEN`（預設 `127.0.0.1:8080`）、`KB_QUERY_MAX_MS`（預設 `5000`） | 提供 `POST /v1/query`、`/v1/ingest`、`/v1/checkpoint`、`/v1/revoke`、`/v1/rebuild` |
 
 `kb-api` 和 `kb-worker` 收到 SIGTERM 或 ctrl-c 會正常結束。`kb-api` 不處理 TLS，也沒有標頭讀取逾時、連線數上限和流量限制。前面的反向代理一定要做這四件事。
 
@@ -169,6 +175,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 舊版 `kb-migrate` 遇到資料庫裡有它不認得的 migration 會拒絕執行（`VersionMissing`）。不要關掉這個檢查。
 - 有些步驟跑回舊程式也還原不了。例如 0002 把 `source_bindings.purpose` 複製到新的 `purposes` 清單後，就刪掉了舊欄位。
 - 0008 會把現有衍生關係中，衍生證據的敏感度提高到基礎證據的級別。它只更新級別會升高的 `acl_state` 資料列，每列最多四次，每個基礎證據只查一次索引，不會重寫任何資料表。這些資料列在 migration 提交前一直被鎖住，碰到它們的寫入會等待，所以跟其他 migration 一起在維護時段執行。還沒有在大型資料庫上量過時間。
+- 0009 只新增 `sync_cursors` 這個資料表（[ADR 0004](adr/0004-sync-cursors.md#繁體中文)），就 schema 而言，只回退執行檔是安全的。**柵欄的風險。** 比 0009 舊的 `kb-api` 會忽略匯入請求裡不認得的 `checkpoint` 欄位：不加柵欄就寫入項目、不移動游標，回應也沒有 `checkpoint`。不會有任何錯誤。connector 送出帶 checkpoint 的請求後，如果回應沒有它，就必須停下來（契約規定），所以 connector 執行中回退執行檔，它在下一個批次就會停下來；那一個批次的項目已經寫入，重送也是安全的。不要讓舊的 `kb-api` 和依賴游標的 connector 一起跑，並且先啟動新的 `kb-api`，再啟動會送 checkpoint 的 connector。
 
 為了保留回退的可能，會破壞相容性的 schema 變更要分兩個版本做：先新增（新欄位、新資料表，新舊程式都讀得懂），等到執行中的程式都不再讀舊的部分，再移除。
 
@@ -187,6 +194,8 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 **撤權規則（決策 C10）。** 還原絕對不能讓已撤銷的內容回來，也不能丟掉備份之後新增的撤權紀錄。撤權紀錄指的是 `revocations` 和 `revoked_evidence`；重播時沿著走的是衍生關係（`evidence_basis`）。已決定的程序是：先在隔離狀態下還原，重播目前的撤權紀錄，逐一向來源重新確認每個 binding 的權限，之後才開放查詢。如果無法確認備份之後的撤權紀錄是完整的，還原的資料就一直保持隔離。
 
 **目前狀況。** 還沒實作。撤權紀錄和資料在同一個資料庫，每次完整備份都會包含它。直接還原舊備份，會讓之後撤銷的證據連同內文、搜尋索引、候選邊和關係邊一起回來，各 repo 的 `policy_epoch` 和 `last_generation` 也會變小。備份之後才封存或清除的快照，會回到備份當時的狀態，可能又是 `ready`。migration 0003 已把這點列為已知限制。
+
+**同步游標（待 owner 簽核，尚未決定）。** `sync_cursors` 在同一個資料庫裡，還原會讓每個游標回到備份當時的狀態。提議的做法：connector 讀游標（`POST /v1/checkpoint`），發現比自己記得的舊，就以服務的值為準，從那個位置重新讀來源。它重送的項目是安全的：身分和摘要相同的項目是 `unchanged`，宣告和最新宣告集合相同就不寫，權限重新檢查只會收緊。撤權紀錄會先重播（見下面的程序），所以備份之後才撤銷的物件，再送來的證據一寫入就是已撤銷，內容不會回來。connector 的 `after` 比還原後的 `seq` 大時，會收到一次 `409`，之後從它讀到的值接續。另一種做法是讓游標不跟著還原、保留正式環境的值，但這會跳過還原時遺失項目的那幾頁，所以不提議採用。游標是否跟著還原倒退，在 owner 簽核之前都還在 #6 上待決定，不要把這一段當成已經決定。
 
 **實作前的手動程序**（沒有自動化，也沒有測試）：
 
@@ -272,6 +281,9 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。
+- 游標那一列還不存在時，只檢查柵欄（沒有 `advance_to`）的請求沒有東西可鎖，第一次前進進行中時它可能通過。前進本身永遠是精確的：由交易最後的 insert 決定，輸的那個回滾。
+- 已撤銷的 binding 仍然可以用 `POST /v1/checkpoint` 讀自己的游標。它不能再匯入，而游標是 connector 自己的進度，不是內容。
+- `sync_cursors.updated_at` 是交易開始的時間，取到秒，和其他時間一樣。
 - 只能新增的 trigger 防的是失誤，擋不住會停用 trigger 的資料表擁有者。
 - 尋找衍生證據時，每個 repo 會持有一個獨占鎖；正式環境的成本還沒量過。
 - 客戶自架時，每次升級、migration、備份和復原演練都要每套各做一次（[ADR 0001](adr/0001-standalone-kb-service.md#繁體中文)）。

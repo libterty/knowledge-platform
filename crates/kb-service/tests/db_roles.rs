@@ -390,3 +390,43 @@ async fn the_worker_cannot_change_a_relation_or_move_an_index_entry() {
         .unwrap();
     f.db.finish().await;
 }
+
+#[tokio::test]
+async fn the_api_writes_a_cursor_by_its_number_and_position_only_and_the_worker_never_sees_it() {
+    let f = fixture().await;
+    sqlx::query(
+        "INSERT INTO sync_cursors (binding_id, repository_id, seq, position) VALUES ($1, $2, 1, 'p1')",
+    )
+    .bind(f.binding)
+    .bind(f.repository)
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sync_cursors SET seq = 2, position = 'p2'")
+        .execute(&f.db.api)
+        .await
+        .unwrap();
+    let (seq, position): (i64, String) = sqlx::query_as("SELECT seq, position FROM sync_cursors")
+        .fetch_one(&f.db.api)
+        .await
+        .unwrap();
+    assert_eq!((seq, position.as_str()), (2, "p2"));
+    // Not the ids, not the time.
+    denied(&f.db.api, "UPDATE sync_cursors SET binding_id = binding_id").await;
+    denied(
+        &f.db.api,
+        "UPDATE sync_cursors SET repository_id = repository_id",
+    )
+    .await;
+    denied(&f.db.api, "UPDATE sync_cursors SET updated_at = now()").await;
+    denied(&f.db.api, "DELETE FROM sync_cursors").await;
+    // The worker has no privilege on the table at all.
+    denied(&f.db.worker, "SELECT count(*) FROM sync_cursors").await;
+    denied(
+        &f.db.worker,
+        "INSERT INTO sync_cursors (binding_id, repository_id, seq, position) SELECT binding_id, repository_id, 1, 'x' FROM source_bindings",
+    )
+    .await;
+    denied(&f.db.worker, "UPDATE sync_cursors SET seq = seq + 1").await;
+    f.db.finish().await;
+}

@@ -8,6 +8,7 @@ pub mod relations;
 pub mod revoke;
 pub mod search;
 pub mod snapshots;
+pub mod sync;
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::PgPool;

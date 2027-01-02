@@ -31,7 +31,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967295,
-          "description": "For a conflict on an ingest request: the 0-based index of the item that conflicts. Omitted when no single item is to blame."
+          "description": "For a conflict on an ingest request: the 0-based index of the item that conflicts. Omitted when no single item is to blame, which includes a conflict on the request's checkpoint (the service's cursor is not the request's `after`; nothing was written)."
         }
       },
       "required": [

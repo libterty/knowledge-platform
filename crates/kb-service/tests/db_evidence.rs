@@ -382,9 +382,10 @@ async fn a_batch_writes_every_item_and_queues_each_for_indexing() {
         numbered("2", DIGEST_A),
         numbered("3", DIGEST_A),
     ];
-    let BatchOutcome::Written(results) = write_batch(&f.scope, &f.db.api, f.east, &items)
-        .await
-        .unwrap()
+    let BatchOutcome::Written { results, .. } =
+        write_batch(&f.scope, &f.db.api, f.east, &items, None)
+            .await
+            .unwrap()
     else {
         panic!("expected the batch to be written");
     };
@@ -406,7 +407,7 @@ async fn a_conflict_in_the_third_item_writes_nothing_of_the_first_two() {
         numbered("2", DIGEST_A),
         numbered("3", DIGEST_B),
     ];
-    let outcome = write_batch(&f.scope, &f.db.api, f.east, &items)
+    let outcome = write_batch(&f.scope, &f.db.api, f.east, &items, None)
         .await
         .unwrap();
     assert!(matches!(outcome, BatchOutcome::Conflict { index: 2, .. }));
@@ -421,7 +422,7 @@ async fn an_error_in_a_later_item_writes_nothing_of_the_earlier_ones() {
     let f = fixture().await;
     let stranger = item("tracker-west", "tracker-west.example.invalid", DIGEST_A);
     let items = [numbered("1", DIGEST_A), stranger];
-    let error = write_batch(&f.scope, &f.db.api, f.east, &items)
+    let error = write_batch(&f.scope, &f.db.api, f.east, &items, None)
         .await
         .unwrap_err();
     assert!(matches!(error, WriteError::BindingMismatch));

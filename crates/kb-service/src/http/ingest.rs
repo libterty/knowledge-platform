@@ -6,14 +6,16 @@
 use super::error::internal;
 use super::{ApiError, AppState, INGEST_BODY_LIMIT, decode_request, principal, read_body};
 use crate::auth::Role;
-use crate::db::evidence::{BatchOutcome, WriteError, WriteOutcome, write_batch};
+use crate::db::evidence::{BatchOutcome, WriteError, WriteOutcome, WriteResult, write_batch};
+use crate::db::sync::{Checkpoint, Cursor};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
 use kb_contract::{
-    EvidenceId, IngestItem, IngestRequest, IngestResponse, IngestResult, IngestStatus,
+    EvidenceId, IngestCheckpoint, IngestItem, IngestRequest, IngestResponse, IngestResult,
+    IngestStatus,
 };
 
 pub(super) async fn handle(
@@ -73,6 +75,14 @@ fn has_nul(item: &IngestItem) -> bool {
         .any(|text| text.contains('\0'))
 }
 
+/// The position is the one string of a checkpoint that reaches the database.
+fn checkpoint_has_nul(checkpoint: &IngestCheckpoint) -> bool {
+    checkpoint
+        .advance_to
+        .as_ref()
+        .is_some_and(|position| position.as_str().contains('\0'))
+}
+
 async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
     let principal = principal(state, headers).await?;
     let Role::Connector { binding_id } = principal.role else {
@@ -80,18 +90,45 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     };
     let bytes = read_body(headers, body, INGEST_BODY_LIMIT, state.body_read_timeout).await?;
     let request: IngestRequest = decode_request(&bytes)?;
-    if request.items.iter().any(has_nul) {
+    if request.items.iter().any(has_nul)
+        || request.checkpoint.as_ref().is_some_and(checkpoint_has_nul)
+    {
         return Err(ApiError::InvalidRequest);
     }
-    let outcome = write_batch(&principal.scope, &state.pool, binding_id, &request.items)
-        .await
-        .map_err(write_error)?;
-    let results = match outcome {
-        BatchOutcome::Written(results) => results,
+    let checkpoint = request.checkpoint.as_ref().map(|c| Checkpoint {
+        after: c.after,
+        advance_to: c.advance_to.as_ref().map(|p| p.as_str().to_owned()),
+    });
+    let outcome = write_batch(
+        &principal.scope,
+        &state.pool,
+        binding_id,
+        &request.items,
+        checkpoint.as_ref(),
+    )
+    .await
+    .map_err(write_error)?;
+    let (results, cursor) = match outcome {
+        BatchOutcome::Written { results, cursor } => (results, cursor),
         BatchOutcome::Conflict { index, .. } => {
             return Err(ApiError::Conflict(u32::try_from(index).ok()));
         }
+        BatchOutcome::CheckpointMoved => return Err(ApiError::CheckpointMoved),
     };
+    encode(results, cursor)
+}
+
+/// The answer: one result per item, and the cursor exactly when the request carried a checkpoint
+/// (a connector stops when it is missing).
+fn encode(results: Vec<WriteResult>, cursor: Option<Cursor>) -> Result<Vec<u8>, ApiError> {
+    let checkpoint = cursor
+        .map(|cursor| {
+            Ok::<_, ApiError>(kb_contract::Cursor {
+                seq: cursor.seq,
+                position: super::checkpoint::position_of(&cursor)?,
+            })
+        })
+        .transpose()?;
     let items = results
         .into_iter()
         .map(|result| {
@@ -109,6 +146,7 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     serde_json::to_vec(&IngestResponse {
         schema: Tag::new(),
         items,
+        checkpoint,
     })
     .map_err(|_| internal("encode_error"))
 }

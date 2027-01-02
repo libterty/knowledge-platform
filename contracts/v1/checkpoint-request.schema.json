@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.knowledge-platform.example/v1/checkpoint-request.schema.json",
+  "title": "CheckpointRequest",
+  "description": "Asks for the sync cursor of the calling connector's own binding. The binding comes from the client, never from the body.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "checkpoint-request/v1"
+    }
+  },
+  "required": [
+    "schema"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "schema": "error/v1",
+  "error": {
+    "code": "conflict",
+    "message": "the checkpoint moved; nothing was written"
+  }
+}
