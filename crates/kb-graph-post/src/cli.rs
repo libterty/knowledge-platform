@@ -19,9 +19,7 @@ const EXIT_USAGE: u8 = 2;
 /// already holds that commit, the batches are posted again without advancing it. Running it again
 /// on the same directory is safe: an item the service already has comes back `unchanged` (no
 /// content rewritten, no new claim set, nothing queued; one permission-check record). A service
-/// without the sync cursor is an error, not a fallback. Replaying the directory of an older commit
-/// moves the cursor back to it (claims that differ from the service's are appended as the newest
-/// claim set): post the newest build only. It never reads a repository: build the batches with
+/// without the sync cursor is an error, not a fallback. It refuses, before any ingest request, a build that does not follow the cursor's position (its `manifest.json` names neither that commit nor it as `previous`), so an older directory cannot move the cursor back; see `--replace-position`. It never reads a repository: build the batches with
 /// `kb-graph` first.
 ///
 /// The token is read from a file or from an environment variable, never from an argument.
@@ -44,6 +42,11 @@ struct Cli {
     /// Time limit of each request in seconds.
     #[arg(long, default_value_t = DEFAULT_TIMEOUT.as_secs(), value_parser = clap::value_parser!(u64).range(1..))]
     timeout_secs: u64,
+    /// Move the cursor to this build although the build does not follow the stored position (after
+    /// a force push, or to go back on purpose). It must equal the stored position exactly, so a
+    /// command written for an older cursor cannot overwrite a newer one.
+    #[arg(long, value_name = "SHA")]
+    replace_position: Option<String>,
 }
 
 fn options(cli: Cli) -> Result<Options, Error> {
@@ -57,6 +60,7 @@ fn options(cli: Cli) -> Result<Options, Error> {
         endpoint: Endpoint::parse(&cli.url)?,
         token,
         timeout: Duration::from_secs(cli.timeout_secs),
+        replace_position: cli.replace_position,
     })
 }
 

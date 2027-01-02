@@ -1,4 +1,5 @@
-//! Reads the batch directory `kb-graph` wrote: `batch-0001.json`, `batch-0002.json`, ...
+//! Reads the batch directory `kb-graph` wrote: `batch-0001.json`, `batch-0002.json`, ... (and
+//! `manifest.json`, which the `manifest` module reads).
 //!
 //! Every file is read and checked against the contract before the first byte is sent, so a bad
 //! directory fails without posting half of it. Only the SHA-256 digest of each file is kept, so
@@ -77,11 +78,11 @@ fn number(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The batches in the order of their numbers. An empty directory gives none: `kb-graph` found
-/// nothing to send.
+/// The batches in the order of their numbers. A directory with a manifest and no batches gives
+/// none: `kb-graph` found nothing to send.
 ///
 /// # Errors
-/// The directory cannot be read, is a symlink, holds anything but batch files, or a file is over
+/// The directory cannot be read, is a symlink, holds anything but batch files and the manifest, or a file is over
 /// the size limit, is not a valid `ingest-request/v1`, or holds what the service rejects.
 pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
     let fail = |why: &dyn std::fmt::Display| Error::new(dir.display(), why);
@@ -93,6 +94,10 @@ pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
     for entry in std::fs::read_dir(dir).map_err(|err| fail(&err))? {
         let entry = entry.map_err(|err| fail(&err))?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        // Read by `manifest::read`, which checks it.
+        if name == crate::manifest::FILE_NAME {
+            continue;
+        }
         let numbered = number(&name).ok_or_else(|| {
             fail(&format!(
                 "holds {name:?}, which is not a batch-<number>.json file; post the output directory of kb-graph as it is"

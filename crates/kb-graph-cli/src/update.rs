@@ -107,6 +107,10 @@ pub struct Update {
     pub mode: Mode,
     pub reason: Reason,
     pub previous: Option<CodeRevision>,
+    /// `previous` was checked: it exists, is readable, the repository is not shallow and
+    /// `merge-base --is-ancestor` said yes. Independent of the cache and of a config change, which
+    /// only decide whether parse work is reused. The manifest records `previous` only then.
+    pub ancestry_verified: bool,
     /// Known when the previous commit could be read.
     pub changes: Option<Changes>,
 }
@@ -117,6 +121,7 @@ impl Update {
             mode: Mode::Full,
             reason,
             previous,
+            ancestry_verified: false,
             changes,
         }
     }
@@ -162,21 +167,61 @@ pub fn plan(
             "give the full commit SHA (40 or 64 lowercase hex)",
         )
     })?;
-    let full = |reason, changes| Ok(Update::full(reason, Some(previous.clone()), changes));
+    let checked = check_ancestry(git, &previous, commit, current, caps);
+    let update = |mode, reason, ancestry_verified| Update {
+        mode,
+        reason,
+        previous: Some(previous.clone()),
+        ancestry_verified,
+        changes: checked.changes.clone(),
+    };
+    if let Some(reason) = checked.failure {
+        // Nothing to reuse without a cache, whatever the history says.
+        let reason = if has_cache { reason } else { Reason::NoCache };
+        return Ok(update(Mode::Full, reason, false));
+    }
     if !has_cache {
         // Nothing to reuse: do not call the build incremental.
-        return full(Reason::NoCache, None);
+        return Ok(update(Mode::Full, Reason::NoCache, true));
     }
-    if !tree::exists(git, &previous) {
-        return full(Reason::PreviousMissing, None);
+    let config_changed = checked
+        .changes
+        .as_ref()
+        .is_some_and(|changes| !changes.config_changed.is_empty());
+    if config_changed {
+        return Ok(update(Mode::Full, Reason::ConfigChanged, true));
+    }
+    Ok(update(Mode::Incremental, Reason::PreviousIsAncestor, true))
+}
+
+/// What the checks on `--previous` found. `failure` is `None` only when the previous commit is
+/// readable, the history is complete and it is an ancestor of the commit.
+struct Checked {
+    failure: Option<Reason>,
+    changes: Option<Changes>,
+}
+
+fn check_ancestry(
+    git: &Git,
+    previous: &CodeRevision,
+    commit: &CodeRevision,
+    current: Current<'_>,
+    caps: Caps,
+) -> Checked {
+    let failed = |reason, changes| Checked {
+        failure: Some(reason),
+        changes,
+    };
+    if !tree::exists(git, previous) {
+        return failed(Reason::PreviousMissing, None);
     }
     let Ok(listing) = tree::list(git, previous.clone(), caps) else {
-        return full(Reason::PreviousUnreadable, None);
+        return failed(Reason::PreviousUnreadable, None);
     };
-    let changes = changes_between(&listing, current);
+    let changes = Some(changes_between(&listing, current));
     // Shallow first: in a shallow repository "not an ancestor" may only mean "cut off".
     if is_shallow(git) {
-        return full(Reason::ShallowRepository, Some(changes));
+        return failed(Reason::ShallowRepository, changes);
     }
     let ancestry = git.succeeds(&[
         "merge-base",
@@ -185,19 +230,13 @@ pub fn plan(
         commit.as_str(),
     ]);
     match ancestry {
-        Ok(true) => {}
-        Ok(false) => return full(Reason::PreviousNotAncestor, Some(changes)),
-        Err(_) => return full(Reason::AncestryUnverified, Some(changes)),
+        Ok(true) => Checked {
+            failure: None,
+            changes,
+        },
+        Ok(false) => failed(Reason::PreviousNotAncestor, changes),
+        Err(_) => failed(Reason::AncestryUnverified, changes),
     }
-    if !changes.config_changed.is_empty() {
-        return full(Reason::ConfigChanged, Some(changes));
-    }
-    Ok(Update {
-        mode: Mode::Incremental,
-        reason: Reason::PreviousIsAncestor,
-        previous: Some(previous),
-        changes: Some(changes),
-    })
 }
 
 /// Only an exact `false` is a complete history: an old git that does not know the option prints

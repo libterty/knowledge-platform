@@ -22,17 +22,19 @@
 //! the cursor is not advanced: each post records a permission check per item, and skipping it
 //! would let the evidence go stale until the next commit.
 //!
-//! Replay only the newest build. Replaying the directory of an older commit is not refused: it
-//! moves the cursor back to that commit (items the service holds
-//! with the same digest and claims come back `unchanged`; claims that differ are appended as the
-//! newest claim set): the client cannot order commits, and the service treats the position as
-//! opaque.
+//! The cursor only moves forward along history. The client cannot order commits, so `kb-graph`
+//! writes `manifest.json` with the commit and, when it verified one, the commit the build
+//! followed (`previous`). The poster moves the cursor only when it has no position, holds this
+//! commit already, or holds `previous`; anything else is refused before the first ingest request,
+//! because replaying an older build would append its claims as the newest claim set. After a force
+//! push, `--replace-position <stored position>` moves it on purpose.
 
 mod batches;
 pub mod cli;
 mod client;
 mod endpoint;
 mod error;
+mod manifest;
 mod open;
 mod token;
 
@@ -63,6 +65,9 @@ pub struct Options {
     pub token: Token,
     /// Time limit of each request, connection to last byte.
     pub timeout: Duration,
+    /// The position the operator expects the cursor to hold and agrees to replace. See
+    /// [`post_all`].
+    pub replace_position: Option<String>,
 }
 
 /// What a run posted.
@@ -109,13 +114,24 @@ impl Report {
 /// know the cursor). The message says which batch, and how many before it were accepted.
 pub fn post_all(options: &Options) -> Result<Report, Error> {
     let batches = batches::read(&options.dir)?;
+    let manifest = manifest::read(&options.dir)?;
     let Some(revision) = batches::revision(&batches) else {
         return Ok(Report::default());
     };
+    if manifest.commit.as_str() != revision {
+        return Err(Error::new(
+            manifest::FILE_NAME,
+            format!(
+                "says commit {}, but the items are at {revision}; build the directory again with kb-graph",
+                manifest.commit
+            ),
+        ));
+    }
     let position = CursorPosition::parse(revision)
         .map_err(|_| Error::new("position", "the commit is not a valid cursor position"))?;
     let client = Client::new(&options.endpoint, &options.token, options.timeout)?;
     let cursor = read_cursor(&client)?;
+    check_order(&cursor, &manifest, options.replace_position.as_deref())?;
     let already_at_commit = cursor.position.as_ref() == Some(&position);
     let total = batches.len();
     let mut report = Report {
@@ -132,6 +148,47 @@ pub fn post_all(options: &Options) -> Result<Report, Error> {
         report.add(&answer);
     }
     Ok(report)
+}
+
+/// Refuses, before anything is sent, a build that would move the cursor to a commit that does not
+/// follow its position. Allowed: the cursor has no position, it is at this build's commit (a
+/// repost that does not move it) or at the commit the build verified it follows. An operator who
+/// knows better (a force push, a deliberate rollback) passes the stored position back as
+/// `replace`, which must equal it, so a command written for an older cursor cannot overwrite a
+/// newer one.
+fn check_order(
+    cursor: &CheckpointResponse,
+    manifest: &manifest::Manifest,
+    replace: Option<&str>,
+) -> Result<(), Error> {
+    let fail = |why: String| Error::new("the sync cursor", why);
+    let stored = cursor.position.as_ref().map(CursorPosition::as_str);
+    if let Some(asked) = replace {
+        return match stored {
+            Some(stored) if stored == asked => Ok(()),
+            Some(stored) => Err(fail(format!(
+                "--replace-position {asked} is not the stored position {stored}, so the cursor was not moved and nothing was posted. It may have moved since you read it; check it, and pass --replace-position {stored} only if you still mean to replace it"
+            ))),
+            None => Err(fail(format!(
+                "--replace-position {asked} was given but the cursor holds no position, so there is nothing to replace; run again without it. Nothing was posted"
+            ))),
+        };
+    }
+    let Some(stored) = stored else {
+        return Ok(());
+    };
+    let follows = stored == manifest.commit.as_str()
+        || manifest
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.as_str() == stored);
+    if follows {
+        return Ok(());
+    }
+    Err(fail(format!(
+        "the cursor is at stored position {stored}, and this build (commit {}) is not known to follow it, so it could move the cursor back to an older commit. Nothing was posted. Build the commit with `--previous {stored}` from a commit that descends from it, or, after a force push, pass `--replace-position {stored}` to move the cursor deliberately",
+        manifest.commit
+    )))
 }
 
 /// Sends one batch with its checkpoint and checks the answer. `accepted` of `total` batches were

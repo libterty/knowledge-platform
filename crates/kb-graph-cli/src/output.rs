@@ -1,4 +1,5 @@
-//! Writes the batches as `batch-0001.json`, `batch-0002.json`, ... into a new directory.
+//! Writes the batches as `batch-0001.json`, `batch-0002.json`, ... and `manifest.json` into a new
+//! directory.
 //!
 //! The files go to a private temporary directory next to the output and it is renamed onto the
 //! output only when every file is written, so a failed run leaves nothing behind and a reader
@@ -27,8 +28,13 @@ pub fn check_empty(dir: &Path) -> Result<(), Error> {
     }
 }
 
-/// Returns the final paths in order.
-pub fn write(dir: &Path, batches: &[IngestRequest]) -> Result<Vec<PathBuf>, Error> {
+/// Returns the final paths of the batches in order. `manifest` goes into the same directory,
+/// renamed into place with the batches, so a reader sees both or neither.
+pub fn write(
+    dir: &Path,
+    batches: &[IngestRequest],
+    manifest: &serde_json::Value,
+) -> Result<Vec<PathBuf>, Error> {
     let fail = |err: std::io::Error| Error::new(dir.display(), err);
     let parent = match dir.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -50,6 +56,12 @@ pub fn write(dir: &Path, batches: &[IngestRequest]) -> Result<Vec<PathBuf>, Erro
             Ok(name)
         })
         .collect::<Result<Vec<_>, Error>>()?;
+    let manifest_bytes =
+        serde_json::to_vec(manifest).map_err(|err| Error::new(dir.display(), err))?;
+    write_bytes(
+        &temp.path().join(crate::manifest::FILE_NAME),
+        &manifest_bytes,
+    )?;
     let staged = temp.keep();
     if let Err(err) = std::fs::rename(&staged, dir) {
         let _ = std::fs::remove_dir_all(&staged);
@@ -59,13 +71,17 @@ pub fn write(dir: &Path, batches: &[IngestRequest]) -> Result<Vec<PathBuf>, Erro
 }
 
 fn write_file(path: &Path, batch: &IngestRequest) -> Result<(), Error> {
-    let fail = |err: std::io::Error| Error::new(path.display(), err);
     let bytes = serde_json::to_vec(batch).map_err(|err| Error::new(path.display(), err))?;
+    write_bytes(path, &bytes)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let fail = |err: std::io::Error| Error::new(path.display(), err);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(fail)?;
-    file.write_all(&bytes).map_err(fail)
+    file.write_all(bytes).map_err(fail)
 }

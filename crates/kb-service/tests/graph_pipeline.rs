@@ -128,6 +128,7 @@ async fn post_dir(dir: &Path, url: &str, token_file: &Path) -> Report {
         endpoint: Endpoint::parse(url).unwrap(),
         token: Token::from_file(token_file).unwrap(),
         timeout: Duration::from_secs(30),
+        replace_position: None,
     };
     tokio::task::spawn_blocking(move || kb_graph_post::post_all(&options).unwrap())
         .await
@@ -339,6 +340,7 @@ async fn a_token_the_service_does_not_know_is_refused_when_the_cursor_is_read() 
         endpoint: Endpoint::parse(&url).unwrap(),
         token: Token::from_file(&token_file).unwrap(),
         timeout: Duration::from_secs(30),
+        replace_position: None,
     };
     let err = tokio::task::spawn_blocking(move || kb_graph_post::post_all(&options))
         .await
@@ -420,7 +422,13 @@ async fn connected(work: &Path) -> (TestDb, PathBuf) {
 
 /// One file per batch, so a build of the synthetic repository has two batches.
 fn two_batches(repo: &Path, sha: &str, out: PathBuf) -> PathBuf {
+    two_batches_after(repo, sha, out, None)
+}
+
+/// Like [`two_batches`], built with `--previous`: the manifest names it when it is an ancestor.
+fn two_batches_after(repo: &Path, sha: &str, out: PathBuf, previous: Option<&str>) -> PathBuf {
     let mut options = build_options(repo, sha, out.clone());
+    options.previous = previous.map(str::to_owned);
     options.limits.max_items = 1;
     let summary = kb_graph_cli::run(&options).unwrap();
     assert_eq!(summary.files.len(), 2);
@@ -432,11 +440,21 @@ async fn try_post_dir(
     url: &str,
     token_file: &Path,
 ) -> Result<Report, kb_graph_post::Error> {
+    try_post_dir_replacing(dir, url, token_file, None).await
+}
+
+async fn try_post_dir_replacing(
+    dir: &Path,
+    url: &str,
+    token_file: &Path,
+    replace_position: Option<&str>,
+) -> Result<Report, kb_graph_post::Error> {
     let options = kb_graph_post::Options {
         dir: dir.to_owned(),
         endpoint: Endpoint::parse(url).unwrap(),
         token: Token::from_file(token_file).unwrap(),
         timeout: Duration::from_secs(30),
+        replace_position: replace_position.map(str::to_owned),
     };
     tokio::task::spawn_blocking(move || kb_graph_post::post_all(&options))
         .await
@@ -472,7 +490,7 @@ async fn the_cursor_follows_the_builds_and_a_stopped_run_is_resumed_and_advances
 
     // A new commit: its build moves the cursor to seq 2.
     let second = next_commit(&repo, 2);
-    let dir = two_batches(&repo, &second, work.path().join("b2"));
+    let dir = two_batches_after(&repo, &second, work.path().join("b2"), Some(&first));
     let report = post_dir(&dir, &url, &token_file).await;
     assert_eq!(report.cursor_seq, Some(2));
     assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
@@ -480,7 +498,7 @@ async fn the_cursor_follows_the_builds_and_a_stopped_run_is_resumed_and_advances
     // A third commit, and a run that a 503 stops after its first batch. That batch was written
     // without advancing, so the cursor stays where it was.
     let third = next_commit(&repo, 3);
-    let dir = two_batches(&repo, &third, work.path().join("b3"));
+    let dir = two_batches_after(&repo, &third, work.path().join("b3"), Some(&second));
     budget.store(1, Ordering::SeqCst);
     let err = try_post_dir(&dir, &url, &token_file)
         .await
@@ -513,16 +531,92 @@ async fn the_cursor_follows_the_builds_and_a_stopped_run_is_resumed_and_advances
     assert_eq!(resumed.len(), 2);
     assert_eq!(resumed, stored_at(&cold, &third).await);
 
-    // The cursor is not a guard against an old directory: the first commit's directory is posted
-    // again (its items are unchanged) and the cursor goes back to that commit, one `seq` further.
-    let old = post_dir(&first_dir, &url, &token_file).await;
-    assert!(!old.already_at_commit);
-    assert_eq!((old.unchanged, old.created), (2, 0));
-    assert_eq!(stored_cursor(&db).await, Some((4, first.clone())));
+    // The first commit's directory is refused: its manifest has no previous commit and the cursor
+    // is at the third, so posting it would move the cursor back. Nothing reaches the service
+    // after the cursor read: no evidence, no claim set, no permission check, the cursor stays.
+    let (evidence, claim_sets, checks) = (
+        count(&db, "evidence").await,
+        count(&db, "claim_sets").await,
+        count(&db, "acl_checks").await,
+    );
+    let err = try_post_dir(&first_dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("stored position {third}")), "{err}");
+    assert!(err.contains("--replace-position"), "{err}");
+    assert_eq!(count(&db, "evidence").await, evidence);
+    assert_eq!(count(&db, "claim_sets").await, claim_sets);
+    assert_eq!(count(&db, "acl_checks").await, checks);
+    assert_eq!(stored_cursor(&db).await, Some((3, third.clone())));
 
     server.abort();
     cold_server.abort();
     cold.finish().await;
+    db.finish().await;
+}
+
+/// #138: after a force push the new history does not descend from the stored position, so the
+/// build cannot name it as `previous`; the operator moves the cursor with `--replace-position`.
+#[tokio::test]
+async fn a_force_push_moves_the_cursor_only_with_replace_position_equal_to_the_stored_one() {
+    let work = tempfile::tempdir().unwrap();
+    let (db, token_file) = connected(work.path()).await;
+    let (url, server) = serve_with_budget(&db, Arc::new(AtomicUsize::new(usize::MAX))).await;
+    let repo = work.path().join("repo");
+    let first = synthetic_repo(&repo);
+    let second = next_commit(&repo, 2);
+    post_dir(
+        &two_batches(&repo, &first, work.path().join("b1")),
+        &url,
+        &token_file,
+    )
+    .await;
+    post_dir(
+        &two_batches_after(&repo, &second, work.path().join("b2"), Some(&first)),
+        &url,
+        &token_file,
+    )
+    .await;
+    assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
+
+    // Force push: the branch goes back to the first commit and grows another second commit.
+    git(&repo, &["reset", "-q", "--hard", &first]);
+    let rewritten = next_commit(&repo, 9);
+    assert_ne!(rewritten, second);
+    // The old second commit is still in the object store but is no ancestor: no previous is kept.
+    let dir = two_batches_after(&repo, &rewritten, work.path().join("b3"), Some(&second));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(manifest.get("previous").is_none(), "{manifest}");
+
+    let written = (count(&db, "evidence").await, count(&db, "claim_sets").await);
+    let err = try_post_dir(&dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("stored position {second}")), "{err}");
+    assert_eq!(
+        (count(&db, "evidence").await, count(&db, "claim_sets").await),
+        written
+    );
+    assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
+
+    // A command written for another position does not clobber the cursor.
+    let err = try_post_dir_replacing(&dir, &url, &token_file, Some(&first))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("stored position {second}")), "{err}");
+    assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
+
+    // The stored position itself moves it, fenced like any advance.
+    let report = try_post_dir_replacing(&dir, &url, &token_file, Some(&second))
+        .await
+        .unwrap();
+    assert_eq!(report.cursor_seq, Some(3));
+    assert_eq!(stored_cursor(&db).await, Some((3, rewritten)));
+    server.abort();
     db.finish().await;
 }
 
@@ -570,8 +664,17 @@ async fn a_cursor_moved_by_another_writer_refuses_the_batch_and_writes_nothing_o
         Some((1, "someone-else".to_owned()))
     );
 
-    // Running it again reads the cursor again (seq 1) and goes through: the cursor moves to 2.
-    let report = post_dir(&dir, &url, &token_file).await;
+    // Running it again reads the cursor again (seq 1). The other writer's position is not this
+    // build's commit or its previous one, so the run is refused until the operator names it.
+    let err = try_post_dir(&dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("stored position someone-else"), "{err}");
+    assert_eq!(count(&db, "evidence").await, 0);
+    let report = try_post_dir_replacing(&dir, &url, &token_file, Some("someone-else"))
+        .await
+        .unwrap();
     assert_eq!((report.batches, report.created), (2, 2));
     assert_eq!(stored_cursor(&db).await, Some((2, sha)));
     server.abort();
