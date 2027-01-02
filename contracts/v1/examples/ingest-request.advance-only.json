@@ -1,0 +1,8 @@
+{
+  "schema": "ingest-request/v1",
+  "items": [],
+  "checkpoint": {
+    "after": 8,
+    "advance_to": "page-9-cursor-2026-01-06"
+  }
+}

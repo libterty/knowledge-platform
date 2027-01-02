@@ -114,7 +114,8 @@ pub struct IngestDelete {
     pub observed_at: Timestamp,
 }
 
-/// A batch of 1 to [`MAX_INGEST_ITEMS`] items and deletes together, each item with at most [`MAX_CONTENT_BYTES`] of content.
+/// A batch of 1 to [`MAX_INGEST_ITEMS`] items and deletes together (none at all when the checkpoint
+/// has `advance_to`: an advance-only batch), each item with at most [`MAX_CONTENT_BYTES`] of content.
 /// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
 /// batch of items near the per-item limit holds fewer than 100.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -150,9 +151,15 @@ impl Record for IngestRequest {
             return Err(invalid("deletes must hold at least one entry when present"));
         }
         let total = self.items.len() + deletes.len();
-        if total == 0 || total > MAX_INGEST_ITEMS {
+        // A batch with nothing in it is an advance-only batch: a poll that found nothing still
+        // moves the cursor. Without `advance_to` it would write nothing at all.
+        let advances = self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.advance_to.is_some());
+        if (total == 0 && !advances) || total > MAX_INGEST_ITEMS {
             return Err(invalid(
-                "items and deletes together must hold 1 to 100 entries",
+                "items and deletes together must hold 1 to 100 entries, or none with a checkpoint that advances",
             ));
         }
         if self

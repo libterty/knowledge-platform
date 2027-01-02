@@ -35,6 +35,7 @@ use crate::db::query::{
     excerpt, find_gaps, find_related_rows, find_rows, policy_epoch, recheck, repository_id,
 };
 use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
+use crate::db::sync::find_sync_gaps;
 use crate::share::{BodySource, ShareContext, attach_bodies, share_by, shareable};
 use axum::body::Body;
 use axum::extract::State;
@@ -434,6 +435,9 @@ struct Read {
     gaps: Vec<&'static str>,
     /// The gaps that only the neighbors caused. They go with the neighbors when these are dropped.
     neighbor_gaps: Vec<&'static str>,
+    /// The bindings the reader may see that are behind in their sync, as the text of each gap
+    /// (`db::sync::SyncGap`). A fact about the bindings, not about the rows, so no row decides it.
+    sync_gaps: Vec<String>,
     /// Evidence that is there because an edge of the snapshot touches a requested object.
     related: HashSet<String>,
     /// The generation of an unpinned query was fenced during the read: it is not reported.
@@ -470,7 +474,10 @@ async fn read_guarded(
 ) -> Result<Guarded, Stop> {
     budget.arm(conn).await?;
     let before = policy_epoch(scope, conn, repository).await?;
+    // First, so a timeout here loses nothing that was found.
+    let sync_gaps = sync_gap_texts(scope, conn, budget, request, pin).await?;
     let mut read = read_permissions(scope, conn, budget, request, pin).await?;
+    read.sync_gaps = sync_gaps;
     fetch_excerpts(scope, conn, budget, request, &mut read.rows).await?;
     budget.arm(conn).await?;
     if policy_epoch(scope, conn, repository).await? != before {
@@ -677,9 +684,28 @@ async fn read_permissions(
         rows,
         gaps,
         neighbor_gaps,
+        sync_gaps: Vec::new(),
         related: related_ids,
         fenced: false,
     })
+}
+
+/// The text of each sync gap of the repository for the request's purpose (`find_sync_gaps`), as
+/// of now. None for a historical query, one with `as_of` or pinned to a snapshot or revision:
+/// today's freshness says nothing about a past generation.
+async fn sync_gap_texts(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    pin: Option<&Pin>,
+) -> Result<Vec<String>, Stop> {
+    if request.as_of.is_some() || pin.is_some_and(|pin| pin.cutoff.is_some()) {
+        return Ok(Vec::new());
+    }
+    budget.arm(conn).await?;
+    let gaps = find_sync_gaps(scope, conn, &request.repo, request.purpose.as_str(), None).await?;
+    Ok(gaps.texts())
 }
 
 /// The second permission read, with a fresh clock, for the rows of the first and for the evidence
@@ -800,6 +826,7 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
         rows,
         mut gaps,
         neighbor_gaps,
+        sync_gaps,
         related,
         fenced: _,
     } = read;
@@ -821,5 +848,10 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
             gaps.push(gap);
         }
     }
-    reply(shared.items, gaps)
+    let mut response = reply(shared.items, gaps);
+    response
+        .gaps
+        .extend(sync_gaps.iter().filter_map(|gap| NonEmpty::parse(gap).ok()));
+    response.complete = response.gaps.is_empty();
+    response
 }

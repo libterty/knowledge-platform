@@ -131,6 +131,10 @@ impl TestDb {
         .unwrap()
     }
 
+    /// A binding whose sync is not tracked (no freshness limit), so a query is not told about
+    /// its sync: most tests write evidence by hand and have no cursor. The tests of sync gaps insert
+    /// the binding themselves and keep the default limit. A schema migrated only before 0011 has no
+    /// such column, and the binding is as it was.
     pub async fn binding(
         &self,
         repository_id: i64,
@@ -138,7 +142,7 @@ impl TestDb {
         source: (&str, &str),
         max_permission_age_seconds: i32,
     ) -> i64 {
-        sqlx::query_scalar(
+        let binding: i64 = sqlx::query_scalar(
             "INSERT INTO source_bindings (repository_id, binding_key, config_version, provider, source_instance, \
              owner, purposes, region, retention_policy, max_permission_age_seconds) \
              VALUES ($1, $2, 1, $3, $4, 'team-a', ARRAY['review'], 'region-a', 'standard', $5) RETURNING binding_id",
@@ -150,7 +154,24 @@ impl TestDb {
         .bind(max_permission_age_seconds)
         .fetch_one(&self.owner)
         .await
-        .unwrap()
+        .unwrap();
+        let tracked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() \
+             AND table_name = 'source_bindings' AND column_name = 'freshness_limit_seconds')",
+        )
+        .fetch_one(&self.owner)
+        .await
+        .unwrap();
+        if tracked {
+            sqlx::query(
+                "UPDATE source_bindings SET freshness_limit_seconds = NULL WHERE binding_id = $1",
+            )
+            .bind(binding)
+            .execute(&self.owner)
+            .await
+            .unwrap();
+        }
+        binding
     }
 }
 
