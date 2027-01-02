@@ -46,7 +46,7 @@ Authorization applies throughout the pipeline. The three stores illustrate logic
 
 The first milestone is a GitHub-only comparison of local and KB-assisted review. The review tool stays usable offline. Jira, Azure DevOps, Confluence and selected Slack or LINE discussions come later.
 
-Decisions already made are recorded as ADRs: the [standalone service](design-docs/adr/0001-standalone-kb-service.md), the [versioned contract](design-docs/adr/0002-versioned-contract.md) and [permission checks and revocation](design-docs/adr/0003-permission-and-revocation.md). The [data flow](design-docs/data-flow.md) shows who reads and writes which data. [Operations](design-docs/operations.md) covers deployment, migrations, rollback and backup.
+Decisions already made are recorded as ADRs: the [standalone service](design-docs/adr/0001-standalone-kb-service.md), the [versioned contract](design-docs/adr/0002-versioned-contract.md) and [permission checks and revocation](design-docs/adr/0003-permission-and-revocation.md). The [data flow](design-docs/data-flow.md) shows who reads and writes which data. [Operations](design-docs/operations.md) covers deployment, migrations, rollback and backup. The [permission matrix and data lifecycle](design-docs/permissions.md) lists what each client may do and what happens to each kind of stored data, with the code and test behind every rule.
 
 ### Snapshots
 
@@ -91,7 +91,7 @@ An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code
 
 第一個里程碑是以同一份 GitHub 變更，比較純本機審查與使用 KB 的結果。審查工具仍可離線使用。後續才會接入 Jira、Azure DevOps、Confluence，以及經核准的 Slack 討論串和 LINE 訊息。
 
-已經拍板的決策寫在 ADR 裡：[獨立服務](design-docs/adr/0001-standalone-kb-service.md#繁體中文)、[有版本的契約](design-docs/adr/0002-versioned-contract.md#繁體中文)、[權限檢查與撤權](design-docs/adr/0003-permission-and-revocation.md#繁體中文)。誰能讀寫哪些資料，見[資料流](design-docs/data-flow.md#繁體中文)；部署、migration、回退和備份，見[維運](design-docs/operations.md#繁體中文)。
+已經拍板的決策寫在 ADR 裡：[獨立服務](design-docs/adr/0001-standalone-kb-service.md#繁體中文)、[有版本的契約](design-docs/adr/0002-versioned-contract.md#繁體中文)、[權限檢查與撤權](design-docs/adr/0003-permission-and-revocation.md#繁體中文)。誰能讀寫哪些資料，見[資料流](design-docs/data-flow.md#繁體中文)；部署、migration、回退和備份，見[維運](design-docs/operations.md#繁體中文)。每種用戶端能做什麼、每一種儲存的資料會怎麼處理，以及每條規則對應的程式碼和測試，見[權限矩陣與資料生命週期](design-docs/permissions.md#繁體中文)。
 
 ### 快照
 
