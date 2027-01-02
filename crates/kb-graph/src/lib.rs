@@ -53,6 +53,7 @@ mod use_tree;
 
 pub use cache::{CacheKey, Language, ParseCache};
 pub use claim::{CONFIDENCE_INFERRED, CONFIDENCE_RESOLVED, CONFIDENCE_UNKNOWN};
+pub use contract::{is_schema_name, shows_schema_key};
 pub use diff::{FileChange, LineRange, changed_lines, changes_between};
 pub use parse::{Limits, MAX_AST_DEPTH, PARSE_TIMEOUT, ParseFailure};
 pub use shape::{Extent, ImplSpan, Shape};
@@ -68,7 +69,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 13;
+pub const CONFIG_VERSION: u32 = 14;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -121,6 +122,38 @@ pub struct Report {
     pub ignored: usize,
     /// JSON files that are valid and not contracts, sorted. Read and left alone: not a gap.
     pub not_contracts: Vec<String>,
+    /// JSON files that are not valid JSON or not UTF-8 and are not named `*.schema.json` nor show
+    /// a `$id` or `$schema` key (`contract::shows_schema_key`): `tsconfig.json`, `.vscode/*.json`.
+    /// They could not be read, but nothing says they are contracts, so they are not gaps.
+    pub invalid_plain_json: Vec<String>,
+    /// JSON files over [`MAX_CONTENT_BYTES`] that are not named `*.schema.json`
+    /// (`package-lock.json`). Not a gap either; an over-sized schema file is in
+    /// `skipped_too_large`.
+    pub large_plain_json: Vec<String>,
+}
+
+impl Report {
+    fn sort(&mut self) {
+        self.not_contracts.sort();
+        self.invalid_plain_json.sort();
+        self.large_plain_json.sort();
+        self.parse_errors.sort_by(|a, b| a.path.cmp(&b.path));
+        self.skipped_too_large.sort();
+    }
+
+    /// Whether `path` is JSON that is no contract as far as we can tell (valid and not a
+    /// contract, unreadable but not marked, or too large but not named like a schema): it has no
+    /// claims and that is not a gap.
+    #[must_use]
+    pub fn is_plain_json(&self, path: &str) -> bool {
+        [
+            &self.not_contracts,
+            &self.invalid_plain_json,
+            &self.large_plain_json,
+        ]
+        .iter()
+        .any(|list| list.binary_search_by(|p| p.as_str().cmp(path)).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,6 +230,26 @@ fn copies_of(tree: &Tree) -> BTreeMap<&str, usize> {
     copies
 }
 
+/// A file that gave nothing, and why. JSON that cannot be read and is not named or written like a
+/// schema is not a gap (see [`Report::invalid_plain_json`]).
+fn refuse(report: &mut Report, file: &SourceFile, reason: ParseFailure) {
+    let unreadable = matches!(reason, ParseFailure::InvalidJson | ParseFailure::NotUtf8);
+    if unreadable && plain_json_name(&file.path) && !contract::shows_schema_key(&file.bytes) {
+        report.invalid_plain_json.push(file.path.clone());
+    } else {
+        report.parse_errors.push(FileError {
+            path: file.path.clone(),
+            reason,
+        });
+    }
+}
+
+/// A JSON file that its name does not call a schema: if it cannot be read, nothing says it was a
+/// contract unless its text shows a `$id` or `$schema` key.
+fn plain_json_name(path: &str) -> bool {
+    contract::is_json(path) && !contract::is_schema_name(path)
+}
+
 /// A JSON file is a contract when it is named like a schema or its top level is marked as one;
 /// any other valid JSON is read and left alone.
 fn sort_json(
@@ -226,32 +279,29 @@ pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
             report.ignored += 1;
             continue;
         };
-        let fail = |report: &mut Report, reason| {
-            report.parse_errors.push(FileError {
-                path: file.path.clone(),
-                reason,
-            });
-        };
         if copies.get(file.path.as_str()).is_some_and(|&n| n > 1) {
             // Which copy is right is not ours to say: build none, report the path once.
             if reported.insert(file.path.as_str()) {
-                fail(&mut report, ParseFailure::DuplicatePath);
+                refuse(&mut report, file, ParseFailure::DuplicatePath);
             }
         } else if file.bytes.len() > MAX_CONTENT_BYTES {
-            report.skipped_too_large.push(file.path.clone());
+            let list = if plain_json_name(&file.path) {
+                &mut report.large_plain_json
+            } else {
+                &mut report.skipped_too_large
+            };
+            list.push(file.path.clone());
         } else {
             match facts_of(file, language, config, cache, &mut report) {
                 Ok(found) if language == Language::Rust => {
                     facts.insert(file.path.clone(), found);
                 }
                 Ok(found) => sort_json(&file.path, found, &mut contracts, &mut report),
-                Err(reason) => fail(&mut report, reason),
+                Err(reason) => refuse(&mut report, file, reason),
             }
         }
     }
-    report.not_contracts.sort();
-    report.parse_errors.sort_by(|a, b| a.path.cmp(&b.path));
-    report.skipped_too_large.sort();
+    report.sort();
     let mut claims = link::link(&facts, &contracts, &tree.revision);
     claims.retain(|path, found| {
         let fits = found.len() <= MAX_RELATIONS_PER_ITEM;

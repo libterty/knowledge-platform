@@ -50,6 +50,13 @@ pub struct Skipped {
     pub not_utf8: Vec<String>,
     /// Entries whose path is not UTF-8. A path cannot be a JSON string or a node id.
     pub path_not_utf8: usize,
+    /// JSON files that are not UTF-8 or not valid JSON and are not named `*.schema.json` nor show
+    /// a `$id` or `$schema` key: `tsconfig.json` and the like. Not gaps, since nothing says they
+    /// are contracts. The build adds the ones that are not valid JSON.
+    pub invalid_plain_json: Vec<String>,
+    /// JSON files over [`MAX_CONTENT_BYTES`] that are not named `*.schema.json`
+    /// (`package-lock.json`). Not gaps either.
+    pub large_plain_json: Vec<String>,
     /// Regular files that are neither Rust nor JSON. No other language is built yet.
     pub other_language: usize,
 }
@@ -127,8 +134,7 @@ pub fn read(git: &Git, revision: CodeRevision, caps: Caps) -> Result<Commit, Err
         &at,
         &mut skipped,
     )?;
-    let (files, not_utf8) = load(git, &wanted, &at)?;
-    skipped.not_utf8 = not_utf8;
+    let files = load(git, &wanted, &at, &mut skipped)?;
     Ok(Commit {
         revision: listed.revision,
         time: listed.time,
@@ -346,7 +352,11 @@ fn check_sizes(
                     Error::new(at, format!("{}: cannot read the stored file", entry.path))
                 })?;
             if size > MAX_CONTENT_BYTES {
-                skipped.too_large.push(entry.path.clone());
+                if is_plain_json_name(&entry.path) {
+                    skipped.large_plain_json.push(entry.path.clone());
+                } else {
+                    skipped.too_large.push(entry.path.clone());
+                }
                 continue;
             }
             total = total.saturating_add(size);
@@ -365,9 +375,20 @@ fn check_sizes(
     Ok(wanted)
 }
 
-/// Reads the blobs. The second value lists the paths whose bytes are not UTF-8.
-fn load(git: &Git, wanted: &[Entry], at: &str) -> Result<(Vec<SourceFile>, Vec<String>), Error> {
-    let (mut files, mut not_utf8) = (Vec::new(), Vec::new());
+/// JSON that its name does not call a schema: if it cannot be read, nothing says it was a
+/// contract unless its text shows a `$id` or `$schema` key.
+fn is_plain_json_name(path: &str) -> bool {
+    path.ends_with(".json") && !kb_graph::is_schema_name(path)
+}
+
+/// Reads the blobs. The paths whose bytes are not UTF-8 go to `skipped`.
+fn load(
+    git: &Git,
+    wanted: &[Entry],
+    at: &str,
+    skipped: &mut Skipped,
+) -> Result<Vec<SourceFile>, Error> {
+    let mut files = Vec::new();
     for chunk in wanted.chunks(BLOBS_PER_CALL) {
         let oids: String = chunk
             .iter()
@@ -394,12 +415,14 @@ fn load(git: &Git, wanted: &[Entry], at: &str) -> Result<(Vec<SourceFile>, Vec<S
                     path: entry.path.clone(),
                     bytes: content.to_vec(),
                 });
+            } else if is_plain_json_name(&entry.path) && !kb_graph::shows_schema_key(content) {
+                skipped.invalid_plain_json.push(entry.path.clone());
             } else {
-                not_utf8.push(entry.path.clone());
+                skipped.not_utf8.push(entry.path.clone());
             }
         }
     }
-    Ok((files, not_utf8))
+    Ok(files)
 }
 
 /// The next `cat-file --batch` record (`<oid> blob <size>\n<content>\n`) and what follows it.

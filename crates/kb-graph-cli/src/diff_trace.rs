@@ -106,7 +106,12 @@ fn other_gaps(base: &Commit, head: &Commit, found: &mut Vec<Gap>) {
 fn unread(base: &Commit, head: &Commit) -> BTreeSet<String> {
     [base, head]
         .into_iter()
-        .flat_map(|c| c.skipped.too_large.iter().chain(&c.skipped.not_utf8))
+        .flat_map(|c| {
+            let skipped = &c.skipped;
+            (skipped.too_large.iter().chain(&skipped.not_utf8))
+                .chain(&skipped.invalid_plain_json)
+                .chain(&skipped.large_plain_json)
+        })
         .cloned()
         .collect()
 }

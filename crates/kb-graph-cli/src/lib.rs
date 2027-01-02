@@ -132,6 +132,13 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     let claims = build.claims.values().map(Vec::len).sum();
     let count = items.len();
     let withheld = withheld(&source.files, &build);
+    // The build read the JSON that is valid UTF-8 and not valid JSON: it joins the ones that are
+    // not UTF-8, in one list.
+    let mut skipped = commit.skipped;
+    skipped
+        .invalid_plain_json
+        .extend(build.report.invalid_plain_json.iter().cloned());
+    skipped.invalid_plain_json.sort();
     let batches = batch::split(items, options.limits)?;
     let files = output::write(&options.out_dir, &batches)?;
     Ok(Summary {
@@ -139,7 +146,7 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         files,
         items: count,
         claims,
-        skipped: commit.skipped,
+        skipped,
         withheld,
         build,
         update,
@@ -150,15 +157,10 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
 /// Files read but given no item, because they gave no claims (parse error or overflow). Plain
 /// JSON is valid data that is no contract: read, and nothing to keep or to retract.
 fn withheld(files: &[kb_graph::SourceFile], build: &Build) -> Vec<String> {
-    let plain = &build.report.not_contracts;
     files
         .iter()
         .filter(|file| !build.claims.contains_key(&file.path))
-        .filter(|file| {
-            plain
-                .binary_search_by(|p| p.as_str().cmp(&file.path))
-                .is_err()
-        })
+        .filter(|file| !build.report.is_plain_json(&file.path))
         .map(|file| file.path.clone())
         .collect()
 }

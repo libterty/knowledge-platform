@@ -190,6 +190,39 @@ fn add_contract_hops(entry: &mut ChangedSymbol, views: Views, budget: &mut Budge
     entry.contracts.sort();
 }
 
+/// The contracts named on a changed line of a file, outside any symbol: a `const` or `static`
+/// (module-level or associated) is no symbol here, so its reference is an edge from the file.
+/// As for a symbol, the ones named on a changed base line and no longer at head count too. One
+/// hop, inferred, not followed.
+fn add_file_contract_hops(entry: &mut ChangedFile, views: Views, budget: &mut Budget) {
+    let view = pick(views, entry.traced_in);
+    let mut sources = vec![(view, false)];
+    if entry.traced_in == Side::Head {
+        sources.push((views.0, true));
+    }
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    'sources: for (source, only_dropped) in sources {
+        for claim in source.contracts_named_by(&entry.path) {
+            let to = claim.to.id.as_str();
+            if only_dropped && named.contains(to) {
+                continue;
+            }
+            let Some(hop) = source.inferred_hop(claim).filter(|h| h.touched_by_diff) else {
+                continue;
+            };
+            if !budget.take() {
+                entry.truncated = true;
+                break 'sources;
+            }
+            if !only_dropped {
+                named.insert(to.to_owned());
+            }
+            entry.contracts.push(hop);
+        }
+    }
+    entry.contracts.sort();
+}
+
 /// Where a changed contract file is traced, and how it changed. A path that is a contract in
 /// neither build (plain JSON, or a file that did not parse, which is a gap) is not traced.
 fn contract_change(path: &str, views: Views) -> Option<(Side, Change)> {
@@ -316,6 +349,10 @@ fn file_seeds(
 ) -> BTreeMap<String, FileSeed> {
     let mut targets = BTreeMap::new();
     for path in changes.keys() {
+        // A contract file is traced as a contract, not as a Rust file.
+        if views.0.build.contracts.contains(path) || views.1.build.contracts.contains(path) {
+            continue;
+        }
         if let Some((side, change)) = classify(path, views) {
             let seed = FileSeed {
                 side,
@@ -371,6 +408,7 @@ fn file_entry(
         declared_by: target.declared_by.clone(),
         unattributed: unattributed(path, views),
         importers: walked.consumers,
+        contracts: Vec::new(),
         tests: walked.tests,
         depth_limited: walked.depth_limited,
         truncated: walked.truncated,
@@ -398,11 +436,7 @@ fn gaps(input: &TraceInput) -> Vec<Gap> {
             (Side::Base, input.base, &change.base),
             (Side::Head, input.head, &change.head),
         ] {
-            let plain_json = build
-                .report
-                .not_contracts
-                .binary_search_by(|p| p.as_str().cmp(path))
-                .is_ok();
+            let plain_json = build.report.is_plain_json(path);
             if !lines.is_empty() && !build.claims.contains_key(path) && !plain_json {
                 found.push(Gap {
                     path: path.clone(),
@@ -435,7 +469,7 @@ pub fn trace(input: &TraceInput, config: &TraceConfig) -> Trace {
         .values()
         .map(|seed| symbol_entry(seed, views, &config, &mut budget))
         .collect();
-    let changed_files = file_seeds(views, input.changes, &seeds)
+    let mut changed_files: Vec<ChangedFile> = file_seeds(views, input.changes, &seeds)
         .iter()
         .map(|(path, target)| file_entry(path, target, views, &config, &mut budget))
         .collect();
@@ -449,6 +483,9 @@ pub fn trace(input: &TraceInput, config: &TraceConfig) -> Trace {
         // Contract hops are inferred too: the same place in the budget, after the events.
         for entry in &mut changed_symbols {
             add_contract_hops(entry, views, &mut budget);
+        }
+        for entry in &mut changed_files {
+            add_file_contract_hops(entry, views, &mut budget);
         }
         for entry in &mut changed_contracts {
             add_contract_consumers(entry, views, &mut budget);

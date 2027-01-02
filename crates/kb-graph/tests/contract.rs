@@ -71,7 +71,7 @@ fn a_json_file_with_a_schema_or_id_string_at_the_top_is_a_contract() {
     let built = run(&[
         (
             "a.json",
-            "{\"$schema\": \"http://json-schema.org/draft-07/schema#\"}",
+            "{\"$schema\": \"http://json-schema.org/draft-07/schema#\", \"type\": \"object\"}",
         ),
         ("b.json", "{\"$id\": \"urn:b\"}"),
         ("c.json", "{\"name\": \"plain\"}"),
@@ -460,5 +460,111 @@ fn a_literal_in_test_code_is_still_a_reference_and_a_file_in_a_cfg_test_module_t
     assert_eq!(
         refs(&built, "src/lib.rs"),
         ["symbol:src/lib.rs::tests::t -> contract:contract:x.schema.json Inferred 5-5"]
+    );
+}
+
+#[test]
+fn a_schema_key_alone_does_not_make_a_data_file_a_contract() {
+    let renovate = "{\n  \"$schema\": \"https://docs.renovatebot.com/renovate-schema.json\",\n  \"extends\": [\"config:base\"]\n}\n";
+    let built = run(&[
+        ("renovate.json", renovate),
+        (
+            "only.json",
+            "{\"$schema\": \"http://json-schema.org/draft-07/schema#\"}",
+        ),
+        (
+            "typed.json",
+            "{\"$schema\": \"http://json-schema.org/draft-07/schema#\", \"type\": \"object\"}",
+        ),
+        ("props.json", "{\"$schema\": \"x\", \"properties\": {}}"),
+        ("ref.json", "{\"$schema\": \"x\", \"$ref\": \"typed.json\"}"),
+        (
+            "nested.json",
+            "{\"$schema\": \"x\", \"a\": {\"type\": \"object\"}}",
+        ),
+        ("id.json", "{\"$id\": \"urn:x\"}"),
+    ]);
+    let contracts: Vec<&str> = built.contracts.iter().map(String::as_str).collect();
+    assert_eq!(
+        contracts,
+        ["id.json", "props.json", "ref.json", "typed.json"]
+    );
+    assert_eq!(
+        built.report.not_contracts,
+        ["nested.json", "only.json", "renovate.json"]
+    );
+}
+
+#[test]
+fn invalid_or_oversize_json_is_a_gap_only_when_it_may_be_a_contract() {
+    let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(MAX_CONTENT_BYTES));
+    let mut tree = tree_of(&[
+        ("tsconfig.json", "{\n  // comment\n  \"a\": 1,\n}\n"),
+        (
+            "hinted.json",
+            "{\n  \"$schema\" : \"x\",\n  // comment\n}\n",
+        ),
+        ("hinted_id.json", "{ \"$id\": \"x\", }"),
+        ("not_a_key.json", "{ \"note\": \"$id\", }"),
+        ("bad.schema.json", "{"),
+        ("package-lock.json", &big),
+        ("big.schema.json", &big),
+    ]);
+    tree.files.push(SourceFile {
+        path: "latin.json".to_owned(),
+        bytes: vec![b'{', 0xff, b'}'],
+    });
+    tree.files.push(SourceFile {
+        path: "latin_id.json".to_owned(),
+        bytes: b"{\"$id\": \"\xff\"}".to_vec(),
+    });
+    let built = build(&tree, &Config::default(), &mut ParseCache::default());
+    let errors: Vec<&str> = built
+        .report
+        .parse_errors
+        .iter()
+        .map(|e| e.path.as_str())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "bad.schema.json",
+            "hinted.json",
+            "hinted_id.json",
+            "latin_id.json"
+        ]
+    );
+    assert_eq!(
+        built.report.invalid_plain_json,
+        ["latin.json", "not_a_key.json", "tsconfig.json"]
+    );
+    assert_eq!(built.report.large_plain_json, ["package-lock.json"]);
+    assert_eq!(built.report.skipped_too_large, ["big.schema.json"]);
+    assert!(built.report.is_plain_json("tsconfig.json"));
+    assert!(built.report.is_plain_json("package-lock.json"));
+    assert!(!built.report.is_plain_json("bad.schema.json"));
+}
+
+#[test]
+fn only_known_subschema_keywords_are_searched_for_refs() {
+    let a = "{\n  \"x-note\": {\"$ref\": \"b.schema.json\"},\n  \"example\": {\"$ref\": \"b.schema.json\"},\n  \"if\": {\"$ref\": \"c.schema.json\"},\n  \"additionalProperties\": {\"$ref\": \"d.schema.json\"},\n  \"not\": {\"anyOf\": [{\"$ref\": \"e.schema.json\"}]}\n}\n";
+    let built = run(&[
+        ("a.schema.json", a),
+        ("b.schema.json", "{}"),
+        ("c.schema.json", "{}"),
+        ("d.schema.json", "{}"),
+        ("e.schema.json", "{}"),
+    ]);
+    let targets: Vec<String> = refs(&built, "a.schema.json")
+        .into_iter()
+        .map(|line| line.split(" -> ").nth(1).unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "contract:contract:c.schema.json Inferred 4-4",
+            "contract:contract:d.schema.json Inferred 5-5",
+            "contract:contract:e.schema.json Inferred 6-6",
+        ]
     );
 }

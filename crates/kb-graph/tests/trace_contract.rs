@@ -338,3 +338,86 @@ fn a_file_level_literal_is_a_file_consumer() {
             .any(|h| h.consumer.kind == "file" && h.consumer.id == "src/lib.rs")
     );
 }
+
+const CONST_USER: &str = "const A: &str = include_str!(\"../schemas/order.schema.json\");\nstatic B: &str = \"schemas/order.schema.json\";\nstruct S;\nimpl S {\n    const C: &str = include_str!(\"../schemas/order.schema.json\");\n}\nfn other() {}\n";
+
+fn const_files(user: &str) -> [(&str, &str); 2] {
+    [("schemas/order.schema.json", SCHEMA), ("src/lib.rs", user)]
+}
+
+#[test]
+fn a_changed_module_level_or_associated_constant_lists_its_contract() {
+    let changed = CONST_USER
+        .replace(
+            "const A: &str = include_str!(\"../schemas/order.schema.json\");",
+            "const A: &str = include_str!(\"../schemas/order.schema.json\"); // v2",
+        )
+        .replace(
+            "    const C: &str = include_str!(\"../schemas/order.schema.json\");",
+            "    const C: &str = include_str!(\"../schemas/order.schema.json\"); // v2",
+        );
+    let got = run(&const_files(CONST_USER), &const_files(&changed));
+    let file = got
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap();
+    assert_eq!(
+        hops(&file.contracts),
+        ["1 src/lib.rs src/lib.rs:1", "1 src/lib.rs src/lib.rs:5"]
+    );
+    let hop = &file.contracts[0];
+    assert_eq!(hop.consumes.id, "contract:schemas/order.schema.json");
+    assert_eq!(hop.relation, "references");
+    assert_eq!(hop.resolution, "inferred");
+    assert!(hop.touched_by_diff);
+}
+
+#[test]
+fn a_constant_on_an_unchanged_line_is_not_listed_and_depth_zero_lists_none() {
+    let changed = CONST_USER.replace("fn other() {}", "fn other() { let x = 1; }");
+    let got = run(&const_files(CONST_USER), &const_files(&changed));
+    let file = got
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap();
+    assert!(file.contracts.is_empty());
+    let edited = CONST_USER.replace(
+        "static B: &str = \"schemas/order.schema.json\";",
+        "static B: &str = \"schemas/order.schema.json\"; // v2",
+    );
+    let config = TraceConfig {
+        max_depth: 0,
+        max_hops: 1000,
+    };
+    let got = run_with(&const_files(CONST_USER), &const_files(&edited), &config);
+    let file = got
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap();
+    assert!(file.contracts.is_empty());
+    let got = run(&const_files(CONST_USER), &const_files(&edited));
+    let file = got
+        .changed_files
+        .iter()
+        .find(|f| f.path == "src/lib.rs")
+        .unwrap();
+    assert_eq!(hops(&file.contracts), ["1 src/lib.rs src/lib.rs:2"]);
+}
+
+#[test]
+fn a_changed_contract_file_is_not_also_a_changed_rust_file() {
+    let got = run(&files(SCHEMA, USER), &files(SCHEMA_CHANGED, USER));
+    assert!(got.changed_files.is_empty(), "{:?}", got.changed_files);
+}
+
+#[test]
+fn a_changed_invalid_plain_json_file_is_no_gap() {
+    let got = run(
+        &[("tsconfig.json", "{\n  // a\n}\n"), ("src/lib.rs", USER)],
+        &[("tsconfig.json", "{\n  // b\n}\n"), ("src/lib.rs", USER)],
+    );
+    assert!(got.unanalyzed.is_empty(), "{:?}", got.unanalyzed);
+}

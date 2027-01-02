@@ -3,14 +3,16 @@
 //! followed here (`link/contract.rs` matches them against the other files of the tree).
 //!
 //! A file is a contract when its name ends in `.schema.json`, or when it is JSON whose top level
-//! is an object with a string `$schema` or `$id`. The name is the linker's to judge: the facts
-//! only say whether the top level is marked.
+//! is an object with a string `$id`, or with a string `$schema` and at least one schema keyword
+//! (`TOP_KEYWORDS`): data files such as `renovate.json` declare a `$schema` too. The name is the
+//! linker's to judge: the facts only say whether the top level is marked.
 //!
 //! The text is checked as one JSON document by `serde_json` (which also limits the depth), then
 //! scanned once for the positions of the `$ref` strings, because a claim needs a line. The scan
-//! follows the structure of a schema far enough to tell a `$ref` keyword from data: a `$ref` in
-//! `enum`, `const`, `examples` or `default` is an example, and a key under `properties`,
-//! `patternProperties`, `$defs`, `definitions`, `dependentSchemas` or `dependencies` is a name.
+//! follows the structure of a schema far enough to tell a `$ref` keyword from data: it descends
+//! only into the keywords that hold a subschema (`SUBSCHEMA`) or a map of names to subschemas
+//! (`NAME_MAPS`), so an unknown keyword (`x-note`, `example`) is an annotation and a `$ref` in it
+//! is text, like one in `enum`, `const`, `examples` or `default`.
 //! The lists below shape the facts, so changing one needs a new `CONFIG_VERSION`.
 
 use crate::event::is_valid_name;
@@ -28,8 +30,41 @@ const NAME_MAPS: &[&str] = &[
     "dependentSchemas",
     "dependencies",
 ];
-/// Keywords whose value is data, not a schema.
-const DATA_KEYWORDS: &[&str] = &["enum", "const", "examples", "default"];
+/// Keywords whose value is a schema or an array of schemas. Any other keyword (`enum`, `const`,
+/// `examples`, `default`, `x-note`) holds data or an annotation.
+const SUBSCHEMA: &[&str] = &[
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "additionalProperties",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "contentSchema",
+];
+/// Top-level keywords that, with a `$schema`, make a file a schema.
+const TOP_KEYWORDS: &[&str] = &[
+    "type",
+    "properties",
+    "$defs",
+    "definitions",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "items",
+    "$ref",
+    "enum",
+    "const",
+    "required",
+];
 /// `serde_json` refuses a document nested deeper than 128, so the scan is never deeper.
 const MAX_DEPTH: usize = 128;
 
@@ -44,6 +79,24 @@ pub fn is_schema_name(path: &str) -> bool {
     path.ends_with(".schema.json")
 }
 
+/// Whether text that may not be valid JSON has a `"$id"` or `"$schema"` key: the quoted name
+/// followed, after white space, by a colon. A cheap scan for the gap rule, not a parse: it looks
+/// anywhere in the text, not only at the top level, so it errs towards reporting a gap.
+#[must_use]
+pub fn shows_schema_key(bytes: &[u8]) -> bool {
+    [b"\"$id\"".as_slice(), b"\"$schema\"".as_slice()]
+        .iter()
+        .any(|needle| {
+            bytes.windows(needle.len()).enumerate().any(|(at, window)| {
+                window == *needle
+                    && bytes
+                        .get(at.saturating_add(needle.len())..)
+                        .and_then(|rest| rest.iter().find(|b| !b.is_ascii_whitespace()))
+                        == Some(&b':')
+            })
+        })
+}
+
 /// # Errors
 /// [`ParseFailure::InvalidJson`] when the text is not one JSON document (or is nested too deep).
 pub fn extract(text: &str) -> Result<ContractFacts, ParseFailure> {
@@ -54,9 +107,13 @@ pub fn extract(text: &str) -> Result<ContractFacts, ParseFailure> {
         line: 1,
         counted: 0,
         facts: ContractFacts::default(),
+        has_id: false,
+        has_schema: false,
+        has_keyword: false,
     };
     scan.value(Kind::Schema, true, 0)
         .ok_or(ParseFailure::InvalidJson)?;
+    scan.facts.marked = scan.has_id || (scan.has_schema && scan.has_keyword);
     Ok(scan.facts)
 }
 
@@ -79,6 +136,10 @@ struct Scan<'a> {
     line: u32,
     counted: usize,
     facts: ContractFacts,
+    /// At the top level: a string `$id`, a string `$schema`, a schema keyword.
+    has_id: bool,
+    has_schema: bool,
+    has_keyword: bool,
 }
 
 impl Scan<'_> {
@@ -190,17 +251,19 @@ impl Scan<'_> {
             let is_string = self.byte()? == b'"';
             if is_string && kind == Kind::Schema && key == "$ref" {
                 let at = self.string()?;
+                self.has_keyword |= top;
                 self.reference(at)?;
             } else if is_string && top && matches!(key.as_str(), "$schema" | "$id") {
                 let at = self.string()?;
                 self.mark(&key, at)?;
             } else {
+                self.has_keyword |= top && TOP_KEYWORDS.contains(&key.as_str());
                 let child = match kind {
                     Kind::Data => Kind::Data,
                     Kind::Names => Kind::Schema,
                     Kind::Schema if NAME_MAPS.contains(&key.as_str()) => Kind::Names,
-                    Kind::Schema if DATA_KEYWORDS.contains(&key.as_str()) => Kind::Data,
-                    Kind::Schema => Kind::Schema,
+                    Kind::Schema if SUBSCHEMA.contains(&key.as_str()) => Kind::Schema,
+                    Kind::Schema => Kind::Data,
                 };
                 self.value(child, false, depth.saturating_add(1))?;
             }
@@ -233,8 +296,11 @@ impl Scan<'_> {
     /// A string `$schema` or `$id` at the top level. The last one of a repeated key wins, as in a
     /// parsed document.
     fn mark(&mut self, key: &str, at: Span) -> Option<()> {
-        self.facts.marked = true;
+        if key == "$schema" {
+            self.has_schema = true;
+        }
         if key == "$id" {
+            self.has_id = true;
             let text = self.decode(at)?;
             let id = text.split('#').next().unwrap_or_default();
             self.facts.id = is_valid_name(id).then(|| id.to_owned());
@@ -258,7 +324,18 @@ mod tests {
 
     #[test]
     fn the_top_level_decides_whether_a_file_is_marked() {
-        assert!(extract("{\"$schema\": \"x\"}").unwrap().marked);
+        assert!(
+            extract("{\"$schema\": \"x\", \"type\": \"object\"}")
+                .unwrap()
+                .marked
+        );
+        assert!(!extract("{\"$schema\": \"x\"}").unwrap().marked);
+        assert!(!extract("{\"$schema\": \"x\", \"note\": 1}").unwrap().marked);
+        assert!(
+            !extract("{\"$schema\": 1, \"type\": \"object\"}")
+                .unwrap()
+                .marked
+        );
         assert!(extract("{\"$id\": \"x\"}").unwrap().marked);
         assert!(!extract("{\"$id\": 1}").unwrap().marked);
         assert!(!extract("{\"a\": {\"$id\": \"x\"}}").unwrap().marked);
@@ -307,9 +384,32 @@ mod tests {
     }
 
     #[test]
+    fn a_document_nested_far_too_deep_is_refused() {
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        // `serde_json` stops at about 128 levels: well inside that is read, well beyond is not.
+        assert!(extract(&nested(100)).is_ok());
+        assert_eq!(extract(&nested(200)), Err(ParseFailure::InvalidJson));
+    }
+
+    #[test]
+    fn a_schema_key_is_seen_in_text_that_is_not_json() {
+        for yes in ["{\"$id\": 1,", "{ \"$schema\"\n  : x", "\"$id\":"] {
+            assert!(shows_schema_key(yes.as_bytes()), "{yes}");
+        }
+        for no in ["{\"note\": \"$id\"}", "$id: 1", "{\"$ids\": 1}", "\"$id\""] {
+            assert!(!shows_schema_key(no.as_bytes()), "{no}");
+        }
+        assert!(shows_schema_key(b"{\"$id\": \"\xff\"}"));
+    }
+
+    #[test]
     fn the_keyword_lists_are_pinned_to_the_config_version() {
         use sha2::{Digest, Sha256};
-        let text = format!("{NAME_MAPS:?}|{DATA_KEYWORDS:?}");
+        // The tables that drive `Scan::object`, and the version that the facts they shape carry.
+        let text = format!(
+            "{NAME_MAPS:?}|{SUBSCHEMA:?}|{TOP_KEYWORDS:?}|{}",
+            crate::CONFIG_VERSION
+        );
         let hash: String = Sha256::digest(text.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -321,5 +421,5 @@ mod tests {
     }
 
     const PINNED_LISTS_HASH: &str =
-        "77a3ca8b0568dec19c2429b08b902834eecc9219400585307c70b3cf835ba698";
+        "6b48af756bed7554c1f6675464bbf9d353e30ab810f8e33bf3e4bc2706b71f84";
 }

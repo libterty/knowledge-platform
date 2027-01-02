@@ -182,6 +182,7 @@ pub struct ChangedFile {
     /// did not trace.
     pub unattributed: Vec<Unattributed>,
     pub importers: Vec<Hop>,
+    pub contracts: Vec<Hop>,
     pub tests: Vec<Hop>,
     pub depth_limited: bool,
     pub truncated: bool,

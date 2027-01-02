@@ -244,6 +244,11 @@ fn contract_repo() -> (Fixture, String) {
     fixture.write("data/latin.json", &[b'{', 0xff, b'}']);
     let huge = format!("{{\"pad\": \"{}\"}}\n", "x".repeat(MAX_CONTENT_BYTES));
     fixture.write("data/huge.json", huge.as_bytes());
+    // Named or written like a schema: these are gaps. The ones above are not.
+    fixture.write("schemas/broken.schema.json", b"{\"a\": ");
+    fixture.write("schemas/latin.schema.json", &[b'{', 0xff, b'}']);
+    fixture.write("schemas/huge.schema.json", huge.as_bytes());
+    fixture.write("data/hinted.json", b"{\"$id\": \"x\",\n");
     fixture.write("README.md", b"# docs\n");
     let sha = fixture.commit();
     (fixture, sha)
@@ -295,10 +300,25 @@ fn contract_files_are_sent_as_file_items_with_their_references() {
 fn json_that_is_not_a_contract_or_cannot_be_read_is_named_in_the_summary() {
     let (fixture, sha) = contract_repo();
     let summary = run(&fixture.options(&sha, "out")).expect("run");
-    // Plain JSON is valid data and not a gap; the rest of the JSON is named.
-    assert_eq!(names(&summary.skipped.too_large), ["data/huge.json"]);
-    assert_eq!(names(&summary.skipped.not_utf8), ["data/latin.json"]);
-    assert_eq!(names(&summary.withheld), ["data/broken.json"]);
+    // Plain JSON is data: valid, invalid or too large, it is no gap and gets its own counts. JSON
+    // that is named like a schema or shows a `$id` or `$schema` key is a gap when unreadable.
+    assert_eq!(
+        names(&summary.skipped.too_large),
+        ["schemas/huge.schema.json"]
+    );
+    assert_eq!(
+        names(&summary.skipped.not_utf8),
+        ["schemas/latin.schema.json"]
+    );
+    assert_eq!(names(&summary.skipped.large_plain_json), ["data/huge.json"]);
+    assert_eq!(
+        names(&summary.skipped.invalid_plain_json),
+        ["data/broken.json", "data/latin.json"]
+    );
+    assert_eq!(
+        names(&summary.withheld),
+        ["data/hinted.json", "schemas/broken.schema.json"]
+    );
     assert_eq!(summary.skipped.other_language, 1);
     let errors: Vec<(&str, &str)> = summary
         .build
@@ -307,7 +327,17 @@ fn json_that_is_not_a_contract_or_cannot_be_read_is_named_in_the_summary() {
         .iter()
         .map(|e| (e.path.as_str(), e.reason.as_str()))
         .collect();
-    assert_eq!(errors, [("data/broken.json", "invalid_json")]);
+    assert_eq!(
+        errors,
+        [
+            ("data/hinted.json", "invalid_json"),
+            ("schemas/broken.schema.json", "invalid_json")
+        ]
+    );
+    assert_eq!(
+        summary.build.report.invalid_plain_json,
+        ["data/broken.json"]
+    );
 }
 
 #[test]
