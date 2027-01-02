@@ -10,8 +10,23 @@
 //! the same directory: the batches that were accepted come back `unchanged`, and the run goes on
 //! where it stopped.
 //!
-//! Replay only the newest build of a commit. Replaying an older directory after a newer build for
-//! the same commit appends the old claims as the newest claim set.
+//! The binding's sync cursor (ADR 0004) is read first and is the fence of every batch; the last
+//! batch also advances it to the commit of the build, in the same transaction as its items. A
+//! batch that was accepted before a crash was written without advancing the cursor, so the next
+//! run reads the same cursor, sends it again (`unchanged`) and advances once at the end. The
+//! commit comes from the items (every one is a code object of the same full SHA, which the
+//! contract already checks), so nothing else has to agree with it. A directory with no batches has
+//! no commit, and the service refuses a request without items, so the cursor is not advanced.
+//!
+//! When the cursor already holds the build's commit, the batches are posted again fence-only and
+//! the cursor is not advanced: each post records a permission check per item, and skipping it
+//! would let the evidence go stale until the next commit.
+//!
+//! Replay only the newest build. Replaying the directory of an older commit is not refused: it
+//! moves the cursor back to that commit (items the service holds
+//! with the same digest and claims come back `unchanged`; claims that differ are appended as the
+//! newest claim set): the client cannot order commits, and the service treats the position as
+//! opaque.
 
 mod batches;
 pub mod cli;
@@ -24,7 +39,10 @@ mod token;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kb_contract::{ErrorCode, IngestResponse, IngestStatus};
+use kb_contract::{
+    CheckpointResponse, Cursor, CursorPosition, ErrorCode, IngestCheckpoint, IngestResponse,
+    IngestStatus,
+};
 
 pub use batches::MAX_BATCH_BYTES;
 use batches::Reload;
@@ -54,6 +72,12 @@ pub struct Report {
     pub items: usize,
     pub created: usize,
     pub unchanged: usize,
+    /// The binding's cursor `seq` after the run (the one read, when nothing was posted). `None`
+    /// when no cursor was read because the directory holds no batches.
+    pub cursor_seq: Option<u64>,
+    /// The cursor already held this build's commit: the batches were posted again fence-only
+    /// (to refresh permission checks and claims) and the cursor was not advanced.
+    pub already_at_commit: bool,
 }
 
 impl Report {
@@ -69,45 +93,167 @@ impl Report {
     }
 }
 
-/// Posts every batch of the directory in order and stops at the first one that fails.
+/// Posts every batch of the directory in order, under the binding's sync cursor, and stops at the
+/// first one that fails.
+///
+/// The cursor is read first. Every batch then carries `checkpoint.after` (the `seq` that was
+/// read), and the last one also `advance_to` (the commit of the build), so the service commits the
+/// cursor together with the last items, and refuses a batch, writing nothing of it, when another
+/// writer moved the cursor in between. When the cursor already holds this commit, every batch is
+/// still posted, fence-only: the service records a permission check for each item, which keeps
+/// the evidence from going stale, and the cursor is not advanced.
 ///
 /// # Errors
-/// The directory is not a valid batch directory (nothing is sent then), a request fails, or the
-/// service refuses a batch. The message says which batch, and how many before it were accepted.
+/// The directory is not a valid batch directory (nothing is sent then), a request fails, the
+/// service refuses a batch, or it answers without the checkpoint that was asked for (it does not
+/// know the cursor). The message says which batch, and how many before it were accepted.
 pub fn post_all(options: &Options) -> Result<Report, Error> {
     let batches = batches::read(&options.dir)?;
-    if batches.is_empty() {
+    let Some(revision) = batches::revision(&batches) else {
         return Ok(Report::default());
-    }
+    };
+    let position = CursorPosition::parse(revision)
+        .map_err(|_| Error::new("position", "the commit is not a valid cursor position"))?;
     let client = Client::new(&options.endpoint, &options.token, options.timeout)?;
+    let cursor = read_cursor(&client)?;
+    let already_at_commit = cursor.position.as_ref() == Some(&position);
     let total = batches.len();
-    let mut report = Report::default();
-    for batch in &batches {
-        // One batch in memory at a time: read again here, checked against the digest of the
-        // first read, and these are the bytes that are sent.
-        let bytes = load(batch, report.batches, total)?;
-        let outcome = client
-            .post(&bytes)
-            .map_err(|err| {
-                format!(
-                    "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
-                )
-            })
-            .and_then(|reply| check(reply, batch.items));
-        match outcome {
-            Ok(answer) => report.add(&answer),
-            Err(why) => {
-                return Err(Error::new(
-                    &batch.name,
-                    format!(
-                        "{why} ({} of {total} batches were accepted before it; post the same directory again to go on)",
-                        report.batches
-                    ),
-                ));
-            }
-        }
+    let mut report = Report {
+        cursor_seq: Some(cursor.seq),
+        already_at_commit,
+        ..Report::default()
+    };
+    for (index, batch) in batches.iter().enumerate() {
+        // Only the last batch advances the cursor, so the cursor moves with the last items, once.
+        let advances = index + 1 == total && !already_at_commit;
+        let step = Step::new(&cursor, advances.then_some(&position));
+        let answer = post_batch(&client, batch, &step, report.batches, total)?;
+        report.cursor_seq = answer.checkpoint.as_ref().map(|c| c.seq);
+        report.add(&answer);
     }
     Ok(report)
+}
+
+/// Sends one batch with its checkpoint and checks the answer. `accepted` of `total` batches were
+/// accepted before it.
+fn post_batch(
+    client: &Client,
+    batch: &batches::Batch,
+    step: &Step,
+    accepted: usize,
+    total: usize,
+) -> Result<IngestResponse, Error> {
+    // One batch in memory at a time: read again here, checked against the digest of the first
+    // read, and these are the bytes that are sent (with the checkpoint added).
+    let bytes = load(batch, accepted, total)?;
+    let body = batches::with_checkpoint(&batch.name, &bytes, &step.request).map_err(|err| {
+        Error::new(
+            &batch.name,
+            format!(
+                "{} ({accepted} of {total} batches were accepted before it)",
+                err.reason()
+            ),
+        )
+    })?;
+    client
+        .post(&body)
+        .map_err(|err| {
+            Stop::retry(format!(
+                "the request failed: {err}. The batch may or may not have been applied, and posting it again is safe"
+            ))
+        })
+        .and_then(|reply| check(reply, batch.items, step))
+        .map_err(|stop| {
+            Error::new(
+                &batch.name,
+                format!(
+                    "{} ({accepted} of {total} batches were accepted before it; {})",
+                    stop.why, stop.next
+                ),
+            )
+        })
+}
+
+/// What one request asks for and what its answer has to say.
+struct Step {
+    request: IngestCheckpoint,
+    /// The cursor after the request: one step further with `advance_to`, as it was without.
+    expected: Cursor,
+}
+
+impl Step {
+    fn new(read: &CheckpointResponse, advance_to: Option<&CursorPosition>) -> Self {
+        let expected = match advance_to {
+            Some(position) => Cursor {
+                seq: read.seq.saturating_add(1),
+                position: Some(position.clone()),
+            },
+            None => Cursor {
+                seq: read.seq,
+                position: read.position.clone(),
+            },
+        };
+        Self {
+            request: IngestCheckpoint {
+                after: read.seq,
+                advance_to: advance_to.cloned(),
+            },
+            expected,
+        }
+    }
+}
+
+/// Reads the cursor of the token's binding.
+fn read_cursor(client: &Client) -> Result<CheckpointResponse, Error> {
+    let fail = |why: String| Error::new("the sync cursor", why);
+    match client.checkpoint() {
+        Ok(Reply::Accepted(cursor)) => Ok(cursor),
+        Ok(Reply::Refused {
+            status,
+            code,
+            read_error,
+            ..
+        }) => Err(fail(match (code, read_error) {
+            _ if status == 404 => "the service answered 404: it may be too old for sync cursors (the endpoint came with #135); nothing was posted".to_owned(),
+            (Some(code), _) => format!(
+                "the service refused to give it: {status} {}; nothing was posted",
+                code_name(code)
+            ),
+            (None, Some(read)) => format!(
+                "the answer was {status} (reading the body failed: {read}), not an error from the service; nothing was posted"
+            ),
+            (None, None) => format!(
+                "the answer was {status}, not an error from the service; nothing was posted"
+            ),
+        })),
+        Err(err) => Err(fail(format!(
+            "the request failed: {err}. Nothing was posted"
+        ))),
+    }
+}
+
+/// Why a batch stopped the run, and what to do next.
+struct Stop {
+    why: String,
+    next: &'static str,
+}
+
+impl Stop {
+    /// Posting the same directory again is the right next step.
+    fn retry(why: String) -> Self {
+        Self {
+            why,
+            next: "post the same directory again to go on",
+        }
+    }
+
+    /// The service did not do what was asked: find out why before posting again.
+    fn check_service(why: String) -> Self {
+        Self {
+            why,
+            next: "do not post again before the service is checked",
+        }
+    }
 }
 
 /// The bytes of `batch`, or an error that says whether to post the directory again or build it
@@ -133,14 +279,19 @@ fn load(batch: &batches::Batch, accepted: usize, total: usize) -> Result<Vec<u8>
     ))
 }
 
-/// The answer to a batch of `items` items, or what went wrong.
-fn check(reply: Reply, items: usize) -> Result<IngestResponse, String> {
+/// The answer to a batch of `items` items, or what went wrong. `expected` is the cursor the
+/// answer has to report.
+fn check(reply: Reply<IngestResponse>, items: usize, step: &Step) -> Result<IngestResponse, Stop> {
     match reply {
-        Reply::Accepted(answer) if answer.items.len() == items => Ok(answer),
-        Reply::Accepted(answer) => Err(format!(
-            "the service answered {} results for {items} items",
-            answer.items.len()
-        )),
+        Reply::Accepted(answer) => check_accepted(answer, items, step),
+        Reply::Refused {
+            status,
+            code: Some(ErrorCode::Conflict),
+            item: None,
+            ..
+        } => Err(Stop::retry(format!(
+            "the service refused it with {status} conflict: another writer advanced the cursor since it was read (or a previous run of yours that is still in progress), and nothing of this batch was written. Posting the directory again reads the cursor again"
+        ))),
         Reply::Refused {
             status,
             code: Some(code),
@@ -148,21 +299,58 @@ fn check(reply: Reply, items: usize) -> Result<IngestResponse, String> {
             ..
         } => {
             let item = item.map_or_else(String::new, |i| format!(", item {i}"));
-            Err(format!(
+            Err(Stop::retry(format!(
                 "the service refused it with {status} {}{item}; none of its items were written",
                 code_name(code)
-            ))
+            )))
         }
         Reply::Refused {
             status, read_error, ..
         } => {
             let read =
                 read_error.map_or_else(String::new, |e| format!(" (reading the body failed: {e})"));
-            Err(format!(
+            Err(Stop::retry(format!(
                 "the answer was {status}{read}, not an error from the service; the batch may or may not have been applied, and posting it again is safe"
-            ))
+            )))
         }
     }
+}
+
+fn check_accepted(
+    answer: IngestResponse,
+    items: usize,
+    step: &Step,
+) -> Result<IngestResponse, Stop> {
+    let expected = &step.expected;
+    // Checked first: an older server ignores the checkpoint and has already written the items
+    // without the fence, whatever else it says.
+    let Some(cursor) = &answer.checkpoint else {
+        return Err(Stop::check_service(
+            "the answer has no checkpoint: the service does not know the sync cursor (it is older than this client) and wrote the batch without the fence".to_owned(),
+        ));
+    };
+    if cursor != expected {
+        return Err(Stop::check_service(format!(
+            "the checkpoint in the answer (seq {}) does not match the one that was asked for (seq {})",
+            cursor.seq, expected.seq
+        )));
+    }
+    if answer.items.len() != items {
+        let why = format!(
+            "the service answered {} results for {items} items",
+            answer.items.len()
+        );
+        // With `advance_to` the cursor has moved with this batch: posting again would find it
+        // at this commit and would not verify the batch again.
+        return Err(if step.request.advance_to.is_some() {
+            Stop::check_service(format!(
+                "{why}, and the cursor already advanced with this batch"
+            ))
+        } else {
+            Stop::retry(why)
+        });
+    }
+    Ok(answer)
 }
 
 fn code_name(code: ErrorCode) -> String {

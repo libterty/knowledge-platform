@@ -19,6 +19,10 @@ use crate::error::Error;
 /// The service refuses a request body over 8 MiB with 413.
 pub const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
+/// Room the default batch size leaves below [`MAX_BATCH_BYTES`] for the `checkpoint` that
+/// `kb-graph-post` adds to each batch (about 110 bytes).
+const CHECKPOINT_ROOM: usize = 1024;
+
 /// Everything an item needs that does not come from the repository.
 #[derive(Debug, Clone)]
 pub struct Meta {
@@ -44,7 +48,7 @@ impl Default for BatchLimits {
     fn default() -> Self {
         Self {
             max_items: MAX_INGEST_ITEMS,
-            max_bytes: MAX_BATCH_BYTES,
+            max_bytes: MAX_BATCH_BYTES - CHECKPOINT_ROOM,
         }
     }
 }
@@ -218,5 +222,17 @@ fn request(items: Vec<IngestItem>) -> IngestRequest {
         schema: Tag::default(),
         items,
         checkpoint: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `kb-graph-post` adds `"checkpoint":{"after":..,"advance_to":"<sha>"}` (about 110 bytes) to
+    /// every batch it sends. A batch at the service's 8 MiB limit would be refused with 413 then.
+    #[test]
+    fn the_default_size_leaves_room_for_the_checkpoint_kb_graph_post_adds() {
+        assert!(BatchLimits::default().max_bytes + CHECKPOINT_ROOM <= MAX_BATCH_BYTES);
     }
 }

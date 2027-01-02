@@ -1,4 +1,4 @@
-//! Where to post. The URL is the service's base URL; `/v1/ingest` is appended.
+//! Where to post. The URL is the service's base URL; `/v1/ingest` and `/v1/checkpoint` are appended.
 //!
 //! The token goes in a header of every request, so the URL decides who can read it: `https`
 //! always, and plain `http` only to a loopback address written as an IP literal (a name such as
@@ -12,10 +12,12 @@ use ureq::http::Uri;
 use crate::error::Error;
 
 const INGEST_PATH: &str = "/v1/ingest";
+const CHECKPOINT_PATH: &str = "/v1/checkpoint";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     url: String,
+    checkpoint_url: String,
     https: bool,
 }
 
@@ -54,6 +56,7 @@ impl Endpoint {
         let scheme = if https { "https" } else { "http" };
         Ok(Self {
             url: format!("{scheme}://{authority}{prefix}{INGEST_PATH}"),
+            checkpoint_url: format!("{scheme}://{authority}{prefix}{CHECKPOINT_PATH}"),
             https,
         })
     }
@@ -61,6 +64,11 @@ impl Endpoint {
     #[must_use]
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    #[must_use]
+    pub fn checkpoint_url(&self) -> &str {
+        &self.checkpoint_url
     }
 
     #[must_use]
@@ -97,6 +105,26 @@ mod tests {
             ("http://[::1]:3000/", "http://[::1]:3000/v1/ingest"),
         ] {
             assert_eq!(Endpoint::parse(base).expect(base).url(), url, "{base}");
+        }
+    }
+
+    #[test]
+    fn the_checkpoint_url_has_the_same_base_and_prefix_as_the_ingest_url() {
+        for (base, url) in [
+            (
+                "https://kb.example.invalid:8443/kb/",
+                "https://kb.example.invalid:8443/kb/v1/checkpoint",
+            ),
+            (
+                "http://127.0.0.1:8080",
+                "http://127.0.0.1:8080/v1/checkpoint",
+            ),
+        ] {
+            assert_eq!(
+                Endpoint::parse(base).expect(base).checkpoint_url(),
+                url,
+                "{base}"
+            );
         }
     }
 
