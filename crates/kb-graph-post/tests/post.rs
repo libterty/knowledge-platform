@@ -162,9 +162,41 @@ impl Server {
     }
 }
 
-/// A batch directory of `count` valid batches (the contract's own example, one item each).
-fn batch_dir(count: usize) -> tempfile::TempDir {
+/// The manifest `kb-graph` writes: the commit of the directory and, when it verified one, the
+/// commit it follows.
+fn manifest_json(commit: &str, previous: Option<&str>) -> Value {
+    let mut value = serde_json::json!({"schema": "kb-graph-manifest/v1", "commit": commit});
+    if let Some(previous) = previous {
+        value["previous"] = Value::String(previous.to_owned());
+    }
+    value
+}
+
+fn write_manifest(dir: &Path, value: &Value) {
+    std::fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(value).expect("json"),
+    )
+    .expect("write");
+}
+
+/// A directory with no batches and a manifest: what `kb-graph` writes for a commit with no items.
+fn empty_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
+    write_manifest(dir.path(), &manifest_json(SHA, None));
+    dir
+}
+
+/// A batch directory of `count` valid batches (the contract's own example, one item each), built
+/// from `SHA` with no verified previous commit.
+fn batch_dir(count: usize) -> tempfile::TempDir {
+    batch_dir_after(count, None)
+}
+
+/// Like [`batch_dir`], and the manifest names `previous`.
+fn batch_dir_after(count: usize, previous: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_manifest(dir.path(), &manifest_json(SHA, previous));
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../contracts/v1/examples/ingest-request.json");
     let mut value: Value =
@@ -191,6 +223,14 @@ fn options(dir: &Path, url: &str) -> Options {
         endpoint: Endpoint::parse(url).expect("url"),
         token: token_from(TOKEN),
         timeout: Duration::from_secs(10),
+        replace_position: None,
+    }
+}
+
+fn replacing(dir: &Path, url: &str, stored: &str) -> Options {
+    Options {
+        replace_position: Some(stored.to_owned()),
+        ..options(dir, url)
     }
 }
 
@@ -262,7 +302,7 @@ fn every_batch_is_posted_in_order_under_the_cursor_and_only_the_last_advances_it
 
 #[test]
 fn a_cursor_that_was_advanced_before_is_the_fence_of_every_batch() {
-    let dir = batch_dir(2);
+    let dir = batch_dir_after(2, Some(OTHER_SHA));
     let server = serve(vec![
         cursor(4, Some(OTHER_SHA)),
         ok_at(&["created"], 4, Some(OTHER_SHA)),
@@ -800,7 +840,7 @@ fn a_batch_grown_over_the_limit_after_validation_is_refused() {
 
 #[test]
 fn an_empty_directory_is_a_success_with_no_request() {
-    let empty = tempfile::tempdir().expect("tempdir");
+    let empty = empty_dir();
     let server = serve(vec![ok(&["created"])]);
     let report = post_all(&options(empty.path(), &server.url)).expect("nothing to post");
     assert_eq!(report, Report::default());
@@ -1048,7 +1088,7 @@ fn the_binary_says_it_posted_again_without_advancing_when_the_cursor_is_at_this_
 
 #[test]
 fn the_binary_says_the_cursor_was_not_advanced_for_an_empty_directory() {
-    let empty = tempfile::tempdir().expect("tempdir");
+    let empty = empty_dir();
     let (_keep, path) = token_file();
     let out = kb_graph_post(
         empty.path(),
@@ -1061,4 +1101,384 @@ fn the_binary_says_the_cursor_was_not_advanced_for_an_empty_directory() {
     assert!(stderr.contains("cursor was not advanced"), "{stderr}");
     let summary: Value = serde_json::from_slice(&out.stdout).expect("json");
     assert_eq!(summary["checkpoint_seq"], Value::Null);
+}
+
+// ---- The manifest and the rule that keeps a cursor from moving back (#138) ----
+
+/// What the run must say when it refuses to move the cursor: the stored position, and both ways
+/// out.
+fn assert_rewind_refusal(err: &str, stored: &str) {
+    assert!(err.contains(&format!("stored position {stored}")), "{err}");
+    assert!(err.contains("--previous"), "{err}");
+    assert!(
+        err.contains(&format!("--replace-position {stored}")),
+        "{err}"
+    );
+    assert!(err.contains("force push"), "{err}");
+}
+
+/// Posts `dir` to a server whose cursor is `(seq, position)`, and returns the error. Only the
+/// cursor read may have reached the server.
+fn refused_at(dir: &Path, seq: u64, position: &str) -> String {
+    let server = serve(vec![cursor(seq, Some(position)), ok(&["created"])]);
+    let err = post_all(&options(dir, &server.url))
+        .expect_err("refused")
+        .to_string();
+    std::thread::sleep(Duration::from_millis(100));
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1, "only the cursor was read: {err}");
+    assert_eq!(seen[0].path, "/v1/checkpoint");
+    err
+}
+
+#[test]
+fn a_manifest_is_required_and_nothing_is_sent_without_one() {
+    let dir = batch_dir(1);
+    std::fs::remove_file(dir.path().join("manifest.json")).expect("remove");
+    let err = post_nothing_on(dir.path());
+    assert!(err.contains("manifest.json"), "{err}");
+    assert!(err.contains("kb-graph"), "{err}");
+
+    // An empty directory is not a build either.
+    let empty = tempfile::tempdir().expect("tempdir");
+    assert!(post_nothing_on(empty.path()).contains("manifest.json"));
+}
+
+#[test]
+fn a_manifest_that_breaks_its_schema_sends_nothing() {
+    let upper = SHA.to_uppercase();
+    let v1 = "kb-graph-manifest/v1";
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "schema",
+            serde_json::json!({"schema": "kb-graph-manifest/v2", "commit": SHA}),
+        ),
+        ("no schema", serde_json::json!({"commit": SHA})),
+        ("no commit", serde_json::json!({"schema": v1})),
+        ("commit name", manifest_json("main", None)),
+        ("commit short", manifest_json(&SHA[..12], None)),
+        ("commit upper", manifest_json(&upper, None)),
+        ("previous name", manifest_json(SHA, Some("HEAD~1"))),
+        ("previous upper", manifest_json(SHA, Some(&upper))),
+        (
+            "previous null",
+            serde_json::json!({"schema": v1, "commit": SHA, "previous": null}),
+        ),
+        (
+            "extra field",
+            serde_json::json!({"schema": v1, "commit": SHA, "extra": 1}),
+        ),
+    ];
+    for (what, manifest) in cases {
+        let dir = batch_dir(1);
+        write_manifest(dir.path(), &manifest);
+        let err = post_nothing_on(dir.path());
+        assert!(err.contains("manifest.json"), "{what}: {err}");
+    }
+    // Not JSON, and not an object.
+    for text in ["", "not json", "[]", "\"x\""] {
+        let dir = batch_dir(1);
+        std::fs::write(dir.path().join("manifest.json"), text).expect("write");
+        assert!(
+            post_nothing_on(dir.path()).contains("manifest.json"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_that_is_a_symlink_or_too_large_is_refused() {
+    let dir = batch_dir(1);
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let real = elsewhere.path().join("real.json");
+    let target = dir.path().join("manifest.json");
+    std::fs::rename(&target, &real).expect("rename");
+    std::os::unix::fs::symlink(&real, &target).expect("symlink");
+    assert!(post_nothing_on(dir.path()).contains("manifest.json"));
+
+    let dir = batch_dir(1);
+    std::fs::write(dir.path().join("manifest.json"), vec![b' '; 64 * 1024]).expect("write");
+    assert!(post_nothing_on(dir.path()).contains("manifest.json"));
+}
+
+#[test]
+fn a_manifest_commit_that_is_not_the_commit_of_the_items_sends_nothing() {
+    let dir = batch_dir(2);
+    write_manifest(dir.path(), &manifest_json(OTHER_SHA, None));
+    let err = post_nothing_on(dir.path());
+    assert!(err.contains("manifest.json"), "{err}");
+    assert!(err.contains(SHA) && err.contains(OTHER_SHA), "{err}");
+}
+
+#[test]
+fn a_cursor_at_the_previous_commit_of_the_manifest_is_advanced() {
+    let dir = batch_dir_after(2, Some(OTHER_SHA));
+    let server = serve(vec![
+        cursor(4, Some(OTHER_SHA)),
+        ok_at(&["created"], 4, Some(OTHER_SHA)),
+        ok_at(&["created"], 5, Some(SHA)),
+    ]);
+    let report = post_all(&options(dir.path(), &server.url)).expect("posted");
+    assert_eq!(report.cursor_seq, Some(5));
+    assert!(!report.already_at_commit);
+    assert_eq!(
+        split_checkpoint(&server.seen()[2].body).1,
+        Some(serde_json::json!({"after": 4, "advance_to": SHA}))
+    );
+}
+
+#[test]
+fn a_cursor_with_no_position_accepts_a_build_with_or_without_previous() {
+    for previous in [None, Some(OTHER_SHA)] {
+        let dir = batch_dir_after(1, previous);
+        let server = serve(vec![cursor(0, None), ok_at(&["created"], 1, Some(SHA))]);
+        post_all(&options(dir.path(), &server.url)).expect("posted");
+    }
+}
+
+#[test]
+fn a_cursor_at_the_commit_of_the_build_is_a_fence_only_repost_whatever_previous_says() {
+    for previous in [None, Some(OTHER_SHA)] {
+        let dir = batch_dir_after(1, previous);
+        let server = serve(vec![
+            cursor(3, Some(SHA)),
+            ok_at(&["unchanged"], 3, Some(SHA)),
+        ]);
+        let report = post_all(&options(dir.path(), &server.url)).expect("posted again");
+        assert!(report.already_at_commit);
+    }
+}
+
+#[test]
+fn an_older_build_is_refused_before_any_ingest_request() {
+    // The cursor is at B. The directory is A's, whose previous is not B.
+    let other = "cccccccccccccccccccccccccccccccccccccccc";
+    let dir = batch_dir_after(2, Some(other));
+    let err = refused_at(dir.path(), 2, OTHER_SHA);
+    assert_rewind_refusal(&err, OTHER_SHA);
+    assert!(
+        err.contains(&format!(
+            "manifest says it follows {other}, not {OTHER_SHA}"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!(
+            "from a descendant of {OTHER_SHA} with `--previous {OTHER_SHA}`"
+        )),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_build_with_no_verified_previous_is_refused_when_the_cursor_is_elsewhere() {
+    let dir = batch_dir(1);
+    let err = refused_at(dir.path(), 7, OTHER_SHA);
+    assert_rewind_refusal(&err, OTHER_SHA);
+    assert!(err.contains("manifest has no previous"), "{err}");
+    assert!(err.contains("could not verify ancestry"), "{err}");
+    assert!(err.contains("kb-graph summary"), "{err}");
+}
+
+#[test]
+fn replace_position_moves_the_cursor_when_it_equals_the_stored_position() {
+    let dir = batch_dir(2);
+    let server = serve(vec![
+        cursor(7, Some(OTHER_SHA)),
+        ok_at(&["created"], 7, Some(OTHER_SHA)),
+        ok_at(&["created"], 8, Some(SHA)),
+    ]);
+    let report = post_all(&replacing(dir.path(), &server.url, OTHER_SHA)).expect("replaced");
+    assert_eq!(report.cursor_seq, Some(8));
+    // Still fenced with the seq that was read, so a writer that moved it since is not clobbered.
+    assert_eq!(
+        split_checkpoint(&server.seen()[2].body).1,
+        Some(serde_json::json!({"after": 7, "advance_to": SHA}))
+    );
+}
+
+#[test]
+fn replace_position_that_is_not_the_stored_position_is_refused_before_any_ingest_request() {
+    let dir = batch_dir(1);
+    let stale = "dddddddddddddddddddddddddddddddddddddddd";
+    let server = serve(vec![cursor(7, Some(OTHER_SHA)), ok(&["created"])]);
+    let err = post_all(&replacing(dir.path(), &server.url, stale))
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        err.contains(&format!("stored position {OTHER_SHA}")),
+        "{err}"
+    );
+    assert!(err.contains(stale), "{err}");
+    assert!(err.contains("--replace-position"), "{err}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[test]
+fn replace_position_is_refused_when_the_cursor_has_no_position() {
+    let dir = batch_dir(1);
+    let server = serve(vec![cursor(0, None), ok(&["created"])]);
+    let err = post_all(&replacing(dir.path(), &server.url, OTHER_SHA))
+        .expect_err("refused")
+        .to_string();
+    assert!(err.contains("no position"), "{err}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[test]
+fn replace_position_does_not_change_a_repost_at_the_same_commit() {
+    let dir = batch_dir(1);
+    let server = serve(vec![
+        cursor(3, Some(SHA)),
+        ok_at(&["unchanged"], 3, Some(SHA)),
+    ]);
+    let report = post_all(&replacing(dir.path(), &server.url, SHA)).expect("posted again");
+    assert!(report.already_at_commit);
+    assert_eq!(report.cursor_seq, Some(3));
+}
+
+#[test]
+fn an_empty_build_still_needs_a_valid_manifest_and_sends_nothing() {
+    let dir = empty_dir();
+    write_manifest(dir.path(), &manifest_json("nope", None));
+    assert!(post_nothing_on(dir.path()).contains("manifest.json"));
+}
+
+#[test]
+fn the_binary_refuses_an_older_build_and_takes_replace_position() {
+    let dir = batch_dir(1);
+    let (_keep, path) = token_file();
+    let token = ["--token-file", path.to_str().expect("utf8")];
+
+    let server = serve(vec![cursor(7, Some(OTHER_SHA)), ok(&["created"])]);
+    let out = kb_graph_post(dir.path(), &server.url, &token, &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("--replace-position {OTHER_SHA}")),
+        "{stderr}"
+    );
+    assert!(out.stdout.is_empty());
+
+    let server = serve(vec![
+        cursor(7, Some(OTHER_SHA)),
+        ok_at(&["created"], 8, Some(SHA)),
+    ]);
+    let mut args = token.to_vec();
+    args.extend(["--replace-position", OTHER_SHA]);
+    let out = kb_graph_post(dir.path(), &server.url, &args, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let summary: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(summary["checkpoint_seq"], 8);
+}
+
+// ---- Qodo round on #143 ----
+
+#[test]
+fn a_stored_position_with_control_characters_never_reaches_the_message_raw() {
+    // The position is opaque and any connector of the binding wrote it: a newline and an escape
+    // sequence must not reach the operator's terminal.
+    let evil_json = r"line1\nline2\u001b[31m\u202eend";
+    let dir = batch_dir(1);
+    let server = serve(vec![cursor(7, Some(evil_json)), ok(&["created"])]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("refused")
+        .to_string();
+    for raw in ['\n', '\x1b', '\u{202e}'] {
+        assert!(!err.contains(raw), "{err:?}");
+    }
+    assert!(
+        err.contains(r"line1\u{a}line2\u{1b}[31m\u{202e}end"),
+        "{err}"
+    );
+
+    // The same for a --replace-position that is not the stored position, and for a position that
+    // is long.
+    let server = serve(vec![cursor(7, Some(evil_json)), ok(&["created"])]);
+    let asked = "x\ny\u{1b}[0m";
+    let err = post_all(&replacing(dir.path(), &server.url, asked))
+        .expect_err("refused")
+        .to_string();
+    assert!(!err.contains('\n') && !err.contains('\x1b'), "{err:?}");
+    assert!(err.contains(r"x\u{a}y\u{1b}[0m"), "{err}");
+
+    let long = "z".repeat(900);
+    let server = serve(vec![cursor(7, Some(&long)), ok(&["created"])]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("refused")
+        .to_string();
+    assert!(err.len() < 1500, "{} bytes", err.len());
+    assert!(err.contains("truncated"), "{err}");
+}
+
+#[test]
+fn a_cursor_already_at_the_commit_ignores_replace_position_so_a_retry_after_a_lost_response_works()
+{
+    // The last batch of a --replace-position run committed and its answer was lost: the cursor is
+    // at this build's commit, so the same command again must not be refused as stale.
+    let dir = batch_dir(1);
+    let server = serve(vec![
+        cursor(8, Some(SHA)),
+        ok_at(&["unchanged"], 8, Some(SHA)),
+    ]);
+    let report = post_all(&replacing(dir.path(), &server.url, OTHER_SHA)).expect("reposted");
+    assert!(report.already_at_commit);
+    assert_eq!(report.cursor_seq, Some(8));
+    assert_eq!(
+        split_checkpoint(&server.seen()[1].body).1,
+        Some(serde_json::json!({"after": 8}))
+    );
+}
+
+#[test]
+fn the_binary_says_replace_position_was_ignored_when_the_cursor_is_at_the_commit() {
+    let dir = batch_dir(1);
+    let (_keep, path) = token_file();
+    let server = serve(vec![
+        cursor(8, Some(SHA)),
+        ok_at(&["unchanged"], 8, Some(SHA)),
+    ]);
+    let out = kb_graph_post(
+        dir.path(),
+        &server.url,
+        &[
+            "--token-file",
+            path.to_str().expect("utf8"),
+            "--replace-position",
+            OTHER_SHA,
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--replace-position was ignored"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_manifest_with_a_duplicate_key_or_an_array_is_refused() {
+    let head = format!(r#""schema":"kb-graph-manifest/v1","commit":"{SHA}""#);
+    let cases = [
+        format!(r#"{{{head},"previous":"{OTHER_SHA}","previous":"{SHA}"}}"#),
+        format!(r#"{{{head},"commit":"{OTHER_SHA}"}}"#),
+        format!(r#"["kb-graph-manifest/v1","{SHA}"]"#),
+        format!(r#"["kb-graph-manifest/v1","{SHA}",null]"#),
+    ];
+    for text in cases {
+        let dir = batch_dir(1);
+        std::fs::write(dir.path().join("manifest.json"), &text).expect("write");
+        assert!(
+            post_nothing_on(dir.path()).contains("manifest.json"),
+            "{text}"
+        );
+    }
+    // The plain object is fine.
+    let dir = batch_dir(1);
+    std::fs::write(dir.path().join("manifest.json"), format!(r#"{{{head}}}"#)).expect("write");
+    let server = serve(vec![cursor(0, None), ok_at(&["created"], 1, Some(SHA))]);
+    post_all(&options(dir.path(), &server.url)).expect("posted");
 }

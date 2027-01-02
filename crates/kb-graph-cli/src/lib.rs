@@ -11,6 +11,7 @@ mod diff_trace;
 mod disk_cache;
 mod error;
 mod git;
+mod manifest;
 mod output;
 pub mod tree;
 mod update;
@@ -98,8 +99,8 @@ pub struct Summary {
     pub cache: Option<CacheStats>,
 }
 
-/// Reads the commit, builds, and writes the batches into `options.out_dir`, which must not exist
-/// or must be empty. Nothing is written when reading or building fails.
+/// Reads the commit, builds, and writes the batches and `manifest.json` into `options.out_dir`,
+/// which must not exist or must be empty. Nothing is written when reading or building fails.
 ///
 /// # Errors
 /// See [`Error`]: the commit is missing, the repository is refused, a value breaks the contract,
@@ -140,7 +141,7 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         .extend(build.report.invalid_plain_json.iter().cloned());
     skipped.invalid_plain_json.sort();
     let batches = batch::split(items, options.limits)?;
-    let files = output::write(&options.out_dir, &batches)?;
+    let files = output::write(&options.out_dir, &batches, &manifest_of(&revision, &update))?;
     Ok(Summary {
         revision,
         files,
@@ -152,6 +153,14 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         update,
         cache,
     })
+}
+
+/// The manifest of the build: `previous` only when its ancestry was verified.
+fn manifest_of(revision: &CodeRevision, update: &Update) -> serde_json::Value {
+    manifest::json(
+        revision.as_str(),
+        update.previous_recorded().map(CodeRevision::as_str),
+    )
 }
 
 /// Files read but given no item, because they gave no claims (parse error or overflow). Plain

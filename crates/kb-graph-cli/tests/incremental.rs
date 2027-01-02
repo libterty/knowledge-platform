@@ -836,7 +836,7 @@ fn previous_without_a_cache_directory_is_not_called_incremental() {
     let built = run(&options).expect("built");
     assert_eq!(built.update.mode, Mode::Full);
     assert_eq!(reason(&built), "no_cache");
-    // The command line refuses the combination outright.
+    // The command line accepts it too (#143): the ancestry is still checked and recorded.
     let result = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
         .arg(&fixture.repo)
         .args(["--commit", &first, "--binding", "b", "--provider", "git"])
@@ -853,8 +853,10 @@ fn previous_without_a_cache_directory_is_not_called_incremental() {
         .arg(fixture.root.join("out2"))
         .output()
         .expect("kb-graph");
-    assert_eq!(result.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&result.stderr).contains("cache-dir"));
+    assert!(result.status.success(), "{result:?}");
+    let summary: Value = serde_json::from_slice(&result.stdout).expect("json");
+    assert_eq!(summary["update"]["reason"], "no_cache");
+    assert_eq!(summary["update"]["mode"], "full");
 }
 
 /// Names and bytes of every file under `dir`, to show a run left a directory as it was.

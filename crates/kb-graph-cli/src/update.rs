@@ -12,6 +12,10 @@
 //! objects only (no hook, driver or config program is involved; the same `git` options as every
 //! other call apply, so the commit graph and replace objects are off and grafts are refused).
 //!
+//! Ancestry is checked on its own: it does not need the previous commit's tree to be listable, so a
+//! previous whose tree is over the caps is still verified (and recorded in the manifest), though
+//! nothing is reused because what changed cannot be known.
+//!
 //! Every doubt is a full build (no cache read): the previous commit is missing or unreadable, the
 //! repository is shallow (a shallow boundary makes ancestry unanswerable), the previous commit is
 //! not an ancestor (force push, a rebase, another branch), ancestry cannot be checked, or a
@@ -107,6 +111,11 @@ pub struct Update {
     pub mode: Mode,
     pub reason: Reason,
     pub previous: Option<CodeRevision>,
+    /// Why `previous` was not verified as an ancestor (it exists, the repository is not shallow and
+    /// `merge-base --is-ancestor` said yes): `None` when it was, and when there is no `previous`.
+    /// Independent of the cache and of a config change, which only decide whether parse work is
+    /// reused. The manifest records `previous` only when it was verified.
+    pub ancestry_failure: Option<Reason>,
     /// Known when the previous commit could be read.
     pub changes: Option<Changes>,
 }
@@ -117,7 +126,26 @@ impl Update {
             mode: Mode::Full,
             reason,
             previous,
+            ancestry_failure: None,
             changes,
+        }
+    }
+
+    /// The commit the manifest names as `previous`: `--previous`, when its ancestry was verified.
+    #[must_use]
+    pub fn previous_recorded(&self) -> Option<&CodeRevision> {
+        self.previous
+            .as_ref()
+            .filter(|_| self.ancestry_failure.is_none())
+    }
+
+    /// Why the manifest has no `previous`; `None` when it has one. `no_previous` when none was
+    /// given. This is not `reason`: without a cache `reason` is `no_cache` whatever the history.
+    #[must_use]
+    pub fn not_recorded_reason(&self) -> Option<Reason> {
+        match (&self.previous, self.ancestry_failure) {
+            (None, _) => Some(Reason::NoPrevious),
+            (Some(_), failure) => failure,
         }
     }
 }
@@ -162,21 +190,62 @@ pub fn plan(
             "give the full commit SHA (40 or 64 lowercase hex)",
         )
     })?;
-    let full = |reason, changes| Ok(Update::full(reason, Some(previous.clone()), changes));
+    let checked = check_ancestry(git, &previous, commit, current, caps);
+    let update = |mode, reason| Update {
+        mode,
+        reason,
+        previous: Some(previous.clone()),
+        ancestry_failure: checked.failure,
+        changes: checked.changes.clone(),
+    };
+    if let Some(reason) = checked.failure {
+        // Nothing to reuse without a cache, whatever the history says.
+        let reason = if has_cache { reason } else { Reason::NoCache };
+        return Ok(update(Mode::Full, reason));
+    }
     if !has_cache {
         // Nothing to reuse: do not call the build incremental.
-        return full(Reason::NoCache, None);
+        return Ok(update(Mode::Full, Reason::NoCache));
     }
-    if !tree::exists(git, &previous) {
-        return full(Reason::PreviousMissing, None);
-    }
-    let Ok(listing) = tree::list(git, previous.clone(), caps) else {
-        return full(Reason::PreviousUnreadable, None);
+    // Without the listing nobody can say whether a config file changed, so nothing is reused.
+    let Some(changes) = &checked.changes else {
+        return Ok(update(Mode::Full, Reason::PreviousUnreadable));
     };
-    let changes = changes_between(&listing, current);
+    if !changes.config_changed.is_empty() {
+        return Ok(update(Mode::Full, Reason::ConfigChanged));
+    }
+    Ok(update(Mode::Incremental, Reason::PreviousIsAncestor))
+}
+
+/// What the checks on `--previous` found. `failure` is `None` only when the previous commit
+/// exists, the history is complete and it is an ancestor of the commit. `changes` is `None` when
+/// the previous commit's tree could not be listed (missing, or over the caps): ancestry does not
+/// need the listing, so a build can be verified and still have nothing to diff.
+struct Checked {
+    failure: Option<Reason>,
+    changes: Option<Changes>,
+}
+
+fn check_ancestry(
+    git: &Git,
+    previous: &CodeRevision,
+    commit: &CodeRevision,
+    current: Current<'_>,
+    caps: Caps,
+) -> Checked {
+    let failed = |reason, changes| Checked {
+        failure: Some(reason),
+        changes,
+    };
+    if !tree::exists(git, previous) {
+        return failed(Reason::PreviousMissing, None);
+    }
+    let changes = tree::list(git, previous.clone(), caps)
+        .ok()
+        .map(|listing| changes_between(&listing, current));
     // Shallow first: in a shallow repository "not an ancestor" may only mean "cut off".
     if is_shallow(git) {
-        return full(Reason::ShallowRepository, Some(changes));
+        return failed(Reason::ShallowRepository, changes);
     }
     let ancestry = git.succeeds(&[
         "merge-base",
@@ -185,19 +254,13 @@ pub fn plan(
         commit.as_str(),
     ]);
     match ancestry {
-        Ok(true) => {}
-        Ok(false) => return full(Reason::PreviousNotAncestor, Some(changes)),
-        Err(_) => return full(Reason::AncestryUnverified, Some(changes)),
+        Ok(true) => Checked {
+            failure: None,
+            changes,
+        },
+        Ok(false) => failed(Reason::PreviousNotAncestor, changes),
+        Err(_) => failed(Reason::AncestryUnverified, changes),
     }
-    if !changes.config_changed.is_empty() {
-        return full(Reason::ConfigChanged, Some(changes));
-    }
-    Ok(Update {
-        mode: Mode::Incremental,
-        reason: Reason::PreviousIsAncestor,
-        previous: Some(previous),
-        changes: Some(changes),
-    })
 }
 
 /// Only an exact `false` is a complete history: an old git that does not know the option prints
