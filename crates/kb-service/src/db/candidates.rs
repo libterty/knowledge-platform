@@ -134,6 +134,9 @@ impl<'a> Columns<'a> {
 }
 
 /// Stores `claims` as set `number` of the evidence: the set row, then one row per distinct claim.
+// The row takes its `ingest_seq` from the column default. A snapshot's exact cutoff (migration
+// 0010) holds only if the caller holds the repository's shared lock (`lock_repository`); the
+// database does not enforce it, so every new insert into `claim_sets` must keep to it.
 async fn insert_set(
     conn: &mut PgConnection,
     repository_id: i64,

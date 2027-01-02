@@ -58,8 +58,8 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     if binding.is_some_and(|text| text.contains('\0')) {
         return Err(ApiError::InvalidRequest);
     }
-    let db_error = |_| internal("rebuild_db_error");
-    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let db_error = |error: sqlx::Error| rebuild_error(&error);
+    let mut tx = begin_read_committed(&state.pool).await.map_err(db_error)?;
     let found = repository_id(&principal.scope, &mut tx, &request.repo)
         .await
         .map_err(db_error)?;
@@ -112,4 +112,35 @@ fn source_checkpoint(row: SourceRow) -> Result<SourceCheckpoint, ApiError> {
         checkpoint: NonEmpty::parse(&row.position).map_err(bad)?,
         seq: Some(NonZeroU64::new(row.seq).ok_or_else(|| internal("rebuild_source"))?),
     })
+}
+
+/// The exclusive lock was not granted in time (SQLSTATE 55P03, `lock_timeout`): batches were still
+/// in flight, nothing was written, and the request is safe to send again.
+fn rebuild_error(error: &sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "55P03")
+    {
+        tracing::warn!(
+            code = "rebuild_lock_timeout",
+            status = 503,
+            "request failed"
+        );
+        return ApiError::Unavailable;
+    }
+    internal("rebuild_db_error")
+}
+
+/// The first statement of the transaction sets READ COMMITTED: the cursors the rebuild copies
+/// must see what its exclusive lock waited for, which a REPEATABLE READ default of the database
+/// would not show (see `create_building`).
+async fn begin_read_committed(
+    pool: &sqlx::PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }

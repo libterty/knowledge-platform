@@ -67,6 +67,21 @@ impl TestDb {
         db
     }
 
+    /// Like [`Self::migrated`], with repository IDs that no other test schema is likely to use. The
+    /// repository advisory lock is keyed by the ID alone, so tests in different schemas share it:
+    /// a test that holds the lock on purpose would otherwise stall the repository 1 of every other.
+    pub async fn migrated_with_own_repository_ids() -> Self {
+        let db = Self::migrated().await;
+        sqlx::query(
+            "SELECT setval(pg_get_serial_sequence('repositories', 'repository_id'), \
+             (1 + random() * 1e12)::bigint)",
+        )
+        .execute(&db.owner)
+        .await
+        .unwrap();
+        db
+    }
+
     /// A schema with only the migrations numbered below `version` applied, for a test of what a
     /// later migration does to data that already exists. `kb_service::db::migrate` applies the rest.
     pub async fn migrated_before(version: i64) -> Self {

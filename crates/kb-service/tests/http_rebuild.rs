@@ -31,7 +31,7 @@ struct World {
 }
 
 async fn world() -> World {
-    let db = TestDb::migrated().await;
+    let db = TestDb::migrated_with_own_repository_ids().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
         .await;
@@ -354,5 +354,93 @@ async fn a_repository_whose_connectors_never_advanced_gets_an_empty_list() {
         decode::<RebuildResponse>(&body).unwrap().sources,
         Some(Vec::new())
     );
+    w.db.finish().await;
+}
+
+/// A transaction that holds the repository's shared lock, as every batch of ingest does.
+async fn writer_in_flight(w: &World) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let repository: i64 = sqlx::query_scalar("SELECT repository_id FROM repositories")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    let mut writer = w.db.owner.begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('kb.revocation:' || $1::text, 0))",
+    )
+    .bind(repository)
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    writer
+}
+
+#[tokio::test]
+async fn a_rebuild_that_can_not_get_the_lock_in_time_is_a_retryable_503_and_writes_nothing() {
+    let w = world().await;
+    let writer = writer_in_flight(&w).await;
+    let started = std::time::Instant::now();
+    let (status, retry, _) = common::http::post_retry_after(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry.as_deref(), Some("1"));
+    assert!(started.elapsed() >= std::time::Duration::from_secs(4));
+    assert_eq!(snapshots(&w).await, 0);
+    writer.commit().await.unwrap();
+    // The same request goes through once the batch is done.
+    let body = rebuild(&w).await;
+    assert_eq!(body["generation"], 1);
+    w.db.finish().await;
+}
+
+/// The database may default to REPEATABLE READ. The rebuild asks for READ COMMITTED itself, so
+/// the cursors it copies include the batch it waited for.
+#[tokio::test]
+async fn a_repeatable_read_default_does_not_make_the_copied_cursors_lag() {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::str::FromStr;
+
+    let w = world().await;
+    let options = PgConnectOptions::from_str(&std::env::var("KB_API_DATABASE_URL").unwrap())
+        .unwrap()
+        .options([
+            ("search_path", w.db.schema.as_str()),
+            ("default_transaction_isolation", "repeatable read"),
+        ]);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_lazy_with(options);
+    let router = common::http::app_with_pool(pool.clone(), 5000);
+    let mut writer = writer_in_flight(&w).await;
+    let (operator, request) = (
+        w.operator.clone(),
+        request("repo-17", &json!({"default": true})),
+    );
+    let asking =
+        tokio::spawn(
+            async move { post_json(&router, "/v1/rebuild", Some(&operator), &request).await },
+        );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!asking.is_finished(), "the rebuild did not wait");
+    // The batch in flight moves the cursor and commits while the rebuild waits.
+    sqlx::query(
+        "INSERT INTO sync_cursors (binding_id, repository_id, seq, position) \
+         SELECT binding_id, repository_id, 1, 'page-1' FROM source_bindings",
+    )
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    writer.commit().await.unwrap();
+    let (status, body) = asking.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["sources"],
+        json!([{"binding": "tracker-east", "checkpoint": "page-1", "seq": 1}])
+    );
+    pool.close().await;
     w.db.finish().await;
 }

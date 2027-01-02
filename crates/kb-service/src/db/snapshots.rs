@@ -57,8 +57,15 @@ const COLUMNS: &str = "s.repository_id, s.generation, s.git_sha, s.state, s.inde
 /// statement of its own after the lock, so it sees what the lock waited for. The lock lasts until
 /// the caller commits, so the caller must not do slow work before that.
 ///
+/// The transaction must be READ COMMITTED, so that a later statement sees what the lock waited
+/// for: under REPEATABLE READ the first statement fixes the view before the lock and the copied
+/// cursors could lag the batches waited for, so this refuses it. The wait for the lock is bounded
+/// by [`LOCK_WAIT`] (`SET LOCAL lock_timeout`, which also bounds the later lock waits of the
+/// transaction).
+///
 /// # Errors
-/// Fails when the database refuses a statement.
+/// Fails when the database refuses a statement, when the transaction is not READ COMMITTED, and
+/// with SQLSTATE 55P03 when the lock was not granted within [`LOCK_WAIT`].
 pub async fn create_building(
     scope: &TenantScope,
     tx: &mut Transaction<'_, Postgres>,
@@ -67,6 +74,7 @@ pub async fn create_building(
     is_default: bool,
     requested_binding: Option<&str>,
 ) -> Result<Option<i64>, sqlx::Error> {
+    require_read_committed_and_bound_the_wait(tx).await?;
     // Another tenant's repository is not locked either: nobody can make the lock wait for it.
     let in_tenant: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM repositories r WHERE r.tenant_key = $1 AND r.repository_id = $2)",
@@ -110,6 +118,31 @@ pub async fn create_building(
         .execute(&mut **tx)
         .await?;
     Ok(Some(generation))
+}
+
+/// How long `create_building` waits for the repository's exclusive lock, that is for the batches
+/// in flight. After it the request fails with SQLSTATE 55P03 and nothing is written.
+pub const LOCK_WAIT: &str = "5s";
+
+/// See [`create_building`]: refuses a transaction that is not READ COMMITTED and bounds the wait
+/// for the lock.
+async fn require_read_committed_and_bound_the_wait(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    let isolation: String = sqlx::query_scalar("SELECT current_setting('transaction_isolation')")
+        .fetch_one(&mut **tx)
+        .await?;
+    if isolation != "read committed" {
+        return Err(sqlx::Error::Protocol(
+            "a rebuild needs a READ COMMITTED transaction".to_owned(),
+        ));
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL lock_timeout = '{LOCK_WAIT}'"
+    )))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// One binding's cursor as a generation recorded it.

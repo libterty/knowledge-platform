@@ -31,6 +31,8 @@ A generation was built from the evidence and claim sets with `recorded_at <= cut
 - A rebuild waits for the slowest batch in flight, and ingest for that repository waits behind it until the rebuild commits. Measured in a debug build, 4 writers of 50-item batches without pause: a rebuild took 720 ms at the median and 1.0 s at most (4 ms with no writer), and a batch took 620 ms at the median while rebuilds came every 250 ms (270 ms before). A rebuild and a revocation of one repository wait for each other. Production numbers are unmeasured.
 - The cursors of a generation say that the batches up to them are in it, not that a connector has finished; the operator compares them with what the connector reports before relying on the generation.
 - Numbers are an order, not a count: rolled-back writes leave gaps and other repositories use numbers too. A restore brings the sequence back to its value at the backup; no generation that survives holds a reused number.
+- The exactness holds only if every insert into `evidence` and `claim_sets` happens while the repository's shared lock is held. The database does not enforce it; the two insert points carry a comment. A writer that skips the lock can commit a row below a generation's cutoff after the generation was made.
+- The transaction must be READ COMMITTED (the handler sets it as its first statement, and `create_building` refuses anything else), so a database default of REPEATABLE READ does not make the copied cursors lag. The wait for the lock is bounded by `lock_timeout` of 5 seconds: the request writes nothing and answers `503` with `Retry-After: 1`.
 - Rolling back to a binary older than 0010 needs `kb-api` and `kb-worker` together, and no rebuild while they are mixed ([operations](../operations.md#migrations-are-forward-only)).
 - The sync-gap wording for readers, tombstones and restore of cursors stay open on #6.
 
@@ -63,5 +65,7 @@ A generation was built from the evidence and claim sets with `recorded_at <= cut
 - 重建要等進行中最慢的批次，該 repo 的匯入則排在它後面，直到重建提交。量測條件是 debug 建置、4 個寫入者不間斷送每批 50 項：重建的中位數 720 ms、最長 1.0 秒（沒有寫入者時 4 ms）；每 250 ms 重建一次期間，一個批次的中位數是 620 ms（之前 270 ms）。同一個 repo 的重建和撤權會互相等待。正式環境的數字還沒量過。
 - 世代的游標表示游標以前的批次都在裡面，不表示 connector 已經跑完；維運人員要先拿它和 connector 的回報比對，再採用這個世代。
 - 編號是順序，不是計數：回滾的寫入會留空號，其他 repo 也會用掉編號。還原會讓 sequence 回到備份當時的值；還原後留下的世代不會包含任何重複使用的編號。
+- 確切的截止點成立的前提是：每一次寫入 `evidence` 和 `claim_sets`，都在持有 repo 共用鎖時進行。資料庫不會強制這一點，兩個 insert 處有註解提醒。略過這把鎖的寫入者，可能在世代建立之後，才提交一筆編號低於該世代截止點的資料列。
+- 交易必須是 READ COMMITTED（處理程式在第一個語句就設定，`create_building` 遇到其他層級會拒絕），所以資料庫預設是 REPEATABLE READ 也不會讓複製的游標落後。等待鎖有上限，`lock_timeout` 是 5 秒：逾時就什麼都不寫，回 `503` 和 `Retry-After: 1`。
 - 要回退到比 0010 舊的執行檔，`kb-api` 和 `kb-worker` 必須一起回退，並且在兩個版本並存時不要要求重建（見[維運](../operations.md#migration-只能往前)）。
 - 同步缺口對讀取端的說法、刪除標記，以及還原時游標怎麼處理，仍在 #6 上待決定。

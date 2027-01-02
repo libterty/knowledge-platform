@@ -34,7 +34,7 @@ struct World {
 }
 
 async fn world() -> World {
-    let db = TestDb::migrated().await;
+    let db = TestDb::migrated_with_own_repository_ids().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
         .await;
@@ -557,5 +557,24 @@ async fn the_wait_of_a_rebuild_for_the_batches_in_flight() {
     summary("batch, while rebuilds happen", busy);
     assert!(loaded.iter().all(|took| *took < Duration::from_secs(30)));
     pool.close().await;
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_generation_is_refused_in_a_transaction_that_is_not_read_committed() {
+    let w = world().await;
+    let mut tx = w.db.api.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let refused = create_building(&w.scope, &mut tx, w.repository, SHA, true, None).await;
+    assert!(refused.is_err());
+    drop(tx);
+    let written: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshots")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(written, 0);
     w.db.finish().await;
 }
