@@ -60,7 +60,7 @@ async fn a_second_migration_does_nothing() {
             .fetch_all(&db.owner)
             .await
             .unwrap();
-    assert_eq!(before.len(), 10);
+    assert_eq!(before.len(), 11);
 
     kb_service::db::migrate(&db.owner).await.unwrap();
     let after: Vec<(i64, String)> =

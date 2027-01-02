@@ -34,7 +34,7 @@ A generation was built from the evidence and claim sets with `recorded_at <= cut
 - The exactness holds only if every insert into `evidence` and `claim_sets` happens while the repository's shared lock is held. The database does not enforce it; the two insert points carry a comment. A writer that skips the lock can commit a row below a generation's cutoff after the generation was made.
 - The transaction must be READ COMMITTED (the handler sets it as its first statement, and `create_building` refuses anything else), so a database default of REPEATABLE READ does not make the copied cursors lag. The wait for the lock is bounded by `lock_timeout` of 5 seconds: the request writes nothing and answers `503` with `Retry-After: 1`.
 - Rolling back to a binary older than 0010 needs `kb-api` and `kb-worker` together, and no rebuild while they are mixed ([operations](../operations.md#migrations-are-forward-only)).
-- The sync-gap wording for readers, tombstones and restore of cursors stay open on #6.
+- The sync-gap wording for readers and restore of cursors stay open on #6; tombstones are [ADR 0006](0006-delete-tombstones.md).
 
 ## 繁體中文
 
@@ -68,4 +68,4 @@ A generation was built from the evidence and claim sets with `recorded_at <= cut
 - 確切的截止點成立的前提是：每一次寫入 `evidence` 和 `claim_sets`，都在持有 repo 共用鎖時進行。資料庫不會強制這一點，兩個 insert 處有註解提醒。略過這把鎖的寫入者，可能在世代建立之後，才提交一筆編號低於該世代截止點的資料列。
 - 交易必須是 READ COMMITTED（處理程式在第一個語句就設定，`create_building` 遇到其他層級會拒絕），所以資料庫預設是 REPEATABLE READ 也不會讓複製的游標落後。等待鎖有上限，`lock_timeout` 是 5 秒：逾時就什麼都不寫，回 `503` 和 `Retry-After: 1`。
 - 要回退到比 0010 舊的執行檔，`kb-api` 和 `kb-worker` 必須一起回退，並且在兩個版本並存時不要要求重建（見[維運](../operations.md#migration-只能往前)）。
-- 同步缺口對讀取端的說法、刪除標記，以及還原時游標怎麼處理，仍在 #6 上待決定。
+- 同步缺口對讀取端的說法，以及還原時游標怎麼處理，仍在 #6 上待決定；刪除標記見 [ADR 0006](0006-delete-tombstones.md)。

@@ -622,3 +622,63 @@ async fn the_policy_epoch_only_ever_goes_up_and_only_through_a_revocation() {
     assert_eq!(third, 3);
     f.db.finish().await;
 }
+
+/// A delete (#148) is a ledger row with the target `delete`: it names an object and no revision,
+/// its reason is `deleted`, and it takes an epoch like any row. The ledger stays append-only.
+#[tokio::test]
+async fn a_delete_row_names_an_object_without_a_revision_and_is_never_changed() {
+    let f = fixture().await;
+    let insert = |sql: &'static str| {
+        let pool = f.db.api.clone();
+        let (repository, binding) = (f.repository, f.binding);
+        async move {
+            sqlx::query(sql)
+                .bind(repository)
+                .bind(binding)
+                .execute(&pool)
+                .await
+                .map_err(|e| sqlstate(&e).unwrap_or_default())
+        }
+    };
+    for bad in [
+        // A revision: a delete covers every revision up to a time.
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, \
+         reason, effective_at) VALUES ($1, $2, 'delete', 'issue', '42', '3', 'deleted', now())",
+        // Only the reason `deleted`.
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, reason, \
+         effective_at) VALUES ($1, $2, 'delete', 'issue', '42', 'owner request', now())",
+        // An object and its native ID.
+        "INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
+         VALUES ($1, $2, 'delete', 'deleted', now())",
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, reason, effective_at) \
+         VALUES ($1, $2, 'delete', 'issue', 'deleted', now())",
+        // A fragment is not empty when there is one.
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, fragment, \
+         reason, effective_at) VALUES ($1, $2, 'delete', 'issue', '42', '', 'deleted', now())",
+    ] {
+        assert_eq!(insert(bad).await.unwrap_err(), CHECK_VIOLATION, "{bad}");
+    }
+    insert(
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, reason, \
+         effective_at) VALUES ($1, $2, 'delete', 'issue', '42', 'deleted', now())",
+    )
+    .await
+    .unwrap();
+    insert(
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, fragment, \
+         reason, effective_at) VALUES ($1, $2, 'delete', 'issue', '42', 'comment-7', 'deleted', now())",
+    )
+    .await
+    .unwrap();
+    // It took an epoch each, and the failed ones did not.
+    assert_eq!(repository_epoch(&f.db, f.repository).await, 2);
+    // Append-only, for the owner as well.
+    for sql in [
+        "UPDATE revocations SET effective_at = now() + interval '1 day' WHERE target = 'delete'",
+        "DELETE FROM revocations WHERE target = 'delete'",
+    ] {
+        let error = sqlx::query(sql).execute(&f.db.owner).await.unwrap_err();
+        assert_eq!(sqlstate(&error).as_deref(), Some(DENIED), "{sql}");
+    }
+    f.db.finish().await;
+}

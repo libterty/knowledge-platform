@@ -6,7 +6,9 @@
 use super::error::internal;
 use super::{ApiError, AppState, INGEST_BODY_LIMIT, decode_request, principal, read_body};
 use crate::auth::Role;
-use crate::db::evidence::{BatchOutcome, WriteError, WriteOutcome, WriteResult, write_batch};
+use crate::db::evidence::{
+    BatchOutcome, WriteError, WriteOutcome, WriteResult, write_batch_with_deletes,
+};
 use crate::db::sync::{Checkpoint, Cursor};
 use axum::body::Body;
 use axum::extract::State;
@@ -14,8 +16,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
 use kb_contract::{
-    EvidenceId, IngestCheckpoint, IngestItem, IngestRequest, IngestResponse, IngestResult,
-    IngestStatus,
+    DeleteResult, DeleteStatus, EvidenceId, IngestCheckpoint, IngestDelete, IngestItem,
+    IngestRequest, IngestResponse, IngestResult, IngestStatus,
 };
 
 pub(super) async fn handle(
@@ -75,6 +77,21 @@ fn has_nul(item: &IngestItem) -> bool {
         .any(|text| text.contains('\0'))
 }
 
+/// Every string of the delete that reaches the database.
+fn delete_has_nul(delete: &IngestDelete) -> bool {
+    let object = &delete.object;
+    [
+        delete.binding.as_str(),
+        delete.source.provider.as_str(),
+        delete.source.instance.as_str(),
+        object.object_type.as_str(),
+        object.native_id.as_str(),
+        object.fragment.as_ref().map_or("", |f| f.as_str()),
+    ]
+    .into_iter()
+    .any(|text| text.contains('\0'))
+}
+
 /// The position is the one string of a checkpoint that reaches the database.
 fn checkpoint_has_nul(checkpoint: &IngestCheckpoint) -> bool {
     checkpoint
@@ -90,7 +107,9 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     };
     let bytes = read_body(headers, body, INGEST_BODY_LIMIT, state.body_read_timeout).await?;
     let request: IngestRequest = decode_request(&bytes)?;
+    let deletes = request.deletes.as_deref().unwrap_or_default();
     if request.items.iter().any(has_nul)
+        || deletes.iter().any(delete_has_nul)
         || request.checkpoint.as_ref().is_some_and(checkpoint_has_nul)
     {
         return Err(ApiError::InvalidRequest);
@@ -99,28 +118,41 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
         after: c.after,
         advance_to: c.advance_to.as_ref().map(|p| p.as_str().to_owned()),
     });
-    let outcome = write_batch(
+    let outcome = write_batch_with_deletes(
         &principal.scope,
         &state.pool,
         binding_id,
         &request.items,
+        deletes,
         checkpoint.as_ref(),
     )
     .await
     .map_err(write_error)?;
-    let (results, cursor) = match outcome {
-        BatchOutcome::Written { results, cursor } => (results, cursor),
+    let (results, delete_results, cursor) = match outcome {
+        BatchOutcome::Written {
+            results,
+            deletes,
+            cursor,
+        } => (results, deletes, cursor),
         BatchOutcome::Conflict { index, .. } => {
             return Err(ApiError::Conflict(u32::try_from(index).ok()));
         }
         BatchOutcome::CheckpointMoved => return Err(ApiError::CheckpointMoved),
     };
-    encode(results, cursor)
+    encode(
+        results,
+        request.deletes.is_some().then_some(delete_results),
+        cursor,
+    )
 }
 
-/// The answer: one result per item, and the cursor exactly when the request carried a checkpoint
-/// (a connector stops when it is missing).
-fn encode(results: Vec<WriteResult>, cursor: Option<Cursor>) -> Result<Vec<u8>, ApiError> {
+/// The answer: one result per item, one per delete and the cursor exactly when the request
+/// carried deletes and a checkpoint (a connector stops when the field it sent is missing).
+fn encode(
+    results: Vec<WriteResult>,
+    deletes: Option<Vec<DeleteStatus>>,
+    cursor: Option<Cursor>,
+) -> Result<Vec<u8>, ApiError> {
     let checkpoint = cursor
         .map(|cursor| {
             Ok::<_, ApiError>(kb_contract::Cursor {
@@ -146,6 +178,11 @@ fn encode(results: Vec<WriteResult>, cursor: Option<Cursor>) -> Result<Vec<u8>, 
     serde_json::to_vec(&IngestResponse {
         schema: Tag::new(),
         items,
+        deletes: deletes.map(|all| {
+            all.into_iter()
+                .map(|status| DeleteResult { status })
+                .collect()
+        }),
         checkpoint,
     })
     .map_err(|_| internal("encode_error"))

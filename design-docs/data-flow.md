@@ -99,7 +99,7 @@ From the `GRANT` statements of migrations 0001–0010. `PUBLIC` has nothing on a
 | `relations` | SELECT | SELECT, INSERT | the identity is a generated SHA-256 of the edge's columns, unique per repository and generation; a location is all present or all absent; no application role can delete, `purge_evidence()` does |
 | `snapshots` | SELECT, INSERT (`repository_id`, `git_sha`, `requested_binding`) | SELECT, UPDATE (`state`, `published_at`) | the generation comes from a trigger and `cutoff_seq` from the database (the next value of `ingest_seq`: `kb_api` may use the sequence, not choose a number); what a snapshot is built from, `cutoff_at` and `cutoff_seq` included, cannot change; only `building` → `ready` (a member of `kb_worker`, which also sets `published_at`), `building` or `ready` → `fenced` and `fenced` → `purged` (a member of `kb_owner` that is not a member of `kb_worker`); no DELETE or TRUNCATE, owner included |
 | `snapshot_sources` | SELECT, INSERT | — | the cursors of a generation, copied from `sync_cursors` when the rebuild creates it; no UPDATE, DELETE or TRUNCATE, owner included; a row is a real cursor value (`seq` 1 or more, a position of 1 to 1,024 bytes), one per binding and generation |
-| `revocations` | SELECT (all but `reason`), INSERT (cols, not `policy_epoch`, `recorded_at`) | — | no UPDATE, DELETE or TRUNCATE, owner included |
+| `revocations` | SELECT (all but `reason`), INSERT (cols, not `policy_epoch`, `recorded_at`) | — | no UPDATE, DELETE or TRUNCATE, owner included; a row is a binding revocation, an object revocation or a delete tombstone (`target`, [ADR 0006](adr/0006-delete-tombstones.md)) |
 | `revoked_evidence` | SELECT, INSERT | SELECT | no UPDATE, DELETE or TRUNCATE, owner included |
 | `evidence_basis` | SELECT, INSERT | — | no UPDATE, DELETE or TRUNCATE, owner included |
 | `claim_sets` | SELECT, INSERT (cols, not `recorded_at` or `ingest_seq`) | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
@@ -164,7 +164,7 @@ reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的�
 | `relations` | SELECT | SELECT、INSERT | 邊的識別值是資料庫用各欄位算出的 SHA-256，同一個 repo 的同一個世代裡不能重複；位置欄位要嘛全有、要嘛全空；應用程式角色都不能刪除，只有 `purge_evidence()` 會刪 |
 | `snapshots` | SELECT、INSERT（`repository_id`、`git_sha`、`requested_binding`） | SELECT、UPDATE（`state`、`published_at`） | 世代編號由 trigger 給，`cutoff_seq` 由資料庫取（`ingest_seq` 的下一個值：`kb_api` 可以用這個 sequence，但不能自己挑編號）；建置依據的欄位（包括 `cutoff_at` 和 `cutoff_seq`）不能改；狀態只能 `building` → `ready`（`kb_worker` 的成員，`published_at` 同時由資料庫填上）、`building` 或 `ready` → `fenced`、`fenced` → `purged`（`kb_owner` 的成員，而且不是 `kb_worker` 的成員）；不能 DELETE、TRUNCATE，owner 也一樣 |
 | `snapshot_sources` | SELECT、INSERT | — | 世代的游標，重建建立世代時從 `sync_cursors` 複製而來；不能 UPDATE、DELETE、TRUNCATE，owner 也一樣；每一列都是真實的游標值（`seq` 至少 1，位置 1 到 1,024 個位元組），每個 binding 在每個世代最多一列 |
-| `revocations` | SELECT（`reason` 以外）、INSERT（指定欄位，不含 `policy_epoch`、`recorded_at`） | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
+| `revocations` | SELECT（`reason` 以外）、INSERT（指定欄位，不含 `policy_epoch`、`recorded_at`） | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣；每一列是 binding 撤權、物件撤權或刪除墓碑（`target`，見 [ADR 0006](adr/0006-delete-tombstones.md)） |
 | `revoked_evidence` | SELECT、INSERT | SELECT | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
 | `evidence_basis` | SELECT、INSERT | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
 | `claim_sets` | SELECT、INSERT（指定欄位，不含 `recorded_at`、`ingest_seq`） | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |

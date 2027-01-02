@@ -1983,3 +1983,151 @@ fn a_rebuild_response_may_leave_the_sources_out_and_an_empty_list_is_not_the_sam
         assert!(decode::<RebuildResponse>(&doc).is_err(), "{bad}");
     }
 }
+
+// ---- delete tombstones (#148) ----
+
+#[test]
+fn a_delete_names_an_object_without_a_revision_and_the_time_it_was_seen_gone() {
+    let registry = registry();
+    let schema = validator("ingest-request", &registry);
+    let base = example("ingest-request.delete.json");
+    assert!(schema.is_valid(&base));
+    let request: IngestRequest = decode(&base).unwrap();
+    let deletes = request.deletes.unwrap();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].object.native_id.as_str(), "42");
+    for field in ["binding", "source", "object", "observed_at"] {
+        let mut doc = base.clone();
+        doc["deletes"][0].as_object_mut().unwrap().remove(field);
+        assert!(!schema.is_valid(&doc), "schema without {field}");
+        assert!(
+            !rust_accepts("ingest-request", &doc),
+            "Rust without {field}"
+        );
+    }
+    for field in ["type", "native_id"] {
+        let mut doc = base.clone();
+        doc["deletes"][0]["object"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(!schema.is_valid(&doc), "schema without object.{field}");
+        assert!(
+            !rust_accepts("ingest-request", &doc),
+            "Rust without object.{field}"
+        );
+    }
+    // A fragment is optional; a revision is not part of what a delete names and is ignored.
+    let mut doc = base.clone();
+    doc["deletes"][0]["object"]["fragment"] = json!("comment-3");
+    assert!(schema.is_valid(&doc) && rust_accepts("ingest-request", &doc));
+    doc["deletes"][0]["object"]["revision"] = json!("9");
+    assert!(schema.is_valid(&doc) && rust_accepts("ingest-request", &doc));
+    let written = serde_json::to_value(decode::<IngestRequest>(&doc).unwrap()).unwrap();
+    assert!(written["deletes"][0]["object"].get("revision").is_none());
+}
+
+#[test]
+fn items_and_deletes_together_hold_one_to_one_hundred_entries() {
+    let registry = registry();
+    let schema = validator("ingest-request", &registry);
+    let item = example("ingest-request.json")["items"][0].clone();
+    let delete = example("ingest-request.delete.json")["deletes"][0].clone();
+    let build = |items: usize, deletes: Option<usize>| {
+        let mut doc = example("ingest-request.delete.json");
+        doc["items"] = Value::Array(vec![item.clone(); items]);
+        match deletes {
+            Some(n) => doc["deletes"] = Value::Array(vec![delete.clone(); n]),
+            None => {
+                doc.as_object_mut().unwrap().remove("deletes");
+            }
+        }
+        doc
+    };
+    // (items, deletes, valid in Rust).
+    for (items, deletes, ok) in [
+        (0, Some(1), true),
+        (0, Some(100), true),
+        (1, Some(1), true),
+        (0, None, false),
+        (0, Some(0), false),
+        (1, None, true),
+        (50, Some(50), true),
+        (100, Some(1), false),
+        (1, Some(100), false),
+        (0, Some(101), false),
+    ] {
+        assert_eq!(
+            rust_accepts("ingest-request", &build(items, deletes)),
+            ok,
+            "Rust, {items} items {deletes:?} deletes"
+        );
+    }
+    // Each list alone is bounded by the schema too, and an empty request never is valid.
+    for (items, deletes, ok) in [
+        (0, None, false),
+        (0, Some(0), false),
+        (0, Some(101), false),
+        (101, None, false),
+        (0, Some(100), true),
+    ] {
+        assert_eq!(
+            schema.is_valid(&build(items, deletes)),
+            ok,
+            "schema, {items} items {deletes:?} deletes"
+        );
+    }
+    // The one place the schema is looser than Rust: two lists that are fine alone and too long
+    // together. JSON Schema cannot add two lengths.
+    let over = build(100, Some(1));
+    assert!(schema.is_valid(&over));
+    assert!(!rust_accepts("ingest-request", &over));
+}
+
+#[test]
+fn a_delete_result_is_deleted_or_unchanged_and_present_only_with_deletes() {
+    let registry = registry();
+    let schema = validator("ingest-response", &registry);
+    let base = example("ingest-response.delete.json");
+    assert!(schema.is_valid(&base) && rust_accepts("ingest-response", &base));
+    for status in ["unchanged", "deleted"] {
+        let doc = with_leaf(&base, "/deletes/0/status", json!(status));
+        assert!(schema.is_valid(&doc) && rust_accepts("ingest-response", &doc));
+    }
+    for status in [json!("created"), json!(""), json!(null), json!(1)] {
+        let doc = with_leaf(&base, "/deletes/0/status", status.clone());
+        assert!(!schema.is_valid(&doc), "schema {status}");
+        assert!(!rust_accepts("ingest-response", &doc), "Rust {status}");
+    }
+    // A request without deletes is answered without the field: it is not written as an empty list.
+    let response: IngestResponse = decode(&example("ingest-response.json")).unwrap();
+    assert!(response.deletes.is_none());
+    assert!(
+        serde_json::to_value(&response)
+            .unwrap()
+            .get("deletes")
+            .is_none()
+    );
+}
+
+/// An older connector and an older server know no `deletes`. Both documents still read for a
+/// reader that only knows `schema` and `items`: the change is a minor one.
+#[test]
+fn a_reader_that_does_not_know_deletes_reads_a_document_that_has_them() {
+    let request = example("ingest-request.delete.json");
+    let old: OldIngestRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(old.schema, "ingest-request/v1");
+    assert!(old.items.is_empty());
+    let response = example("ingest-response.delete.json");
+    let old: OldIngestResponse = serde_json::from_value(response.clone()).unwrap();
+    assert_eq!(old.schema, "ingest-response/v1");
+    let mut without = response;
+    without.as_object_mut().unwrap().remove("deletes");
+    assert!(validator("ingest-response", &registry()).is_valid(&without));
+    // A v1 request with items and without the field stays valid, with it too.
+    let mut plain = example("ingest-request.json");
+    plain["deletes"] = request["deletes"].clone();
+    assert!(validator("ingest-request", &registry()).is_valid(&plain));
+    plain.as_object_mut().unwrap().remove("deletes");
+    assert!(validator("ingest-request", &registry()).is_valid(&plain));
+}

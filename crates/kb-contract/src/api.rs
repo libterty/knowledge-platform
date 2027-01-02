@@ -2,7 +2,7 @@
 
 use crate::common::{
     CodeRevision, ContentDigest, CursorPosition, Derivation, EvidenceId, Locator, NonEmpty, Object,
-    Retention, Sensitivity, Source, Timestamp,
+    ObjectRef, Retention, Sensitivity, Source, Timestamp,
 };
 use crate::error::ContractError;
 use crate::evidence::{Evidence, check_evidence_parts};
@@ -102,13 +102,34 @@ pub struct IngestCheckpoint {
     pub advance_to: Option<CursorPosition>,
 }
 
-/// A batch of 1 to [`MAX_INGEST_ITEMS`] items, each with at most [`MAX_CONTENT_BYTES`] of content.
+/// The source says an object is gone (#148). It names the connector's own binding, the object
+/// without a revision, and when the connector saw it gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestDelete {
+    pub binding: NonEmpty,
+    pub source: Source,
+    pub object: ObjectRef,
+    /// Orders the delete against writes: every revision of the object retrieved at or before it is
+    /// deleted, one retrieved after it is not.
+    pub observed_at: Timestamp,
+}
+
+/// A batch of 1 to [`MAX_INGEST_ITEMS`] items and deletes together, each item with at most [`MAX_CONTENT_BYTES`] of content.
 /// The service also limits the whole request body to 8 MiB and refuses a larger one with 413, so a
 /// batch of items near the per-item limit holds fewer than 100.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IngestRequest {
     pub schema: Tag<IngestRequest>,
     pub items: Vec<IngestItem>,
+    /// Deletes of the same binding, written in the same transaction as the items and under the
+    /// same checkpoint (added in v1 as a minor change, #148). A server that predates it ignores it,
+    /// which is why a response without the matching `deletes` means the connector must stop.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub deletes: Option<Vec<IngestDelete>>,
     /// Optional fence and cursor advance for the connector's binding (added in v1 as a minor
     /// change, #6). A server that predates it ignores it and writes the items unfenced, which is
     /// why a response without the matching `checkpoint` means the connector must stop.
@@ -124,8 +145,15 @@ impl Record for IngestRequest {
     const SCHEMA: &'static str = "ingest-request/v1";
 
     fn validate(&self) -> Result<(), ContractError> {
-        if self.items.is_empty() || self.items.len() > MAX_INGEST_ITEMS {
-            return Err(invalid("items must hold 1 to 100 entries"));
+        let deletes = self.deletes.as_deref().unwrap_or_default();
+        if self.deletes.as_ref().is_some_and(Vec::is_empty) {
+            return Err(invalid("deletes must hold at least one entry when present"));
+        }
+        let total = self.items.len() + deletes.len();
+        if total == 0 || total > MAX_INGEST_ITEMS {
+            return Err(invalid(
+                "items and deletes together must hold 1 to 100 entries",
+            ));
         }
         if self
             .items
@@ -159,10 +187,32 @@ pub struct IngestResult {
     pub status: IngestStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteStatus {
+    /// The delete was recorded.
+    Deleted,
+    /// A delete of the object with this `observed_at` or a later one was already recorded.
+    Unchanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteResult {
+    pub status: DeleteStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestResponse {
     pub schema: Tag<IngestResponse>,
     pub items: Vec<IngestResult>,
+    /// One result per delete of the request, in order. Present exactly when the request carried
+    /// deletes: a connector that sent some must stop when this is missing.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub deletes: Option<Vec<DeleteResult>>,
     /// The binding's cursor after the request. Present exactly when the request carried a
     /// checkpoint: a connector that sent one must stop when this is missing.
     #[serde(

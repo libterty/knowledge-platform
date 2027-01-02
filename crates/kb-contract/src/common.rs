@@ -398,6 +398,21 @@ impl Object {
     }
 }
 
+/// An object without a revision: what an ingest delete names. It covers every revision of the
+/// object; without a `fragment` also every fragment of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectRef {
+    #[serde(rename = "type")]
+    pub object_type: NonEmpty,
+    pub native_id: NonEmpty,
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fragment: Option<NonEmpty>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retention {
     pub policy: NonEmpty,

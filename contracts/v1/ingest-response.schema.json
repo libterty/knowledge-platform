@@ -29,6 +29,26 @@
         ]
       }
     },
+    "deletes": {
+      "type": "array",
+      "description": "Present exactly when the request carried `deletes`: one result per delete, in the order sent. `deleted`: the service recorded the delete. `unchanged`: an earlier delete of the object with the same `observed_at` or a later one is already recorded, so nothing was written. A connector that sent deletes must stop when this is missing.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "enum": [
+              "deleted",
+              "unchanged"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 100
+    },
     "checkpoint": {
       "type": "object",
       "description": "Present only when the request carried a checkpoint: the binding's cursor as the service holds it after this request (seq and position as advanced, or unchanged for a fence-only request). A connector must stop when a response lacks it after a request that carried one. A position is present exactly when seq is above 0.",

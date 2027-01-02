@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/ingest-request.schema.json",
   "title": "IngestRequest",
-  "description": "A batch of 1 to 100 items. The server sets scope, evidence_id, recorded_at and policy_epoch. Each item has at most 524288 bytes of content, and the whole request body is limited to 8 MiB (8388608 bytes) by the service, which refuses a larger one with 413 payload_too_large, so a batch of items near the per-item limit holds fewer than 100. An optional checkpoint fences and advances the binding's sync cursor.",
+  "description": "A batch of 1 to 100 items and deletes together (items may be empty when there is a delete). The server sets scope, evidence_id, recorded_at and policy_epoch. Each item has at most 524288 bytes of content, and the whole request body is limited to 8 MiB (8388608 bytes) by the service, which refuses a larger one with 413 payload_too_large, so a batch of items near the per-item limit holds fewer than 100. An optional checkpoint fences and advances the binding's sync cursor.",
   "type": "object",
   "properties": {
     "schema": {
@@ -124,6 +124,36 @@
           }
         }
       },
+      "minItems": 0,
+      "maxItems": 100
+    },
+    "deletes": {
+      "type": "array",
+      "description": "Deletions of items in the source, in the same transaction and under the same checkpoint as `items`. A delete names an object of the connector's own binding without a revision and says when the connector saw it gone (`observed_at`). The service marks every revision of the object that the connector retrieved at or before `observed_at` as deleted, and everything derived from it, through the same purge as a revocation but recorded as deleted. Unlike a revocation it is not permanent for the identity: an item of the same object retrieved after `observed_at` is a new write and is readable. An item retrieved at or before the newest `observed_at` of its object is stored as deleted, whatever the order requests arrive in. `observed_at` may not be more than 60 seconds ahead of the service clock. Items and deletes together number at most 100; JSON Schema cannot add two lengths, so the Rust types check it. A response that carries `deletes` proves the service applied them: a connector that sent deletes must stop when the response has none, because a server older than this field ignores it and answers without.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "binding": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "$ref": "common.schema.json#/$defs/source"
+          },
+          "object": {
+            "$ref": "common.schema.json#/$defs/object_ref"
+          },
+          "observed_at": {
+            "$ref": "common.schema.json#/$defs/timestamp"
+          }
+        },
+        "required": [
+          "binding",
+          "source",
+          "object",
+          "observed_at"
+        ]
+      },
       "minItems": 1,
       "maxItems": 100
     },
@@ -146,5 +176,19 @@
   "required": [
     "schema",
     "items"
+  ],
+  "anyOf": [
+    {
+      "properties": {
+        "items": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "required": [
+        "deletes"
+      ]
+    }
   ]
 }
