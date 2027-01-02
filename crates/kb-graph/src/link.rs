@@ -37,7 +37,7 @@ pub fn link(
         .values()
         .map(|info| (info.path.to_owned(), index.claims(info, revision)))
         .collect();
-    claims.extend(Scripts::new(scripts, script_paths).own_claims(revision));
+    claims.extend(Scripts::new(scripts, script_paths, &index.contracts).own_claims(revision));
     claims.extend(index.contracts.own_claims(revision));
     claims
 }

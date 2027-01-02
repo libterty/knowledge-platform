@@ -446,3 +446,43 @@ fn a_consumer_that_named_the_old_id_is_still_listed_when_the_id_changes() {
     assert_eq!(load.len(), 1);
     assert_eq!(load[0].revision, HEAD);
 }
+
+const WEB: &str = "import order from '../schemas/order.schema.json';\nexport function load() {\n  return validate(order);\n}\nexport function check() {\n  return require('../schemas/order.schema.json');\n}\n";
+
+#[test]
+fn a_script_that_names_a_contract_is_a_consumer_of_it_and_lists_it() {
+    let schema_files = |schema| [("schemas/order.schema.json", schema), ("web/a.ts", WEB)];
+    let got = run(&schema_files(SCHEMA), &schema_files(SCHEMA_CHANGED));
+    let order = contract(&got, "schemas/order.schema.json");
+    assert_eq!(
+        hops(&order.consumers),
+        ["1 web/a.ts web/a.ts:1", "1 web/a.ts::check web/a.ts:6"]
+    );
+    assert_eq!(
+        order.consumers[1].method.as_deref(),
+        Some("tree-sitter/typescript@0.23.2:contract_literal")
+    );
+    // A changed symbol of the script lists the contract it names.
+    let changed = WEB.replace("validate(order)", "validate(order, 1)");
+    let got = run(
+        &[("schemas/order.schema.json", SCHEMA), ("web/a.ts", WEB)],
+        &[
+            ("schemas/order.schema.json", SCHEMA),
+            ("web/a.ts", &changed),
+        ],
+    );
+    assert_eq!(got.changed_symbols.len(), 1);
+    let load = symbol(&got, "web/a.ts::load");
+    assert!(load.contracts.is_empty(), "{:?}", load.contracts);
+    let changed = WEB.replace("return require", "return 1 + require");
+    let got = run(
+        &[("schemas/order.schema.json", SCHEMA), ("web/a.ts", WEB)],
+        &[
+            ("schemas/order.schema.json", SCHEMA),
+            ("web/a.ts", &changed),
+        ],
+    );
+    let check = symbol(&got, "web/a.ts::check");
+    assert_eq!(hops(&check.contracts), ["1 web/a.ts::check web/a.ts:6"]);
+    assert_eq!(check.contracts[0].consumes.id, "schemas/order.schema.json");
+}

@@ -826,3 +826,36 @@ fn a_changed_typescript_function_lists_its_callers_and_its_test_file() {
     assert_eq!(hops(&price.consumers), ["1 app.ts::total app.ts:3"]);
     assert_eq!(hops(&price.tests), ["1 lib.test.ts lib.test.ts:3"]);
 }
+
+#[test]
+fn a_change_on_a_line_shared_by_a_class_and_its_method_is_the_methods() {
+    let got = run(
+        &[("web/a.ts", "export class C { m() { return 1; } }\n")],
+        &[("web/a.ts", "export class C { m() { return 2; } }\n")],
+    );
+    assert_eq!(names(&got), ["web/a.ts::C::m"]);
+    // The class is its own symbol when the change is in it and not in a method.
+    let got = run(
+        &[("web/a.ts", "export class C {\n  x = 1;\n  m() {}\n}\n")],
+        &[("web/a.ts", "export class C {\n  x = 2;\n  m() {}\n}\n")],
+    );
+    assert_eq!(names(&got), ["web/a.ts::C"]);
+}
+
+#[test]
+fn a_rust_type_and_its_impl_method_on_one_line_are_both_changed() {
+    // `Id::get` is a sibling item of `Id`, not inside it.
+    let got = run(
+        &[(
+            "src/lib.rs",
+            "pub struct Id(u32); impl Id { pub fn get(&self) -> u32 { self.0 } }\n",
+        )],
+        &[(
+            "src/lib.rs",
+            "pub struct Id(u32); impl Id { pub fn get(&self) -> u32 { self.0 + 1 } }\n",
+        )],
+    );
+    let mut found = names(&got);
+    found.sort_unstable();
+    assert_eq!(found, ["src/lib.rs::Id", "src/lib.rs::Id::get"]);
+}

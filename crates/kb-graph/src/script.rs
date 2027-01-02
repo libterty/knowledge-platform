@@ -19,6 +19,27 @@
 //! name is bound or assigned elsewhere in the file is marked (`Def::cfg`) so that no call from
 //! another file reaches it. `with`, `eval` and globals that code adds to `globalThis` are not
 //! followed.
+//!
+//! A `catch (f)` and a `for (let|const f of|in ..)` bind `f` in a scope of their own, for the
+//! whole construct; a `var`, a function declaration or an assignment inside them still binds or
+//! assigns in the function around them, as the language hoists them.
+//!
+//! An event call whose first argument is one of Node's own event names (`SCRIPT_BUILTIN_EVENTS`)
+//! gives no claim, with one exception: `message`, the name a real cross-language event is given,
+//! is a claim when the call has no receiver, or is on a plain name that the file imports once
+//! from a relative specifier (a file of the tree) and nothing rebinds or assigns. Every other
+//! built-in name (`error`, `close`, `data`, ..) stays out even on such a name, because a pool,
+//! a client or a server that a file of the tree exports emits them too, and they would meet at
+//! one event node. Parameters, locals, `process`, `this.x`, longer chains and names imported
+//! from a package are dropped for `message` as well. This can miss a real event and never
+//! joins unrelated streams. The rule is decided in `finish`, when the names are known.
+//!
+//! A plain string that may name a contract file is kept as a literal, as in Rust: the specifier
+//! of an `import`, `export .. from`, `require` or `import()` when it is relative (a path from
+//! this file), the value of a `$ref` property (without its `#fragment`), and any other string.
+//! A `$ref` without a scheme is always a path from this file, and one with a scheme (`https:`,
+//! `urn:`) names an `$id`, as in a contract; it never names a file by its name or by a path from
+//! the root of the tree. Any other string is matched as in Rust.
 
 use crate::cache::Language;
 use crate::event::{
@@ -80,12 +101,28 @@ struct Ctx {
 struct Scope {
     parent: usize,
     names: HashSet<String>,
+    /// A `catch` or a declaring `for`: what is declared inside it (`var`, a function) is the
+    /// enclosing function's, so only the variable of the construct itself is bound here.
+    block: bool,
 }
 
 /// A call of a name in the event lists, waiting for `finish` to settle its callee.
 struct PendingEvent {
     role: EventRole,
     name: Option<String>,
+    /// The event name is one Node's own objects emit (`SCRIPT_BUILTIN_EVENTS`).
+    builtin: bool,
+    receiver: Receiver,
+}
+
+/// What an event method is called on.
+enum Receiver {
+    /// `emit(..)`: no receiver.
+    Bare,
+    /// `x.emit(..)` with a plain name for `x`.
+    Name(String),
+    /// `this.emit(..)`, `a.b.emit(..)`, `f().emit(..)`: nothing we can tell.
+    Other,
 }
 
 struct Walker<'s> {
@@ -102,6 +139,8 @@ struct Walker<'s> {
     events: HashMap<usize, PendingEvent>,
     /// The index of each name in `facts.callers`.
     caller_ids: HashMap<String, usize>,
+    /// The string node last read as a contract literal (a specifier, a `$ref`): not read twice.
+    handled: Option<usize>,
     /// The statement last counted by `declarator_count`, and its count.
     declarators: (usize, usize),
 }
@@ -159,6 +198,7 @@ impl<'s> Walker<'s> {
             call_scopes: Vec::new(),
             events: HashMap::new(),
             caller_ids: HashMap::new(),
+            handled: None,
             declarators: (usize::MAX, 0),
         }
     }
@@ -208,6 +248,7 @@ impl<'s> Walker<'s> {
         self.scopes.push(Scope {
             parent: here.scope,
             names: HashSet::new(),
+            block: false,
         });
         for field in ["parameters", "parameter"] {
             self.bind_in(scope, node.child_by_field_name(field));
@@ -274,11 +315,10 @@ impl<'s> Walker<'s> {
                 self.type_def(node);
                 None
             }
+            "catch_clause" | "for_in_statement" => Some(self.catch_or_for(node, ctx)),
             "enum_declaration"
             | "internal_module"
             | "module"
-            | "catch_clause"
-            | "for_in_statement"
             | "assignment_expression"
             | "augmented_assignment_expression"
             | "update_expression" => {
@@ -297,6 +337,10 @@ impl<'s> Walker<'s> {
                 self.call(node, ctx);
                 Some(ctx)
             }
+            "pair" | "string" | "template_string" => {
+                self.literal(node, ctx);
+                Some(ctx)
+            }
             // Types and `declare`d names bind nothing at run time.
             "ambient_declaration"
             | "function_signature"
@@ -307,6 +351,46 @@ impl<'s> Walker<'s> {
         }
     }
 
+    /// The field a `catch` or a `for (let|const ..)` binds its variable in; `None` for any other
+    /// node, and for `for (var ..)` and `for (f ..)`, which bind in the function or assign.
+    fn block_field(&self, node: Node) -> Option<&'static str> {
+        match node.kind() {
+            "catch_clause" => Some("parameter"),
+            "for_in_statement" => node
+                .child_by_field_name("kind")
+                .filter(|k| self.text(*k) != "var")
+                .map(|_| "left"),
+            _ => None,
+        }
+    }
+
+    /// A `catch` or a `for (x in|of ..)`: a scope of its own for a variable it declares, else
+    /// the names it binds or assigns in the function.
+    fn catch_or_for(&mut self, node: Node, ctx: usize) -> usize {
+        if let Some(field) = self.block_field(node) {
+            return self.block_scope(node, ctx, field);
+        }
+        self.binding(node, ctx);
+        ctx
+    }
+
+    /// The context of a `catch` or a `for (let ..)`: a scope of its own that binds what `field`
+    /// holds, for the whole construct.
+    fn block_scope(&mut self, node: Node, ctx: usize, field: &str) -> usize {
+        let here = self.ctx(ctx);
+        let scope = self.scopes.len();
+        self.scopes.push(Scope {
+            parent: here.scope,
+            names: HashSet::new(),
+            block: true,
+        });
+        self.bind_in(scope, node.child_by_field_name(field));
+        self.push(Ctx {
+            caller: here.caller,
+            scope,
+        })
+    }
+
     /// The names a declaration, a `catch`, a `for` or an assignment binds or assigns.
     fn binding(&mut self, node: Node, ctx: usize) {
         match node.kind() {
@@ -315,7 +399,6 @@ impl<'s> Walker<'s> {
                 self.bind(node.child_by_field_name("name"), ctx);
             }
             "internal_module" | "module" => self.bind(node.child_by_field_name("name"), ctx),
-            "catch_clause" => self.bind(node.child_by_field_name("parameter"), ctx),
             // `for (f of xs)` with no `let`, `const` or `var` assigns an existing name.
             "for_in_statement" if node.child_by_field_name("kind").is_none() => {
                 self.assign(node.child_by_field_name("left"), ctx);
@@ -459,7 +542,7 @@ impl<'s> Walker<'s> {
         let Some(func) = node.child_by_field_name("function") else {
             return;
         };
-        if self.module_request(node, func) {
+        if self.module_request(node, func, ctx) {
             return;
         }
         let Some(callee) = self.callee(func) else {
@@ -534,17 +617,30 @@ impl<'s> Walker<'s> {
             .then(|| script_literal_name(self.text(first)))
             .flatten()
             .map(str::to_owned);
-        // A built-in event name (`error`, `data`, ..) is no domain event.
-        if name
-            .as_deref()
-            .is_some_and(|n| SCRIPT_BUILTIN_EVENTS.contains(&n))
-        {
-            return;
-        }
         if name.is_none() && !script_dynamic_is_unknown(last) {
             return;
         }
-        self.events.insert(at, PendingEvent { role, name });
+        // A built-in event name (`error`, `data`, ..) is an event only on some receivers, which
+        // `finish` decides once it knows what the names are bound to.
+        let builtin = name
+            .as_deref()
+            .is_some_and(|n| SCRIPT_BUILTIN_EVENTS.contains(&n));
+        let receiver = match callee {
+            Callee::Path(segs) => match segs.as_slice() {
+                [object, _] => Receiver::Name(object.clone()),
+                _ => Receiver::Bare,
+            },
+            Callee::Member { .. } => Receiver::Other,
+        };
+        self.events.insert(
+            at,
+            PendingEvent {
+                role,
+                name,
+                builtin,
+                receiver,
+            },
+        );
     }
 
     /// `describe(..)`, `it(..)` and `test(..)` as a statement at the top of the file: a test

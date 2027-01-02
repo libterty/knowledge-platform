@@ -149,3 +149,43 @@ fn types_and_declare_bind_nothing_at_run_time() {
     let source = "interface I { f(cb: () => void): void }\ndeclare function g(cb: string): void;\nfunction over(cb: string): void;\nfunction over(cb: any) {}\nfunction cb() {}\nfunction h() { cb(); }\n";
     assert_eq!(callees(source), [path(&["cb"])]);
 }
+
+#[test]
+fn a_catch_or_loop_variable_binds_in_its_own_scope() {
+    for inside in [
+        "try { x(); } catch (f) { f(); }",
+        "for (const f of xs) { f(); }",
+        "for (let f in xs) { f(); }",
+        "for (const { f } of xs) f();",
+    ] {
+        let source = format!("function f() {{}}\nfunction g() {{ {inside} f(); }}\nf();\n");
+        let found = callees(&source);
+        // Inside: unknown. After the construct and at the top of the file: the function.
+        assert!(found.contains(&member("f")), "{inside}: {found:?}");
+        assert_eq!(
+            found.iter().filter(|c| **c == path(&["f"])).count(),
+            2,
+            "{inside}: {found:?}"
+        );
+        assert!(facts(&source).defs.iter().all(|d| !d.cfg), "{inside}");
+    }
+}
+
+#[test]
+fn a_var_in_a_loop_or_catch_still_binds_in_the_function() {
+    for inside in [
+        "for (var f of xs) {}",
+        "try {} catch (e) { var f = 1; }",
+        "try {} catch (e) { function f() {} }",
+        "for (const e of xs) { var f = 1; }",
+    ] {
+        let source = format!("function f() {{}}\nfunction g() {{ {inside} f(); }}\n");
+        assert_eq!(callees(&source), [member("f")], "{inside}");
+    }
+}
+
+#[test]
+fn a_catch_variable_does_not_hide_a_name_in_a_sibling_function() {
+    let source = "function f() {}\nfunction g() { try {} catch (f) {} }\nfunction h() { f(); }\n";
+    assert_eq!(callees(source), [path(&["f"])]);
+}

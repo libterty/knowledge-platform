@@ -866,14 +866,155 @@ fn a_script_that_the_caller_did_not_give_still_blocks_the_specifier() {
 }
 
 #[test]
-fn node_built_in_event_names_give_no_event_claims() {
-    let source = "function f(stream, bus) {\n  stream.on('error', h);\n  stream.once('data', h);\n  stream.addListener('close', h);\n  bus.emit('exit');\n  bus.on('message', h);\n  bus.on('order.created', h);\n  stream.on(name, h);\n  bus.emit(name);\n}\n";
-    let built = run(&[("a.js", source)]);
+fn only_message_is_an_event_on_a_bus_imported_from_the_tree() {
+    let source = "import { bus } from './bus';\nimport { socket } from 'ws';\nfunction f(stream) {\n  stream.on('error', h);\n  stream.once('data', h);\n  stream.addListener('close', h);\n  process.on('exit', h);\n  process.stdout.on('drain', h);\n  socket.on('message', h);\n  this.bus.emit('message');\n  bus.emit('exit');\n  bus.on('message', h);\n  bus.on('error', h);\n  bus.on('order.created', h);\n  stream.on(name, h);\n  bus.emit(name);\n  emit('finish');\n  emit('message');\n  stream.on('message', h);\n}\n";
+    let built = run(&[("a.js", source), ("bus.js", "export const bus = 1;\n")]);
     assert_eq!(
         events(&built, "a.js"),
         [
-            "publishes symbol:a.js::f -> name:emit Unknown 9-9",
-            "subscribes symbol:a.js::f -> event:event:order.created Inferred 7-7",
+            "publishes symbol:a.js::f -> event:event:message Inferred 18-18",
+            "publishes symbol:a.js::f -> name:emit Unknown 16-16",
+            "subscribes symbol:a.js::f -> event:event:message Inferred 12-12",
+            "subscribes symbol:a.js::f -> event:event:order.created Inferred 14-14",
         ]
+    );
+}
+
+#[test]
+fn a_stream_name_on_an_imported_object_is_no_event() {
+    // `./db` may export a pool, a client or a server: `error` and `close` are theirs.
+    let source =
+        "import { db } from './db';\ndb.on('error', h);\ndb.on('close', h);\ndb.emit('end');\n";
+    let built = run(&[("a.js", source), ("db.js", "export const db = 1;\n")]);
+    assert_eq!(events(&built, "a.js"), Vec::<String>::new());
+}
+
+#[test]
+fn a_built_in_event_name_on_an_imported_name_that_code_rebinds_is_no_event() {
+    let shadowed = "import { bus } from './bus';\nfunction f(bus) { bus.on('message', h); }\n";
+    let twice =
+        "import { bus } from './bus';\nimport { bus } from './other';\nbus.on('message', h);\n";
+    let assigned = "import { bus } from './bus';\nbus = 1;\nbus.on('message', h);\n";
+    for source in [shadowed, twice, assigned] {
+        let built = run(&[("a.js", source)]);
+        assert_eq!(events(&built, "a.js"), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_rust_publisher_and_a_script_subscriber_meet_at_a_built_in_event_name() {
+    let rust = "pub fn send(bus: Bus) {\n    bus.publish(\"message\");\n}\n";
+    let script = "import { bus } from './bus';\nbus.on('message', () => {});\n";
+    let built = run(&[("src/lib.rs", rust), ("web/a.ts", script)]);
+    assert_eq!(
+        events(&built, "src/lib.rs"),
+        ["publishes symbol:src/lib.rs::send -> event:event:message Inferred 2-2"]
+    );
+    assert_eq!(
+        events(&built, "web/a.ts"),
+        ["subscribes file:web/a.ts -> event:event:message Inferred 2-2"]
+    );
+}
+
+const ORDER_SCHEMA: (&str, &str) = (
+    "schemas/order.schema.json",
+    "{\n  \"$id\": \"https://example.invalid/order\",\n  \"type\": \"object\"\n}\n",
+);
+
+fn references(build: &Build, path: &str) -> Vec<String> {
+    claims(build, path, &["references"])
+}
+
+#[test]
+fn an_import_a_require_and_a_ref_or_path_literal_reach_the_contract() {
+    let source = "import order from '../schemas/order.schema.json';\nconst again = require('../schemas/order.schema.json');\nfunction load() {\n  read('schemas/order.schema.json');\n  const a = { $ref: '../schemas/order.schema.json#/defs/x' };\n  const b = { \"$ref\": 'https://example.invalid/order' };\n  return import('../schemas/order.schema.json');\n}\nexport { x } from '../schemas/order.schema.json';\n";
+    let built = run(&[ORDER_SCHEMA, ("web/a.ts", source)]);
+    let to = "-> file:schemas/order.schema.json Inferred";
+    assert_eq!(
+        references(&built, "web/a.ts"),
+        [
+            format!("references file:web/a.ts {to} 1-1"),
+            format!("references file:web/a.ts {to} 2-2"),
+            format!("references file:web/a.ts {to} 9-9"),
+            format!("references symbol:web/a.ts::load {to} 4-4"),
+            format!("references symbol:web/a.ts::load {to} 5-5"),
+            format!("references symbol:web/a.ts::load {to} 6-6"),
+            format!("references symbol:web/a.ts::load {to} 7-7"),
+        ]
+    );
+    assert_eq!(
+        methods(&built, "web/a.ts", &["references"])[0],
+        "tree-sitter/typescript@0.23.2:contract_literal"
+    );
+}
+
+#[test]
+fn a_literal_that_does_not_name_a_contract_of_the_tree_gives_no_reference() {
+    let source = "import a from 'order.schema.json';\nimport b from './missing.schema.json';\nimport c from '../schemas/order.schema.json\\u0041';\nconst d = require(`../schemas/${name}.schema.json`);\nconst e = '../schemas/order.schema.json';\nconst f = { $ref: '#/defs/x' };\nconst g = { other: './order.schema.json#/x' };\ntype T = 'schemas/order.schema.json';\n";
+    let built = run(&[ORDER_SCHEMA, ("web/a.ts", source)]);
+    assert_eq!(references(&built, "web/a.ts"), Vec::<String>::new());
+}
+
+#[test]
+fn a_javascript_file_and_a_file_name_literal_reach_the_contract_too() {
+    let built = run(&[
+        ORDER_SCHEMA,
+        ("a.js", "const x = load('order.schema.json');\n"),
+        (
+            "src/b.js",
+            "const s = require('../schemas/order.schema.json');\n",
+        ),
+    ]);
+    assert_eq!(
+        references(&built, "a.js"),
+        ["references file:a.js -> file:schemas/order.schema.json Inferred 1-1"]
+    );
+    assert_eq!(
+        references(&built, "src/b.js"),
+        ["references file:src/b.js -> file:schemas/order.schema.json Inferred 1-1"]
+    );
+}
+
+fn reference_targets(build: &Build, path: &str) -> Vec<String> {
+    references(build, path)
+        .iter()
+        .filter_map(|l| l.split("-> file:").nth(1))
+        .map(|t| t.split(' ').next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_scheme_less_ref_is_a_path_from_its_own_file() {
+    let source = "const a = { $ref: 'schemas/order.schema.json' };\n";
+    let root = ORDER_SCHEMA;
+    let near = (
+        "packages/web/schemas/order.schema.json",
+        "{\"type\": \"object\"}\n",
+    );
+    // Two schemas of the same name: the one next to the file.
+    let built = run(&[root, near, ("packages/web/a.ts", source)]);
+    assert_eq!(
+        reference_targets(&built, "packages/web/a.ts"),
+        ["packages/web/schemas/order.schema.json"]
+    );
+    // Only the one at the root of the tree: not a path from the file, and no guess.
+    let built = run(&[root, ("packages/web/a.ts", source)]);
+    assert_eq!(
+        references(&built, "packages/web/a.ts"),
+        Vec::<String>::new()
+    );
+    // Nor is a bare file name guessed for a `$ref`.
+    let bare = "const a = { $ref: 'order.schema.json' };\n";
+    let built = run(&[root, ("packages/web/a.ts", bare)]);
+    assert_eq!(
+        references(&built, "packages/web/a.ts"),
+        Vec::<String>::new()
+    );
+    // A `$ref` with a scheme names an `$id`.
+    let by_id = "const a = { $ref: 'https://example.invalid/order#/x' };\n";
+    let built = run(&[root, near, ("packages/web/a.ts", by_id)]);
+    assert_eq!(
+        reference_targets(&built, "packages/web/a.ts"),
+        ["schemas/order.schema.json"]
     );
 }
