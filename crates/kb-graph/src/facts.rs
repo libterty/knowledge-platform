@@ -109,8 +109,9 @@ pub struct Call {
     pub fn_id: Option<usize>,
     /// The type of the enclosing `impl` when `Self` is that one local type; never for a trait.
     pub impl_type: Option<String>,
-    /// The enclosing definition; `None` outside any function.
-    pub caller: Option<String>,
+    /// The enclosing definition, as an index into [`FileFacts::callers`]; `None` outside any
+    /// function. The name is kept once per definition, not once per call.
+    pub caller: Option<usize>,
     pub callee: Callee,
     pub lines: Lines,
 }
@@ -187,7 +188,7 @@ pub struct FileFacts {
     pub calls: Vec<Call>,
     pub events: Vec<EventSite>,
     pub literals: Vec<Literal>,
-    /// The distinct qualified names of the definitions that hold a literal.
+    /// The distinct qualified names of the definitions that hold a call or a literal.
     pub callers: Vec<String>,
     /// Set for a JSON file, whose facts have nothing else: the language in the cache key says
     /// which parser made them.
@@ -196,7 +197,7 @@ pub struct FileFacts {
 
 /// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
 /// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
-pub const FACTS_SCHEMA: u32 = 5;
+pub const FACTS_SCHEMA: u32 = 6;
 
 impl FileFacts {
     /// Whether facts read back from a cache could have come from parsing `source`: every line
@@ -212,11 +213,12 @@ impl FileFacts {
         let max_text = source.len().saturating_mul(2).saturating_add(64);
         let short = |text: &String| text.len() <= max_text;
         let path = |parts: &Vec<String>| parts.len() <= max_items && parts.iter().all(short);
+        let callers = self.callers.len();
         let call_ok = |c: &Call| {
             ok(&c.lines)
                 && path(&c.scope)
                 && c.impl_type.as_ref().is_none_or(short)
-                && c.caller.as_ref().is_none_or(short)
+                && c.caller.is_none_or(|id| id < callers)
                 && match &c.callee {
                     Callee::Path(parts) => path(parts),
                     Callee::Member { name } => short(name),

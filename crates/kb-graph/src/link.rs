@@ -370,7 +370,7 @@ impl<'a> Index<'a> {
             if called.resolution == Resolution::Resolved {
                 continue;
             }
-            let from = match &call.caller {
+            let from = match call.caller.and_then(|id| info.facts.callers.get(id)) {
                 Some(qname) => node_ref("symbol", &format!("{}::{qname}", info.path)),
                 None => node_ref("file", info.path),
             };
@@ -430,7 +430,7 @@ impl<'a> Index<'a> {
                 fn_id: call.fn_id,
                 impl_type: call.impl_type.as_deref(),
             };
-            let from = match &call.caller {
+            let from = match call.caller.and_then(|id| info.facts.callers.get(id)) {
                 Some(qname) => node_ref("symbol", &format!("{}::{qname}", info.path)),
                 None => file(),
             };
