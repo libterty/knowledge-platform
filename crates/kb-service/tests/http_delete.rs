@@ -732,3 +732,60 @@ async fn a_retrieved_at_more_than_a_minute_ahead_is_refused_and_a_few_seconds_is
     assert_eq!(status, StatusCode::OK, "{body}");
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn resending_a_delete_purges_covered_evidence_an_older_binary_stored_live() {
+    // A kb-api older than 0012 ignores delete rows and stores a late older write live. The resend
+    // adds no row for the repeat but still walks what the existing row covers.
+    let w = world().await;
+    send_ok(&w, &ingest_request(&[item("42", "3", 300)])).await;
+    send_ok(&w, &with_deletes(&[], &[delete("42", 200)])).await;
+    let east: i64 = sqlx::query_scalar(
+        "SELECT binding_id FROM source_bindings WHERE binding_key = 'tracker-east'",
+    )
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap();
+    // The old binary's write: retrieved two hours ago, so the delete covers it, yet not revoked.
+    let stray = w.db.put_evidence(east, "42", "stale body").await;
+    assert_eq!(visible(&w, &json!({})).await, [pair("42", "1")]);
+    let ledger = count(
+        &w,
+        "SELECT count(*) FROM revocations WHERE target = 'delete'",
+    )
+    .await;
+    let epoch = count(&w, "SELECT policy_epoch FROM repositories").await;
+
+    let body = send_ok(&w, &with_deletes(&[], &[delete("42", 200)])).await;
+    assert_eq!(body["deletes"], json!([{"status": "deleted"}]));
+    assert!(visible(&w, &json!({})).await.is_empty());
+    let revoked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM revoked_evidence WHERE evidence_id = $1")
+            .bind(&stray)
+            .fetch_one(&w.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(revoked, 1);
+    drain(&w).await;
+    assert_eq!(left_of(&w, "42").await, [0, 0, 0, 0, 0]);
+    // The repeat took an epoch, with a ledger row of the same time; the next resend changes nothing.
+    assert_eq!(
+        count(&w, "SELECT policy_epoch FROM repositories").await,
+        epoch + 1
+    );
+    assert_eq!(
+        count(
+            &w,
+            "SELECT count(*) FROM revocations WHERE target = 'delete'"
+        )
+        .await,
+        ledger + 1
+    );
+    let again = send_ok(&w, &with_deletes(&[], &[delete("42", 200)])).await;
+    assert_eq!(again["deletes"], json!([{"status": "unchanged"}]));
+    assert_eq!(
+        count(&w, "SELECT policy_epoch FROM repositories").await,
+        epoch + 1
+    );
+    w.db.finish().await;
+}
