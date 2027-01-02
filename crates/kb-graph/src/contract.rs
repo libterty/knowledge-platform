@@ -464,5 +464,5 @@ mod tests {
     }
 
     const PINNED_LISTS_HASH: &str =
-        "d17e7c64640f182e7111fd6005eb5b7b74eb6ef3a9f8bb33c83c8f5f616060c0";
+        "409e144c421321dfe95e22f54e4b2534669f9a3ba2f3ac3f1b2dc63fcfb068e0";
 }

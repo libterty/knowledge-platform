@@ -1,5 +1,6 @@
 //! Builds one `RelationClaim` and gives claims their sort order.
 
+use crate::cache::Language;
 use crate::facts::Lines;
 use kb_contract::{
     CodeRevision, Location, NodeRef, NonEmpty, RelationClaim, RelationMethod, Resolution,
@@ -24,17 +25,16 @@ pub mod rule {
     pub const CONTRACT_REF: &str = "contract_ref";
 }
 
-/// `tree-sitter/rust@<grammar version>:<rule>`, for example `tree-sitter/rust@0.24.2:use_alias`;
-/// the rule found in JSON has its own method, `json/schema:contract_ref`.
-pub fn method_of(rule: &str) -> Option<RelationMethod> {
+/// `tree-sitter/<language>@<grammar version>:<rule>`, for example
+/// `tree-sitter/rust@0.24.2:use_alias` or `tree-sitter/typescript@0.23.2:same_module`, by the
+/// language of the file at `path`; the rule found in JSON has its own method,
+/// `json/schema:contract_ref`.
+pub fn method_of(path: &str, rule: &str) -> Option<RelationMethod> {
     if rule == rule::CONTRACT_REF {
         return RelationMethod::parse(&format!("json/schema:{rule}")).ok();
     }
-    let version = crate::GRAMMAR_VERSION
-        .rsplit(' ')
-        .next()
-        .unwrap_or_default();
-    RelationMethod::parse(&format!("tree-sitter/rust@{version}:{rule}")).ok()
+    let prefix = Language::of(path)?.method_prefix()?;
+    RelationMethod::parse(&format!("{prefix}:{rule}")).ok()
 }
 
 pub const CONFIDENCE_RESOLVED: f64 = 1.0;
@@ -131,7 +131,7 @@ pub fn make_claim(
             Resolution::Inferred => CONFIDENCE_INFERRED,
             Resolution::Unknown => CONFIDENCE_UNKNOWN,
         },
-        method: method_of(to.rule),
+        method: method_of(path, to.rule),
     })
 }
 

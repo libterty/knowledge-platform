@@ -57,7 +57,7 @@ pub struct Skipped {
     /// JSON files over [`MAX_CONTENT_BYTES`] that are not named `*.schema.json`
     /// (`package-lock.json`). Not gaps either.
     pub large_plain_json: Vec<String>,
-    /// Regular files that are neither Rust nor JSON. No other language is built yet.
+    /// Regular files that are neither Rust, JavaScript, TypeScript nor JSON. No other language is built yet.
     pub other_language: usize,
 }
 
@@ -368,7 +368,7 @@ fn check_sizes(
         if total > max_total_bytes {
             return Err(Error::new(
                 at,
-                format!("the Rust and JSON files total over {max_total_bytes} bytes, the limit"),
+                format!("the source files total over {max_total_bytes} bytes, the limit"),
             ));
         }
     }

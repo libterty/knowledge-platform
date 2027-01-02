@@ -267,14 +267,16 @@ impl<'a> View<'a> {
         self.ranges(path).iter().any(|r| r.overlaps(range))
     }
 
-    /// Test code by path (a `tests` directory, a file named `tests.rs`) or by lines (inside a
-    /// `#[test]` or `#[cfg(test)]` item).
+    /// Test code by path (a `tests` or `__tests__` directory, a file named `tests.rs`, a script
+    /// named `x.test.ts` or `x.spec.js`) or by lines (inside a `#[test]` or `#[cfg(test)]` item,
+    /// or a `describe`, `it` or `test` block at the top of a script).
     pub(super) fn is_test(&self, path: &str, range: LineRange) -> bool {
         let mut parts = path.split('/');
         let file = parts.next_back().unwrap_or_default();
-        let in_dir = parts.any(|part| part == "tests");
+        let in_dir = parts.any(|part| matches!(part, "tests" | "__tests__"));
         in_dir
             || file == "tests.rs"
+            || is_script_test_name(file)
             || self
                 .build
                 .shapes
@@ -396,4 +398,14 @@ impl<'a> View<'a> {
             touched_by_diff: self.touched(at.path.as_str(), range),
         })
     }
+}
+
+/// `x.test.ts`, `x.spec.js`: a test file by the name the common runners look for.
+fn is_script_test_name(file: &str) -> bool {
+    let mut parts = file.rsplit('.');
+    let extension = parts.next().unwrap_or_default();
+    let marker = parts.next().unwrap_or_default();
+    parts.next().is_some()
+        && matches!(marker, "test" | "spec")
+        && matches!(extension, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx")
 }

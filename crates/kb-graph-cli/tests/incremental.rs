@@ -233,6 +233,66 @@ fn a_warm_incremental_build_writes_the_bytes_of_a_cold_build() {
     assert!(cold.cache.is_none());
 }
 
+/// A Rust publisher and a TypeScript subscriber of one literal event, and TypeScript that
+/// imports TypeScript, JavaScript and TSX.
+const MIXED_1: [(&str, &str); 6] = [
+    (
+        "src/lib.rs",
+        "pub fn pay(bus: Bus) {\n    bus.publish(\"order.paid\");\n}\n",
+    ),
+    (
+        "web/ui.ts",
+        "import { render } from './render';\nexport function boot(bus: Bus) {\n  bus.on('order.paid', render);\n  render();\n}\n",
+    ),
+    ("web/render.ts", "export function render() {}\n"),
+    ("web/view.tsx", "export const View = () => <b />;\n"),
+    ("web/old.js", "export function gone() {}\n"),
+    ("package.json", "{\"name\": \"x\"}\n"),
+];
+
+#[test]
+fn a_warm_build_over_rust_and_typescript_writes_the_bytes_of_a_cold_build() {
+    let fixture = Fixture::new();
+    for (path, text) in MIXED_1 {
+        fixture.write(path, text);
+    }
+    let first = fixture.commit();
+    // A rename with the same bytes, a modification, a delete and an add, across languages.
+    fixture.git(&["mv", "web/render.ts", "web/draw.ts"]);
+    fixture.git(&["rm", "-q", "web/old.js"]);
+    fixture.write(
+        "web/ui.ts",
+        "import { render } from './draw';\nexport function boot(bus: Bus) {\n  bus.on('order.paid', render);\n  render();\n  bus.emit('ui.ready');\n}\n",
+    );
+    fixture.write("web/extra.mjs", "export function extra() {}\n");
+    let second = fixture.commit();
+
+    let seeded = run(&fixture.cached(&first, "one", None)).expect("first build");
+    assert_eq!(seeded.build.report.parsed, 6);
+    let warm = run(&fixture.cached(&second, "warm", Some(&first))).expect("warm");
+    let cold = run(&fixture.options(&second, "cold")).expect("cold");
+
+    assert_eq!(warm.update.mode, Mode::Incremental);
+    assert_eq!(bytes_of(&warm), bytes_of(&cold));
+    assert_eq!(warm.claims, cold.claims);
+    let text = String::from_utf8(bytes_of(&warm).concat()).expect("utf8");
+    for wanted in [
+        "\"event:order.paid\"",
+        "\"event:ui.ready\"",
+        "web/draw.ts::render",
+        "tree-sitter/typescript@0.23.2:use_alias",
+        "tree-sitter/javascript@0.25.0:define",
+        "tree-sitter/rust@0.24.2:event_literal",
+    ] {
+        assert!(text.contains(wanted), "{wanted} is not in the output");
+    }
+    // draw.ts has the bytes render.ts had; lib.rs, view.tsx and package.json did not change.
+    let stats = warm.cache.clone().expect("cache stats");
+    assert_eq!((stats.hits, stats.misses), (4, 2));
+    assert_eq!(warm.build.report.parsed, 2);
+    assert_eq!(cold.build.report.parsed, 6);
+}
+
 #[test]
 fn a_warm_build_with_contracts_writes_the_bytes_of_a_cold_build_and_reuses_their_parse() {
     let (fixture, _) = Fixture::first();

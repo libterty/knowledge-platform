@@ -66,7 +66,7 @@ fn gaps(base: &Commit, head: &Commit) -> Vec<Gap> {
             found.push(Gap {
                 path: path.clone(),
                 side: None,
-                reason: "changed, but only Rust files and JSON contracts are traced".to_owned(),
+                reason: "changed, but only Rust, JavaScript and TypeScript files and JSON contracts are traced".to_owned(),
             });
             continue;
         }

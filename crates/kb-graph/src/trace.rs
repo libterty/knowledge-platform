@@ -10,8 +10,9 @@
 //!   edge with its call site (path, lines, revision) and its detection method. `touched_by_diff`
 //!   marks a call site on a changed line, so the reader can tell a consumer the diff also edited
 //!   from one it left alone.
-//! - Tests: a hop whose call site is under a `tests` directory, in a file called `tests.rs`, or
-//!   inside a `#[test]` or `#[cfg(test)]` item goes to `tests` instead of `consumers`. It is still
+//! - Tests: a hop whose call site is under a `tests` or `__tests__` directory, in a file called
+//!   `tests.rs` or named `x.test.ts` or `x.spec.js`, inside a `#[test]` or `#[cfg(test)]` item, or
+//!   inside a `describe`, `it` or `test` block at the top of a script goes to `tests` instead of `consumers`. It is still
 //!   followed, so a helper used by tests shows the tests behind it.
 //! - Files: incoming resolved `imports` of a changed file's module, followed the same way. An
 //!   import names a file, not an item, so a hop here says "depends on this file", not "uses the
@@ -37,7 +38,7 @@
 //!   base. Each hop is an inferred `references` edge, one hop, not followed further. A JSON file
 //!   that is not a contract is not traced and is no gap.
 //!
-//! Only Rust files and contract files are traced. Limits: `max_depth` hops, and `max_hops` hops
+//! Only Rust, JavaScript and TypeScript files and contract files are traced. Limits: `max_depth` hops, and `max_hops` hops
 //! in all (consumers, tests, importers, contracts and possible consumers together); past either
 //! the output says so (`depth_limited`, `truncated`). Output is sorted, so one input gives one
 //! document.

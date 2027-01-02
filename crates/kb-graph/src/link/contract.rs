@@ -21,12 +21,12 @@ pub(super) struct Contracts<'a> {
     by_id: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
-fn dir_of(path: &str) -> &str {
+pub(super) fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// `rel` against `dir`, with `.` and `..` folded. `None` when it is absolute or leaves the tree.
-fn resolve(dir: &str, rel: &str) -> Option<String> {
+pub(super) fn resolve(dir: &str, rel: &str) -> Option<String> {
     if rel.is_empty() || rel.starts_with('/') {
         return None;
     }

@@ -736,3 +736,49 @@ fn many_call_sites_of_one_popular_event_stay_within_the_budget() {
         symbol(&again, "src/pubs.rs::create").consumers
     );
 }
+
+const WEB_SUB: &str = "export function wire(bus: Bus) {\n  bus.on('order.created', () => {});\n}\n";
+const WEB_SUB_CHANGED: &str =
+    "export function wire(bus: Bus) {\n  const x = 1;\n  bus.on('order.created', () => {});\n}\n";
+
+#[test]
+fn a_changed_rust_publisher_lists_the_typescript_subscriber_of_its_event() {
+    let base = [("src/lib.rs", PUB), ("web/wire.ts", WEB_SUB)];
+    let head = [("src/lib.rs", PUB_CHANGED), ("web/wire.ts", WEB_SUB)];
+    let got = run(&base, &head);
+    let create = symbol(&got, "src/lib.rs::create");
+    assert_eq!(
+        hops(&create.consumers),
+        ["1 web/wire.ts::wire web/wire.ts:2"]
+    );
+    assert_eq!(create.consumers[0].relation, "subscribes");
+    assert_eq!(create.consumers[0].resolution, "inferred");
+}
+
+#[test]
+fn a_changed_typescript_subscriber_lists_the_rust_publisher_of_its_event() {
+    let base = [("src/lib.rs", PUB), ("web/wire.ts", WEB_SUB)];
+    let head = [("src/lib.rs", PUB), ("web/wire.ts", WEB_SUB_CHANGED)];
+    let got = run(&base, &head);
+    let wire = symbol(&got, "web/wire.ts::wire");
+    assert_eq!(hops(&wire.consumers), ["1 src/lib.rs::create src/lib.rs:2"]);
+    assert_eq!(wire.consumers[0].relation, "publishes");
+}
+
+#[test]
+fn a_changed_typescript_function_lists_its_callers_and_its_test_file() {
+    let lib = "export function price() {\n  return 1;\n}\n";
+    let lib_changed = "export function price() {\n  return 2;\n}\n";
+    let app = "import { price } from './lib';\nexport function total() {\n  return price();\n}\n";
+    let spec = "import { price } from './lib';\ndescribe('price', () => {\n  it('is one', () => { price(); });\n});\n";
+    let base = [("lib.ts", lib), ("app.ts", app), ("lib.test.ts", spec)];
+    let head = [
+        ("lib.ts", lib_changed),
+        ("app.ts", app),
+        ("lib.test.ts", spec),
+    ];
+    let got = run(&base, &head);
+    let price = symbol(&got, "lib.ts::price");
+    assert_eq!(hops(&price.consumers), ["1 app.ts::total app.ts:3"]);
+    assert_eq!(hops(&price.tests), ["1 lib.test.ts lib.test.ts:3"]);
+}

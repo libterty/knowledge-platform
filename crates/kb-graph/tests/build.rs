@@ -568,7 +568,7 @@ fn the_method_carries_the_grammar_version_and_stays_a_valid_contract_method() {
 }
 
 #[test]
-fn changing_the_grammar_config_or_depth_version_reuses_nothing() {
+fn changing_the_config_or_depth_version_reuses_nothing() {
     let base = Config::default();
     let mut cache = ParseCache::default();
     let files = [("src/lib.rs", "fn a() {}\n"), ("src/b.rs", "fn b() {}\n")];
@@ -576,13 +576,11 @@ fn changing_the_grammar_config_or_depth_version_reuses_nothing() {
     assert_eq!(build(&tree, &base, &mut cache).report.reused, 0);
     assert_eq!(build(&tree, &base, &mut cache).report.reused, 2);
 
-    let mut grammar = base.clone();
-    grammar.grammar_version.push_str("+next");
     let mut config = base.clone();
     config.config_version += 1;
     let mut depth = base.clone();
     depth.limits.max_depth -= 1;
-    for changed in [grammar, config, depth] {
+    for changed in [config, depth] {
         let report = build(&tree, &changed, &mut cache).report;
         assert_eq!((report.parsed, report.reused), (2, 0));
     }

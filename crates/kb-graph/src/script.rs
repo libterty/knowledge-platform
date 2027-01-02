@@ -1,0 +1,533 @@
+//! Facts of one JavaScript or TypeScript file. Like the Rust facts they depend on the bytes alone,
+//! never on the path or on other files, so they can be cached by content. Resolution against the
+//! rest of the tree is `link/script.rs`.
+//!
+//! The walker records top-level functions (`function f`, `const f = () => ..`, `export default
+//! function f`), classes with their methods (`Class::method`), and enums, interfaces and type
+//! aliases as definitions. Anything nested in a function, and every anonymous function, is part
+//! of its enclosing definition: its calls count for that definition, and what it binds hides
+//! names from calls inside it.
+//!
+//! A call is a name (`f()`), or a member of a plain identifier (`ns.f()`), or any other member
+//! (`a.b.f()`, `this.f()`, `f?.()`): only the last name is kept, and the claim is unknown.
+//! `new X()`, `super()`, computed members and calls of calls are not calls we follow.
+//!
+//! A name can only be followed when it is bound exactly once at module level (one function or
+//! one import) and nothing else in the file binds or assigns it: a parameter, a `let` or `const`,
+//! a class, an enum, a `catch` or `for` variable, a nested declaration, an assignment. A call of
+//! a name that something in scope rebinds is a call of an unknown callee, and a definition whose
+//! name is bound or assigned elsewhere in the file is marked (`Def::cfg`) so that no call from
+//! another file reaches it. `with`, `eval` and globals that code adds to `globalThis` are not
+//! followed.
+
+use crate::cache::Language;
+use crate::event::{script_dynamic_is_unknown, script_literal_name, script_role_of};
+use crate::facts::{Call, Callee, Def, DefKind, EventRole, FileFacts, Lines, Origin, ScriptFacts};
+use crate::parse::{Limits, ParseFailure, parse_with};
+use crate::rust::line;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use tree_sitter::Node;
+
+mod imports;
+mod names;
+#[cfg(test)]
+mod tests;
+
+/// The calls that open a test: a statement at the top of a file is test code, with what is inside.
+const TEST_BLOCKS: &[&str] = &["describe", "it", "test"];
+
+/// # Errors
+/// A [`ParseFailure`] when the file has a syntax error, is too deep, or takes too long.
+pub fn extract(
+    source: &str,
+    language: Language,
+    limits: &Limits,
+) -> Result<FileFacts, ParseFailure> {
+    let grammar: tree_sitter::Language = match language {
+        Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+        Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        _ => tree_sitter_typescript::LANGUAGE_TSX.into(),
+    };
+    let tree = parse_with(source, &grammar, limits)?;
+    let mut walker = Walker::new(source.as_bytes());
+    let mut stack = vec![(tree.root_node(), 0_usize, 0_usize)];
+    while let Some((node, ctx, depth)) = stack.pop() {
+        if depth > limits.max_depth {
+            return Err(ParseFailure::TooDeep);
+        }
+        if let Some(inner) = walker.visit(node, ctx) {
+            let mut cursor = node.walk();
+            let children: Vec<Node> = node.children(&mut cursor).collect();
+            stack.extend(children.into_iter().rev().map(|c| (c, inner, depth + 1)));
+        }
+    }
+    Ok(walker.finish())
+}
+
+#[derive(Clone, Default)]
+struct Ctx {
+    /// The definition the code is in; `None` outside any.
+    caller: Option<String>,
+    /// Index in `Walker::scopes`.
+    scope: usize,
+}
+
+/// The names one function binds, and the scope around it. Scope 0 is the module.
+#[derive(Default)]
+struct Scope {
+    parent: usize,
+    names: HashSet<String>,
+}
+
+/// A call of a name in the event lists, waiting for `finish` to settle its callee.
+struct PendingEvent {
+    role: EventRole,
+    name: Option<String>,
+}
+
+struct Walker<'s> {
+    src: &'s [u8],
+    facts: FileFacts,
+    script: ScriptFacts,
+    ctxs: Vec<Ctx>,
+    scopes: Vec<Scope>,
+    /// Names assigned anywhere (`f = ..`, `f++`, `[f] = ..`): no call reaches them for sure.
+    assigned: HashSet<String>,
+    /// The scope of each call of `facts.calls`, same order.
+    call_scopes: Vec<usize>,
+    /// By index of the call in `facts.calls`.
+    events: HashMap<usize, PendingEvent>,
+    /// The index of each name in `facts.callers`.
+    caller_ids: HashMap<String, usize>,
+}
+
+fn lines_of(node: Node) -> Lines {
+    Lines {
+        start: line(node.start_position().row),
+        end: line(node.end_position().row),
+    }
+}
+
+/// First line of the item with the comments right above it.
+fn lead_line(node: Node) -> NonZeroU32 {
+    let mut first = node.start_position().row;
+    let mut prev = node.prev_sibling();
+    while let Some(p) = prev {
+        if p.kind() != "comment" || p.end_position().row.saturating_add(1) < first {
+            break;
+        }
+        first = p.start_position().row;
+        prev = p.prev_sibling();
+    }
+    line(first)
+}
+
+/// The statement a top-level declaration is: the node itself, or the `export` around it. `None`
+/// for anything nested, inside a block, a namespace or a `declare`.
+fn top_statement(node: Node) -> Option<Node> {
+    let parent = node.parent()?;
+    match parent.kind() {
+        "program" => Some(node),
+        "export_statement" if parent.parent().is_some_and(|g| g.kind() == "program") => {
+            Some(parent)
+        }
+        _ => None,
+    }
+}
+
+fn is_function_value(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "arrow_function" | "function_expression" | "function" | "generator_function"
+    )
+}
+
+impl<'s> Walker<'s> {
+    fn new(src: &'s [u8]) -> Self {
+        Self {
+            src,
+            facts: FileFacts::default(),
+            script: ScriptFacts::default(),
+            ctxs: vec![Ctx::default()],
+            scopes: vec![Scope::default()],
+            assigned: HashSet::new(),
+            call_scopes: Vec::new(),
+            events: HashMap::new(),
+            caller_ids: HashMap::new(),
+        }
+    }
+
+    fn text(&self, node: Node) -> &str {
+        node.utf8_text(self.src).unwrap_or_default()
+    }
+
+    fn field_text(&self, node: Node, field: &str) -> Option<String> {
+        node.child_by_field_name(field)
+            .map(|n| self.text(n).to_owned())
+    }
+
+    fn ctx(&self, at: usize) -> Ctx {
+        self.ctxs.get(at).cloned().unwrap_or_default()
+    }
+
+    fn push(&mut self, ctx: Ctx) -> usize {
+        self.ctxs.push(ctx);
+        self.ctxs.len() - 1
+    }
+
+    /// The context of the body of a function-like node: a scope of its own, the same caller
+    /// unless `caller` names a definition.
+    fn enter(&mut self, node: Node, ctx: usize, caller: Option<String>) -> usize {
+        let here = self.ctx(ctx);
+        let scope = self.scopes.len();
+        self.scopes.push(Scope {
+            parent: here.scope,
+            names: HashSet::new(),
+        });
+        for field in ["parameters", "parameter"] {
+            self.bind_in(scope, node.child_by_field_name(field));
+        }
+        // A function expression's own name is bound inside it; a method's name is a property.
+        if is_function_value(node) {
+            self.bind_in(scope, node.child_by_field_name("name"));
+        }
+        self.push(Ctx {
+            caller: caller.or(here.caller),
+            scope,
+        })
+    }
+
+    /// The index in `facts.callers` of the definition `ctx` is in, adding the name the first
+    /// time; `None` outside any. The name is kept once per file, not once per site.
+    fn caller_id(&mut self, ctx: usize) -> Option<usize> {
+        let name = self.ctxs.get(ctx)?.caller.as_deref()?;
+        if let Some(&id) = self.caller_ids.get(name) {
+            return Some(id);
+        }
+        let id = self.facts.callers.len();
+        self.facts.callers.push(name.to_owned());
+        self.caller_ids.insert(name.to_owned(), id);
+        Some(id)
+    }
+
+    fn define(&mut self, qname: String, kind: DefKind, origin: Origin, lines: Lines, lead: Node) {
+        self.facts.defs.push(Def {
+            qname,
+            kind,
+            origin,
+            cfg: false,
+            lines,
+            lead: lead_line(lead),
+        });
+    }
+
+    /// The context the children are walked in, or `None` to skip them.
+    fn visit(&mut self, node: Node, ctx: usize) -> Option<usize> {
+        match node.kind() {
+            "function_declaration" | "generator_function_declaration" => {
+                Some(self.function(node, ctx))
+            }
+            "arrow_function" | "function_expression" | "function" | "generator_function" => {
+                Some(self.enter(node, ctx, None))
+            }
+            "class_declaration" | "abstract_class_declaration" => Some(self.class(node, ctx)),
+            "method_definition" => Some(self.method(node, ctx)),
+            "public_field_definition" | "field_definition" => Some(self.field(node, ctx)),
+            "variable_declarator" => Some(self.declarator(node, ctx)),
+            "interface_declaration" | "type_alias_declaration" => {
+                self.type_def(node);
+                None
+            }
+            "enum_declaration"
+            | "internal_module"
+            | "module"
+            | "catch_clause"
+            | "for_in_statement"
+            | "assignment_expression"
+            | "augmented_assignment_expression"
+            | "update_expression" => {
+                self.binding(node, ctx);
+                Some(ctx)
+            }
+            "import_statement" => {
+                self.import(node);
+                None
+            }
+            "export_statement" => {
+                self.export(node);
+                Some(ctx)
+            }
+            "call_expression" => {
+                self.call(node, ctx);
+                Some(ctx)
+            }
+            // Types and `declare`d names bind nothing at run time.
+            "ambient_declaration"
+            | "function_signature"
+            | "method_signature"
+            | "abstract_method_signature"
+            | "type_annotation" => None,
+            _ => Some(ctx),
+        }
+    }
+
+    /// The names a declaration, a `catch`, a `for` or an assignment binds or assigns.
+    fn binding(&mut self, node: Node, ctx: usize) {
+        match node.kind() {
+            "enum_declaration" => {
+                self.type_def(node);
+                self.bind(node.child_by_field_name("name"), ctx);
+            }
+            "internal_module" | "module" => self.bind(node.child_by_field_name("name"), ctx),
+            "catch_clause" => self.bind(node.child_by_field_name("parameter"), ctx),
+            "for_in_statement" => self.bind(node.child_by_field_name("left"), ctx),
+            "update_expression" => self.assign(node.child_by_field_name("argument"), ctx),
+            _ => self.assign(node.child_by_field_name("left"), ctx),
+        }
+    }
+
+    /// A function declaration: a definition when it is at the top of the file, otherwise a name
+    /// its enclosing function binds.
+    fn function(&mut self, node: Node, ctx: usize) -> usize {
+        let name = self.field_text(node, "name");
+        match (top_statement(node), name) {
+            (Some(stmt), Some(name)) => {
+                self.define(
+                    name.clone(),
+                    DefKind::Function,
+                    Origin::Free,
+                    lines_of(stmt),
+                    stmt,
+                );
+                self.enter(node, ctx, Some(name))
+            }
+            _ => {
+                self.bind(node.child_by_field_name("name"), ctx);
+                self.enter(node, ctx, None)
+            }
+        }
+    }
+
+    fn class(&mut self, node: Node, ctx: usize) -> usize {
+        self.bind(node.child_by_field_name("name"), ctx);
+        if let (Some(stmt), Some(name)) = (top_statement(node), self.field_text(node, "name")) {
+            self.define(name, DefKind::Type, Origin::Free, lines_of(stmt), stmt);
+        }
+        ctx
+    }
+
+    fn type_def(&mut self, node: Node) {
+        if let (Some(stmt), Some(name)) = (top_statement(node), self.field_text(node, "name")) {
+            self.define(name, DefKind::Type, Origin::Free, lines_of(stmt), stmt);
+        }
+    }
+
+    /// The name of the top-level class `member` is directly in.
+    fn class_of(&self, member: Node) -> Option<String> {
+        let body = member.parent().filter(|p| p.kind() == "class_body")?;
+        let class = body
+            .parent()
+            .filter(|c| matches!(c.kind(), "class_declaration" | "abstract_class_declaration"))?;
+        top_statement(class)?;
+        self.field_text(class, "name")
+    }
+
+    /// `Class::name` for a member of a top-level class whose name is a plain identifier.
+    fn member_qname(&self, member: Node, name: Option<Node>) -> Option<String> {
+        let name = name.filter(|n| {
+            matches!(
+                n.kind(),
+                "property_identifier" | "private_property_identifier"
+            )
+        })?;
+        Some(format!("{}::{}", self.class_of(member)?, self.text(name)))
+    }
+
+    fn method(&mut self, node: Node, ctx: usize) -> usize {
+        let qname = self.member_qname(node, node.child_by_field_name("name"));
+        if let Some(qname) = &qname {
+            self.define(
+                qname.clone(),
+                DefKind::Function,
+                Origin::Inherent,
+                lines_of(node),
+                node,
+            );
+        }
+        self.enter(node, ctx, qname)
+    }
+
+    /// A class field whose value is a function is a method.
+    fn field(&mut self, node: Node, ctx: usize) -> usize {
+        let name = node
+            .child_by_field_name("name")
+            .or_else(|| node.child_by_field_name("property"));
+        let is_function = node
+            .child_by_field_name("value")
+            .is_some_and(is_function_value);
+        let qname = self.member_qname(node, name).filter(|_| is_function);
+        if let Some(qname) = &qname {
+            self.define(
+                qname.clone(),
+                DefKind::Function,
+                Origin::Inherent,
+                lines_of(node),
+                node,
+            );
+        }
+        let here = self.ctx(ctx);
+        self.push(Ctx {
+            caller: qname.or(here.caller),
+            scope: here.scope,
+        })
+    }
+
+    /// `const f = () => ..` at the top of a file defines `f`; any other declarator binds the
+    /// names in its pattern.
+    fn declarator(&mut self, node: Node, ctx: usize) -> usize {
+        let name = node.child_by_field_name("name");
+        let function = node
+            .child_by_field_name("value")
+            .is_some_and(is_function_value);
+        let stmt = node.parent().and_then(top_statement);
+        match (name.filter(|n| n.kind() == "identifier"), function, stmt) {
+            (Some(name), true, Some(stmt)) => {
+                let name = self.text(name).to_owned();
+                let whole = if declarators(stmt) == 1 { stmt } else { node };
+                self.define(
+                    name.clone(),
+                    DefKind::Function,
+                    Origin::Free,
+                    lines_of(whole),
+                    whole,
+                );
+                let here = self.ctx(ctx);
+                self.push(Ctx {
+                    caller: Some(name),
+                    scope: here.scope,
+                })
+            }
+            _ => {
+                self.bind(name, ctx);
+                ctx
+            }
+        }
+    }
+
+    fn call(&mut self, node: Node, ctx: usize) {
+        let Some(func) = node.child_by_field_name("function") else {
+            return;
+        };
+        if self.module_request(node, func) {
+            return;
+        }
+        let Some(callee) = self.callee(func) else {
+            return;
+        };
+        let scope = self.ctx(ctx).scope;
+        let at = self.facts.calls.len();
+        self.event_site(node, &callee, at);
+        self.test_block(node, &callee, ctx);
+        let caller = self.caller_id(ctx);
+        self.facts.calls.push(Call {
+            scope: Vec::new(),
+            fn_id: None,
+            impl_type: None,
+            caller,
+            callee,
+            lines: lines_of(node),
+        });
+        self.call_scopes.push(scope);
+    }
+
+    /// `f`, or `x.f` with a plain name for `x` (a namespace import, decided in `finish`), or
+    /// the bare member name of any other member call.
+    fn callee(&self, func: Node) -> Option<Callee> {
+        match func.kind() {
+            "identifier" => Some(Callee::Path(vec![self.text(func).to_owned()])),
+            "member_expression" => {
+                let property = func.child_by_field_name("property")?;
+                if !matches!(
+                    property.kind(),
+                    "property_identifier" | "private_property_identifier"
+                ) {
+                    return None;
+                }
+                let name = self.text(property).to_owned();
+                match func.child_by_field_name("object") {
+                    Some(object) if object.kind() == "identifier" => {
+                        Some(Callee::Path(vec![self.text(object).to_owned(), name]))
+                    }
+                    _ => Some(Callee::Member { name }),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A call of a name in the event lists. The first argument names the event when it is a
+    /// plain string; otherwise the call is unknown, or nothing for the names too common to guess.
+    fn event_site(&mut self, node: Node, callee: &Callee, at: usize) {
+        let last = match callee {
+            Callee::Path(segs) => segs.last(),
+            Callee::Member { name } => Some(name),
+        };
+        let Some((last, role)) = last.and_then(|name| Some((name, script_role_of(name)?))) else {
+            return;
+        };
+        let Some(args) = node
+            .child_by_field_name("arguments")
+            .filter(|a| a.kind() == "arguments")
+        else {
+            return;
+        };
+        let mut cursor = args.walk();
+        let first = args
+            .named_children(&mut cursor)
+            .find(|c| c.kind() != "comment");
+        // No argument names no event.
+        let Some(first) = first else {
+            return;
+        };
+        let name = matches!(first.kind(), "string" | "template_string")
+            .then(|| script_literal_name(self.text(first)))
+            .flatten()
+            .map(str::to_owned);
+        if name.is_none() && !script_dynamic_is_unknown(last) {
+            return;
+        }
+        self.events.insert(at, PendingEvent { role, name });
+    }
+
+    /// `describe(..)`, `it(..)` and `test(..)` as a statement at the top of the file: a test
+    /// block, with everything inside.
+    fn test_block(&mut self, node: Node, callee: &Callee, ctx: usize) {
+        let Callee::Path(segs) = callee else {
+            return;
+        };
+        let statement = node
+            .parent()
+            .filter(|p| p.kind() == "expression_statement")
+            .filter(|s| s.parent().is_some_and(|p| p.kind() == "program"));
+        if let (Some(statement), Some(head), 0) = (statement, segs.first(), self.ctx(ctx).scope)
+            && TEST_BLOCKS.contains(&head.as_str())
+        {
+            self.facts.test_spans.push(lines_of(statement));
+        }
+    }
+}
+
+fn declarators(statement: Node) -> usize {
+    let declaration = if statement.kind() == "export_statement" {
+        statement.child_by_field_name("declaration")
+    } else {
+        Some(statement)
+    };
+    declaration.map_or(0, |d| {
+        let mut cursor = d.walk();
+        d.children(&mut cursor)
+            .filter(|c| c.kind() == "variable_declarator")
+            .count()
+    })
+}
