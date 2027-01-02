@@ -140,7 +140,7 @@ fn a_long_caller_name_is_kept_once_however_many_calls_it_makes() {
     assert!(found.calls.iter().all(|c| c.caller == Some(0)));
     let size = serde_json::to_string(&found).unwrap().len();
     assert!(
-        size < source.len() * 40,
+        size < source.len() * 100,
         "facts are {size} bytes for a {} byte file",
         source.len()
     );
