@@ -1052,6 +1052,7 @@ name = "kb-service"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "kb-contract",
  "kb-graph-cli",
  "kb-graph-post",

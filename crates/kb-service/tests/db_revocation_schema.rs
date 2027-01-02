@@ -502,7 +502,9 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
                         WHERE a.grantee = 0) \
          FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace \
            AND p.proname IN ('purge_evidence', 'revocations_take_epoch', 'keep_append_only', \
-                             'repositories_keep_epoch') \
+                             'repositories_keep_epoch', 'acl_push_sensitivity_down', \
+                             'evidence_basis_inherit_sensitivity', 'acl_checks_fold_into_state', \
+                             'acl_stricter', 'acl_sensitivity_rank') \
          ORDER BY 1",
     )
     .fetch_all(&f.db.owner)
@@ -512,6 +514,11 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
     assert_eq!(
         names,
         [
+            "acl_checks_fold_into_state",
+            "acl_push_sensitivity_down",
+            "acl_sensitivity_rank",
+            "acl_stricter",
+            "evidence_basis_inherit_sensitivity",
             "keep_append_only",
             "purge_evidence",
             "repositories_keep_epoch",
@@ -522,8 +529,15 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
         assert!(!public, "{name} is callable by PUBLIC");
         let pinned = config.iter().any(|c| c.starts_with("search_path="));
         assert!(pinned, "{name} has no pinned search_path: {config:?}");
-        // The guards only raise; the other two run with their owner's rights.
-        let guard = name == "keep_append_only" || name == "repositories_keep_epoch";
+        // The guards only raise and the two level functions are pure SQL over their arguments; the
+        // others run with their owner's rights.
+        let guard = [
+            "keep_append_only",
+            "repositories_keep_epoch",
+            "acl_stricter",
+            "acl_sensitivity_rank",
+        ]
+        .contains(&name.as_str());
         assert_eq!(*definer, !guard, "{name}");
     }
     f.db.finish().await;

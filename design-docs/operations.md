@@ -31,6 +31,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 - Never edit an applied file. sqlx refuses to run when an applied migration's checksum differs from its file (`VersionMismatch`). Add a new numbered file instead; 0004 and 0005 each say so for the files before them.
 - An older `kb-migrate` refuses a database that has migrations it does not know (`VersionMissing`). Do not turn that check off.
 - Some steps cannot be undone by running older code. For example, 0002 copies `source_bindings.purpose` into the new `purposes` list and drops the old column.
+- 0008 raises the sensitivity of derived evidence to that of its basis for the lineage that exists. It updates only the `acl_state` rows whose level rises, at most four times each, with one indexed lookup per basis; it rewrites no table. Those rows stay locked until the migration commits, so a writer that touches one waits. Run it in the same window as the other migrations. It has not been timed on a large database.
 
 To keep a rollback possible, split a breaking schema change over two releases: first add (new column, new table, both readable by old and new code), and remove the old part only after no running binary reads it.
 
@@ -118,6 +119,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 
 - The revocation ledger is in the same database as the data (C10, above).
 - The policy epoch is per repository, not per source object or scope.
+- Two ingest batches can wait for each other's row locks in `acl_state` (a derived item locks its bases' rows; a tightening locks the items built from them). PostgreSQL then ends one with a deadlock (SQLSTATE `40P01`) and rolls back the whole batch. `POST /v1/ingest` answers that, and a serialization failure (`40001`), with `503` and `Retry-After: 1`, and nothing of the batch is written. A connector must send the same batch again on `503`; a repeat is safe because an item with the same identity and digest is `unchanged`.
 - There is no endpoint to register repositories, bindings or clients, and no org operator endpoint for inventory or health.
 - All client kinds share the `kb_api` role. A defect in the service's role check is not stopped by the database.
 - A code edge counts only in a generation built for its revision. Connectors must send code evidence and its claims again at every SHA that a snapshot should cover.
@@ -166,6 +168,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 已經套用的檔案不要改。已套用 migration 的 checksum 和檔案不同時，sqlx 會拒絕執行（`VersionMismatch`）。要改就新增一個編號的檔案；0004 和 0005 開頭都註明不修改之前的檔案。
 - 舊版 `kb-migrate` 遇到資料庫裡有它不認得的 migration 會拒絕執行（`VersionMissing`）。不要關掉這個檢查。
 - 有些步驟跑回舊程式也還原不了。例如 0002 把 `source_bindings.purpose` 複製到新的 `purposes` 清單後，就刪掉了舊欄位。
+- 0008 會把現有衍生關係中，衍生證據的敏感度提高到基礎證據的級別。它只更新級別會升高的 `acl_state` 資料列，每列最多四次，每個基礎證據只查一次索引，不會重寫任何資料表。這些資料列在 migration 提交前一直被鎖住，碰到它們的寫入會等待，所以跟其他 migration 一起在維護時段執行。還沒有在大型資料庫上量過時間。
 
 為了保留回退的可能，會破壞相容性的 schema 變更要分兩個版本做：先新增（新欄位、新資料表，新舊程式都讀得懂），等到執行中的程式都不再讀舊的部分，再移除。
 
@@ -253,6 +256,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 
 - 撤權紀錄和資料在同一個資料庫（C10，見上文）。
 - policy epoch 以 repo 為單位，不是以來源物件或範圍為單位。
+- 兩個匯入批次可能互相等對方在 `acl_state` 上的資料列鎖（衍生項目會鎖住基礎證據的資料列；收緊某個項目則會鎖住由它衍生的項目）。這時 PostgreSQL 會讓其中一個以 deadlock（SQLSTATE `40P01`）結束，整個批次回復。`POST /v1/ingest` 對這種情況，以及 serialization failure（`40001`），回 `503` 並帶 `Retry-After: 1`，批次完全沒有寫入。收到 `503` 時，連接器要重送同一個批次；重送是安全的，因為同一個識別值和摘要的項目會回 `unchanged`。
 - 沒有登記 repo、binding 或用戶端的端點，也沒有給組織管理者看盤點和健康狀態的端點。
 - 所有用戶端類型共用 `kb_api` 角色。服務的角色檢查如果有錯，資料庫擋不住。
 - 程式碼的關係邊只在依它的版本建置的世代裡才算。快照要涵蓋哪些 SHA，connector 就要在每個 SHA 重送程式碼證據和它的宣告。

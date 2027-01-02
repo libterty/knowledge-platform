@@ -14,7 +14,8 @@
 //! per piece of evidence, what all its `acl_checks` rows add up to: the latest check gives the
 //! permission age and the ACL version. The sensitivity is the strictest ever recorded, and
 //! `valid_to` and `expires_at` are the earliest ever recorded, so a later check can only tighten
-//! access. Evidence with no check is not visible.
+//! access. Derived evidence is also at least as strict as every item in its basis, kept by the
+//! database (migration 0008). Evidence with no check is not visible.
 //!
 //! The result carries the gap [`GAP_PERMISSION_UNVERIFIED`] when the repository holds evidence
 //! whose permission check is too old. The gap is a fact about the repository, not about the
