@@ -62,8 +62,9 @@ struct Cli {
     /// Full SHA of the commit an earlier build covered. If it is an ancestor of --commit (and
     /// the history is complete and no manifest or toolchain file changed), parses are read from
     /// --cache-dir; otherwise every file is parsed and the summary says why. The batches are the
-    /// same either way.
-    #[arg(long, requires = "cache_dir")]
+    /// same either way. Without --cache-dir nothing is reused, but the ancestry is still checked
+    /// and recorded in manifest.json, which is what lets `kb-graph-post` move a sync cursor.
+    #[arg(long)]
     previous: Option<String>,
     /// Directory for the parse cache (created with mode 0700; an existing one must be private,
     /// owned by you and not a symlink, and must not be inside the repository or --out). Entries

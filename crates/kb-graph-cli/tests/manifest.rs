@@ -359,3 +359,28 @@ fn a_previous_whose_tree_is_over_the_cap_is_still_recorded_when_it_is_an_ancesto
     assert_eq!(fixture.manifest("out")["previous"], first);
     assert!(built.update.not_recorded_reason().is_none());
 }
+
+#[test]
+fn the_command_line_takes_previous_without_a_cache_and_records_it() {
+    let fixture = Fixture::new();
+    let first = fixture.commit("pub fn f() {}\n");
+    let second = fixture.commit("pub fn f() { let _a = 1; }\n");
+    let result = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
+        .arg(&fixture.repo)
+        .args(["--commit", &second, "--binding", "b", "--provider", "git"])
+        .args(["--instance", "i", "--acl-version", "a"])
+        .args(["--previous", &first])
+        .args(["--locator-base", "https://git.example.invalid/r/blob"])
+        .arg("--out")
+        .arg(fixture.root.join("out"))
+        .output()
+        .expect("kb-graph");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        fixture.manifest("out"),
+        json!({"schema": "kb-graph-manifest/v1", "commit": second, "previous": first})
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).expect("json");
+    assert_eq!(summary["update"]["reason"], "no_cache");
+    assert_eq!(summary["update"]["previous_recorded"], true);
+}

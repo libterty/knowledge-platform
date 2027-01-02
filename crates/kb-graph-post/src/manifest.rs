@@ -36,7 +36,15 @@ pub struct Manifest {
 struct Raw {
     schema: String,
     commit: CodeRevision,
+    /// Absent or a SHA. `null` is refused: the field is read as a `CodeRevision`, not an `Option`.
+    #[serde(default, deserialize_with = "sha")]
     previous: Option<CodeRevision>,
+}
+
+fn sha<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CodeRevision>, D::Error> {
+    CodeRevision::deserialize(deserializer).map(Some)
 }
 
 /// # Errors
@@ -61,17 +69,13 @@ pub fn read(dir: &Path) -> Result<Manifest, Error> {
 }
 
 fn parse(bytes: &[u8]) -> Result<Manifest, String> {
-    // The errors of serde can repeat content, so only a kind is shown.
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "is not JSON".to_owned())?;
-    // `previous` is absent or a SHA; `null` would read as absent and is refused instead.
-    if value
-        .get("previous")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        return Err("has a null previous; it is either a full commit SHA or left out".to_owned());
+    // An object, not the array form serde would accept for a struct. Read straight into the
+    // struct, so a key that appears twice is an error instead of the last one winning.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err("is not a JSON object".to_owned());
     }
-    let raw: Raw = serde_json::from_value(value).map_err(|_| {
+    // The errors of serde can repeat content, so only a kind is shown.
+    let raw: Raw = serde_json::from_slice(bytes).map_err(|_| {
         format!("is not a {SCHEMA}: it needs schema and a full lowercase commit SHA, may have a full previous SHA, and nothing else")
     })?;
     if raw.schema != SCHEMA {

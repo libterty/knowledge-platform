@@ -78,12 +78,18 @@ where
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(EXIT_USAGE));
         }
     };
+    let replace_given = cli.replace_position.is_some();
     match options(cli).and_then(|options| post_all(&options)) {
         Ok(report) => {
             if report.already_at_commit {
                 eprintln!(
                     "kb-graph-post: the cursor was already at this commit, so the batches were posted again to refresh permission checks and the cursor was not advanced"
                 );
+                if replace_given {
+                    eprintln!(
+                        "kb-graph-post: --replace-position was ignored: the cursor is already at this commit, so there was nothing to replace"
+                    );
+                }
             } else if report.batches == 0 {
                 eprintln!(
                     "kb-graph-post: nothing to post (the directory holds no batches); the cursor was not advanced"

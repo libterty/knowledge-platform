@@ -163,28 +163,41 @@ fn check_order(
 ) -> Result<(), Error> {
     let fail = |why: String| Error::new("the sync cursor", why);
     let stored = cursor.position.as_ref().map(CursorPosition::as_str);
+    // Already at this build's commit: a fence-only repost, whatever was asked for. A run that
+    // replaced the position, committed its last batch and lost the answer finds the cursor here,
+    // and the same command again must not be refused as stale.
+    if stored == Some(manifest.commit.as_str()) {
+        return Ok(());
+    }
+    // The stored position is opaque and written by any connector of the binding, and the asked
+    // value is an argument: neither goes to a terminal raw.
+    let shown = |text: &str| printable(text);
     if let Some(asked) = replace {
+        // Compared as they are: the escaped forms could be equal for different texts.
         return match stored {
             Some(stored) if stored == asked => Ok(()),
             Some(stored) => Err(fail(format!(
-                "--replace-position {asked} is not the stored position {stored}, so the cursor was not moved and nothing was posted. It may have moved since you read it; check it, and pass --replace-position {stored} only if you still mean to replace it"
+                "--replace-position {asked} is not the stored position {stored}, so the cursor was not moved and nothing was posted. It may have moved since you read it; check it, and pass --replace-position {stored} only if you still mean to replace it",
+                asked = shown(asked),
+                stored = shown(stored),
             ))),
             None => Err(fail(format!(
-                "--replace-position {asked} was given but the cursor holds no position, so there is nothing to replace; run again without it. Nothing was posted"
+                "--replace-position {asked} was given but the cursor holds no position, so there is nothing to replace; run again without it. Nothing was posted",
+                asked = shown(asked),
             ))),
         };
     }
     let Some(stored) = stored else {
         return Ok(());
     };
-    let follows = stored == manifest.commit.as_str()
-        || manifest
-            .previous
-            .as_ref()
-            .is_some_and(|previous| previous.as_str() == stored);
+    let follows = manifest
+        .previous
+        .as_ref()
+        .is_some_and(|previous| previous.as_str() == stored);
     if follows {
         return Ok(());
     }
+    let stored = shown(stored);
     let commit = &manifest.commit;
     let why = match &manifest.previous {
         None => "its manifest has no previous (the build could not verify ancestry; see the `update` part of the kb-graph summary)".to_owned(),
@@ -193,6 +206,38 @@ fn check_order(
     Err(fail(format!(
         "the cursor is at stored position {stored}, but this build (commit {commit}) is not known to follow it: {why}. Posting it could move the cursor back to an older commit, so nothing was posted. If {commit} descends from {stored}, build it again from a descendant of {stored} with `--previous {stored}` (in a full clone, not a shallow one). After a force push, pass `--replace-position {stored}` to move the cursor deliberately"
     )))
+}
+
+/// Longest text of a position in a message, in characters.
+const SHOWN_CHARS: usize = 128;
+
+/// `text` made safe to print: control characters and invisible format characters (line breaks,
+/// escape, zero-width and direction controls) become `\u{..}`, and a long text is cut.
+fn printable(text: &str) -> String {
+    let mut out = String::new();
+    for (index, c) in text.chars().enumerate() {
+        if index == SHOWN_CHARS {
+            out.push_str("... (truncated)");
+            break;
+        }
+        let hidden = c.is_control()
+            || matches!(
+                c,
+                '\u{ad}'
+                    | '\u{61c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+            );
+        if hidden {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Sends one batch with its checkpoint and checks the answer. `accepted` of `total` batches were

@@ -1373,3 +1373,112 @@ fn the_binary_refuses_an_older_build_and_takes_replace_position() {
     let summary: Value = serde_json::from_slice(&out.stdout).expect("json");
     assert_eq!(summary["checkpoint_seq"], 8);
 }
+
+// ---- Qodo round on #143 ----
+
+#[test]
+fn a_stored_position_with_control_characters_never_reaches_the_message_raw() {
+    // The position is opaque and any connector of the binding wrote it: a newline and an escape
+    // sequence must not reach the operator's terminal.
+    let evil_json = r"line1\nline2\u001b[31m\u202eend";
+    let dir = batch_dir(1);
+    let server = serve(vec![cursor(7, Some(evil_json)), ok(&["created"])]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("refused")
+        .to_string();
+    for raw in ['\n', '\x1b', '\u{202e}'] {
+        assert!(!err.contains(raw), "{err:?}");
+    }
+    assert!(
+        err.contains(r"line1\u{a}line2\u{1b}[31m\u{202e}end"),
+        "{err}"
+    );
+
+    // The same for a --replace-position that is not the stored position, and for a position that
+    // is long.
+    let server = serve(vec![cursor(7, Some(evil_json)), ok(&["created"])]);
+    let asked = "x\ny\u{1b}[0m";
+    let err = post_all(&replacing(dir.path(), &server.url, asked))
+        .expect_err("refused")
+        .to_string();
+    assert!(!err.contains('\n') && !err.contains('\x1b'), "{err:?}");
+    assert!(err.contains(r"x\u{a}y\u{1b}[0m"), "{err}");
+
+    let long = "z".repeat(900);
+    let server = serve(vec![cursor(7, Some(&long)), ok(&["created"])]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("refused")
+        .to_string();
+    assert!(err.len() < 1500, "{} bytes", err.len());
+    assert!(err.contains("truncated"), "{err}");
+}
+
+#[test]
+fn a_cursor_already_at_the_commit_ignores_replace_position_so_a_retry_after_a_lost_response_works()
+{
+    // The last batch of a --replace-position run committed and its answer was lost: the cursor is
+    // at this build's commit, so the same command again must not be refused as stale.
+    let dir = batch_dir(1);
+    let server = serve(vec![
+        cursor(8, Some(SHA)),
+        ok_at(&["unchanged"], 8, Some(SHA)),
+    ]);
+    let report = post_all(&replacing(dir.path(), &server.url, OTHER_SHA)).expect("reposted");
+    assert!(report.already_at_commit);
+    assert_eq!(report.cursor_seq, Some(8));
+    assert_eq!(
+        split_checkpoint(&server.seen()[1].body).1,
+        Some(serde_json::json!({"after": 8}))
+    );
+}
+
+#[test]
+fn the_binary_says_replace_position_was_ignored_when_the_cursor_is_at_the_commit() {
+    let dir = batch_dir(1);
+    let (_keep, path) = token_file();
+    let server = serve(vec![
+        cursor(8, Some(SHA)),
+        ok_at(&["unchanged"], 8, Some(SHA)),
+    ]);
+    let out = kb_graph_post(
+        dir.path(),
+        &server.url,
+        &[
+            "--token-file",
+            path.to_str().expect("utf8"),
+            "--replace-position",
+            OTHER_SHA,
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--replace-position was ignored"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_manifest_with_a_duplicate_key_or_an_array_is_refused() {
+    let head = format!(r#""schema":"kb-graph-manifest/v1","commit":"{SHA}""#);
+    let cases = [
+        format!(r#"{{{head},"previous":"{OTHER_SHA}","previous":"{SHA}"}}"#),
+        format!(r#"{{{head},"commit":"{OTHER_SHA}"}}"#),
+        format!(r#"["kb-graph-manifest/v1","{SHA}"]"#),
+        format!(r#"["kb-graph-manifest/v1","{SHA}",null]"#),
+    ];
+    for text in cases {
+        let dir = batch_dir(1);
+        std::fs::write(dir.path().join("manifest.json"), &text).expect("write");
+        assert!(
+            post_nothing_on(dir.path()).contains("manifest.json"),
+            "{text}"
+        );
+    }
+    // The plain object is fine.
+    let dir = batch_dir(1);
+    std::fs::write(dir.path().join("manifest.json"), format!(r#"{{{head}}}"#)).expect("write");
+    let server = serve(vec![cursor(0, None), ok_at(&["created"], 1, Some(SHA))]);
+    post_all(&options(dir.path(), &server.url)).expect("posted");
+}
