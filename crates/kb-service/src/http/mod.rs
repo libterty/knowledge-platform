@@ -33,7 +33,7 @@ use kb_contract::error::ContractError;
 use kb_contract::schema_tag::{Record, decode};
 use serde::de::DeserializeOwned;
 use sqlx::postgres::PgPool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use error::ApiError;
 
@@ -71,11 +71,15 @@ impl AppState {
     }
 }
 
-/// The longest the quarantine check may wait for a connection and an answer. A request that
-/// cannot get a connection within it is answered 503 after at most this long, earlier than the
-/// pool's own acquire timeout would end it on any route: failing fast while the pool is full is
-/// intended. The check runs before everything else, so a query's `deadline_ms` budget starts after
-/// it, and the check can add up to this long to a query's wall time on top of its deadline.
+/// When the request reached the service, stamped before the quarantine lookup.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RequestStart(pub(crate) Instant);
+
+/// The longest the quarantine check may wait for a connection and an answer; also capped by
+/// `KB_QUERY_MAX_MS`. A request that cannot get a connection within it is answered 503 after at
+/// most this long, earlier than the pool's own acquire timeout would end it: failing fast while the
+/// pool is full is intended. The request's clock is stamped before the check (`RequestStart`) and
+/// a query counts the check against its deadline, so the check adds nothing to a query's wall time.
 const QUARANTINE_CHECK_MAX: Duration = Duration::from_secs(1);
 
 /// Refuses every request while the database is quarantined (it was restored and its revocation
@@ -83,12 +87,18 @@ const QUARANTINE_CHECK_MAX: Duration = Duration::from_secs(1);
 /// body is read, so a refused request touches nothing. A state that cannot be read refuses too.
 async fn refuse_while_quarantined(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    // The request's clock starts here, before the state lookup: a query counts the lookup against
+    // its deadline (`query::handle` reads this).
+    request
+        .extensions_mut()
+        .insert(RequestStart(Instant::now()));
+    let check_max = QUARANTINE_CHECK_MAX.min(Duration::from_millis(state.query_max_ms));
     // A full pool is "busy" (503 with `Retry-After`), not a failure of ours and not an answer about
     // the state. Any other failure to read the state is a 500, and refuses as well.
-    match tokio::time::timeout(QUARANTINE_CHECK_MAX, restore::is_quarantined(&state.pool)).await {
+    match tokio::time::timeout(check_max, restore::is_quarantined(&state.pool)).await {
         Ok(Ok(false)) => next.run(request).await,
         Ok(Ok(true)) => ApiError::Quarantined.into_response(),
         Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => ApiError::Unavailable.into_response(),
