@@ -533,6 +533,7 @@ async fn evidence_past_its_validity_is_not_reported_as_a_permission_gap() {
 /// `acl_state` must keep: latest check by time then arrival gives the version, the time is the
 /// greatest, the sensitivity the strictest (a level this version does not know ranks with
 /// `restricted`; `restricted` wins a tie with `unknown`), `valid_to` and `expires_at` the earliest.
+/// Evidence with a basis is the exception: its state can be stricter (see db_derived_sensitivity).
 const AGGREGATE_SQL: &str = "SELECT (array_agg(c.acl_version ORDER BY c.acl_checked_at DESC, c.acl_check_id DESC))[1], \
          max(c.acl_checked_at), \
          (array_agg(c.sensitivity ORDER BY CASE c.sensitivity WHEN 'public' THEN 0 WHEN 'internal' THEN 1 \

@@ -39,7 +39,7 @@ When an event field changes from `orderId` to `order_id`, which readers still ex
 
 1. **Connect a repository.** An owner selects the repository and approved sources. Start with GitHub code, pull requests, issues and architecture decisions.
 2. **Keep evidence current.** Each connection has its own sync position. Reconcile missed updates where possible, mark gaps and invalidate derived material when access changes.
-3. **Decide what applies.** Preserve source revisions and distinguish verified decisions from suggestions. Keep every repository isolated. Sharing a versioned contract requires explicit permission.
+3. **Decide what applies.** Preserve source revisions and distinguish verified decisions from suggestions. Derived evidence is never less sensitive than what it was built from. Keep every repository isolated. Sharing a versioned contract requires explicit permission.
 4. **Answer a scoped question.** Check access before retrieval and again before sharing. Return citations, freshness and gaps. The same API can later support coding agents, onboarding and internal search.
 
 Authorization applies throughout the pipeline. The three stores illustrate logical isolation. This repository holds the platform design and will house code, contracts and synthetic fixtures. Keep customer content, credentials and runtime indexes in their approved environments.
@@ -84,7 +84,7 @@ An operator asks for a rebuild (`POST /v1/rebuild`, with a repository and a code
 
 1. **選擇資料來源。** 由負責人逐一核准 repo 和可讀取的資料。第一版先從 GitHub 的程式碼、PR、Issue 和架構決策紀錄開始。
 2. **同步異動。** 每個來源各自記錄進度，定期比對漏掉的異動。無法補回的資料要標示缺口，撤權後一併停用相關摘要與索引。
-3. **整理知識。** 保留來源版本，區分討論中的建議和已確認的決策。各 repo 預設隔離，跨 repo 分享特定版本的契約需另行核准。
+3. **整理知識。** 保留來源版本，區分討論中的建議和已確認的決策。衍生內容的敏感度不會低於它的來源。各 repo 預設隔離，跨 repo 分享特定版本的契約需另行核准。
 4. **提供查詢。** 檢索前和分享前都要確認權限。回覆附上出處、更新時間與查證限制。未來可透過同一個 API 支援程式開發助手、新人導覽和內部搜尋。
 
 圖中的三個 KB 代表邏輯上隔離的資料範圍。從匯入到輸出，每個步驟都要檢查權限。這個 repo 用來維護平台設計、程式、契約和合成測試資料。客戶資料、憑證與執行時的索引只留在核准的環境。
