@@ -682,3 +682,89 @@ async fn a_fence_check_on_a_binding_with_no_row_waits_for_a_first_advance_and_is
     assert_eq!(cursor_row(&w, w.east_id).await, Some((1, "page-1".into())));
     w.db.finish().await;
 }
+
+// ---- advance-only batches (#147) ----
+
+async fn cursor_time(w: &World, binding: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT extract(epoch FROM updated_at)::bigint FROM sync_cursors WHERE binding_id = $1",
+    )
+    .bind(binding)
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap()
+}
+
+/// Puts the time of the last advance `seconds` back. The trigger stamps the database clock on every
+/// change, so a test that wants the past switches it off for the update.
+async fn age_cursor(w: &World, binding: i64, seconds: i64) {
+    let mut tx = w.db.owner.begin().await.unwrap();
+    sqlx::query("ALTER TABLE sync_cursors DISABLE TRIGGER sync_cursors_keep_order")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE sync_cursors SET updated_at = updated_at - make_interval(secs => $2) \
+         WHERE binding_id = $1",
+    )
+    .bind(binding)
+    .bind(seconds as f64)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE sync_cursors ENABLE TRIGGER sync_cursors_keep_order")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_advance_only_batch_writes_nothing_and_moves_the_cursor() {
+    let w = world().await;
+    let written = counts(&w).await;
+    let body = advance(&w, &[], 0, "page-1").await;
+    assert_eq!(body["checkpoint"], json!({"seq": 1, "position": "page-1"}));
+    assert_eq!(body["items"], json!([]));
+    assert_eq!(
+        cursor_row(&w, w.east_id).await,
+        Some((1, "page-1".to_owned()))
+    );
+    assert_eq!(counts(&w).await, written);
+
+    // The same position again still moves seq and refreshes the time: the poll happened.
+    age_cursor(&w, w.east_id, 3600).await;
+    let before = cursor_time(&w, w.east_id).await;
+    let body = advance(&w, &[], 1, "page-1").await;
+    assert_eq!(body["checkpoint"], json!({"seq": 2, "position": "page-1"}));
+    assert!(cursor_time(&w, w.east_id).await >= before + 3500);
+    assert_eq!(counts(&w).await, written);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn an_advance_only_batch_is_fenced_like_any_other() {
+    let w = world().await;
+    advance(&w, &[], 0, "page-1").await;
+    let written = counts(&w).await;
+    let (status, body) = send(&w, &w.east, &request(&[], 0, Some("page-2"))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(error_of(&body).item.is_none());
+    assert_eq!(
+        cursor_row(&w, w.east_id).await,
+        Some((1, "page-1".to_owned()))
+    );
+    assert_eq!(counts(&w).await, written);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_batch_with_nothing_in_it_and_no_advance_is_still_refused() {
+    let w = world().await;
+    for body in [ingest_request(&[]), request(&[], 0, None)] {
+        let (status, _) = send(&w, &w.east, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(cursor_row(&w, w.east_id).await, None);
+    w.db.finish().await;
+}

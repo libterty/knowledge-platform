@@ -2035,6 +2035,8 @@ fn items_and_deletes_together_hold_one_to_one_hundred_entries() {
     let delete = example("ingest-request.delete.json")["deletes"][0].clone();
     let build = |items: usize, deletes: Option<usize>| {
         let mut doc = example("ingest-request.delete.json");
+        // This test is about the lists, not the cursor: an advance-only batch has its own test.
+        doc.as_object_mut().unwrap().remove("checkpoint");
         doc["items"] = Value::Array(vec![item.clone(); items]);
         match deletes {
             Some(n) => doc["deletes"] = Value::Array(vec![delete.clone(); n]),
@@ -2144,4 +2146,46 @@ fn a_response_with_deletes_holds_one_to_one_hundred_of_them_in_both_readers() {
         assert_eq!(schema.is_valid(&doc), ok, "schema, {count}");
         assert_eq!(rust_accepts("ingest-response", &doc), ok, "Rust, {count}");
     }
+}
+
+// ---- advance-only batches (#147) ----
+
+#[test]
+fn a_batch_with_nothing_in_it_needs_a_checkpoint_that_advances() {
+    let registry = registry();
+    let schema = validator("ingest-request", &registry);
+    let both = |doc: &Value| (schema.is_valid(doc), rust_accepts("ingest-request", doc));
+
+    // A poll that found nothing still moves the cursor: no items, no deletes, `advance_to`.
+    let advance_only = example("ingest-request.advance-only.json");
+    assert_eq!(both(&advance_only), (true, true));
+
+    // No checkpoint, or one that only checks the fence, is still an empty request.
+    let mut no_checkpoint = advance_only.clone();
+    no_checkpoint.as_object_mut().unwrap().remove("checkpoint");
+    let mut fence_only = advance_only.clone();
+    fence_only["checkpoint"]
+        .as_object_mut()
+        .unwrap()
+        .remove("advance_to");
+    let mut empty_deletes = advance_only.clone();
+    empty_deletes["deletes"] = json!([]);
+    for (why, doc) in [
+        ("no checkpoint", no_checkpoint),
+        ("fence only", fence_only),
+        ("empty deletes list", empty_deletes),
+    ] {
+        assert_eq!(both(&doc), (false, false), "{why}");
+    }
+
+    // With an item or a delete the checkpoint is as it was: optional, and the fence alone is fine.
+    let mut with_item = example("ingest-request.json");
+    with_item["checkpoint"] = json!({"after": 0});
+    assert_eq!(both(&with_item), (true, true));
+    assert_eq!(both(&example("ingest-request.delete.json")), (true, true));
+
+    // It round-trips exactly as written.
+    let request: IngestRequest = serde_json::from_value(advance_only.clone()).unwrap();
+    assert!(request.items.is_empty() && request.deletes.is_none());
+    assert_eq!(serde_json::to_value(&request).unwrap(), advance_only);
 }

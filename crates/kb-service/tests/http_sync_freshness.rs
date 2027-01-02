@@ -283,3 +283,20 @@ async fn a_replay_with_as_of_carries_no_sync_gaps() {
     assert!(response.complete);
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_poll_that_found_nothing_keeps_the_binding_fresh_with_an_advance_only_batch() {
+    let w = world().await;
+    sync_once(&w, 0).await;
+    age_cursors(&w, 2 * 86_400).await;
+    assert_eq!(gaps_with(&w, &json!({})).await.1.len(), 1);
+
+    let mut request = ingest_request(&[]);
+    request["checkpoint"] = json!({"after": 1, "advance_to": "page-0"});
+    let (status, body) = post_json(&w.router, "/v1/ingest", Some(&w.connector), &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (response, gaps) = gaps_with(&w, &json!({})).await;
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(response.complete);
+    w.db.finish().await;
+}
