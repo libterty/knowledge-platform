@@ -11,7 +11,7 @@
 )]
 
 use kb_contract::CodeRevision;
-use kb_graph::{Build, Config, ParseCache, SourceFile, Tree, build};
+use kb_graph::{Build, Config, ParseCache, ParseFailure, SourceFile, Tree, build};
 
 const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -290,9 +290,19 @@ fn hostile_input_with_the_default_limits_ends_in_a_clean_report() {
         long_line.push_str(&format!("fn f{n:08}(){{}}"));
         n += 1;
     }
-    // It overflows the fact limits, or on a loaded machine the parse time limit fires first: both
-    // are a clean failure of that one file.
-    assert_clean_failure_or_overflow(&run(&[("src/lib.rs", &long_line)]));
+    // It overflows the fact limits, or on a loaded machine the parse time limit fires first. Any
+    // other failure of this valid Rust is a regression.
+    let built = run(&[("src/lib.rs", &long_line)]);
+    let timed_out = built.report.parse_errors.len() == 1
+        && built.report.parse_errors[0].path == "src/lib.rs"
+        && built.report.parse_errors[0].reason == ParseFailure::Timeout;
+    assert!(
+        built.report.overflow == ["src/lib.rs"] && built.report.parse_errors.is_empty()
+            || timed_out && built.report.overflow.is_empty(),
+        "{:?}",
+        built.report
+    );
+    assert!(built.claims.is_empty());
 }
 
 /// Every `calls` edge of the file is unknown.
