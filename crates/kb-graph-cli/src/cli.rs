@@ -154,6 +154,8 @@ fn update_json(update: &Update) -> Value {
         "mode": update.mode.as_str(),
         "reason": update.reason.as_str(),
         "previous": update.previous.as_ref().map(kb_contract::CodeRevision::as_str),
+        "previous_recorded": update.previous_recorded().is_some(),
+        "previous_not_recorded_reason": update.not_recorded_reason().map(crate::Reason::as_str),
         "changes": changes,
     })
 }

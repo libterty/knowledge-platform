@@ -185,9 +185,13 @@ fn check_order(
     if follows {
         return Ok(());
     }
+    let commit = &manifest.commit;
+    let why = match &manifest.previous {
+        None => "its manifest has no previous (the build could not verify ancestry; see the `update` part of the kb-graph summary)".to_owned(),
+        Some(previous) => format!("its manifest says it follows {previous}, not {stored}"),
+    };
     Err(fail(format!(
-        "the cursor is at stored position {stored}, and this build (commit {}) is not known to follow it, so it could move the cursor back to an older commit. Nothing was posted. Build the commit with `--previous {stored}` from a commit that descends from it, or, after a force push, pass `--replace-position {stored}` to move the cursor deliberately",
-        manifest.commit
+        "the cursor is at stored position {stored}, but this build (commit {commit}) is not known to follow it: {why}. Posting it could move the cursor back to an older commit, so nothing was posted. If {commit} descends from {stored}, build it again from a descendant of {stored} with `--previous {stored}` (in a full clone, not a shallow one). After a force push, pass `--replace-position {stored}` to move the cursor deliberately"
     )))
 }
 

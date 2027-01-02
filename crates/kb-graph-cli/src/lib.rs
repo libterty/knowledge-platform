@@ -157,12 +157,10 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
 
 /// The manifest of the build: `previous` only when its ancestry was verified.
 fn manifest_of(revision: &CodeRevision, update: &Update) -> serde_json::Value {
-    let previous = update
-        .previous
-        .as_ref()
-        .filter(|_| update.ancestry_verified)
-        .map(CodeRevision::as_str);
-    manifest::json(revision.as_str(), previous)
+    manifest::json(
+        revision.as_str(),
+        update.previous_recorded().map(CodeRevision::as_str),
+    )
 }
 
 /// Files read but given no item, because they gave no claims (parse error or overflow). Plain

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use kb_contract::{NonEmpty, Sensitivity, Source, Timestamp};
-use kb_graph_cli::{BatchLimits, CacheOptions, Meta, Options, run};
+use kb_graph_cli::{BatchLimits, CacheOptions, Meta, Options, Reason, run};
 use serde_json::{Value, json};
 
 const ENV: [(&str, &str); 6] = [
@@ -234,4 +234,128 @@ fn the_manifest_is_private_like_the_batches_and_sits_beside_them() {
         .collect();
     names.sort();
     assert_eq!(names, ["batch-0001.json", "manifest.json"]);
+}
+
+#[test]
+fn without_a_cache_the_summary_says_why_previous_is_not_in_the_manifest() {
+    let fixture = Fixture::new();
+    let first = fixture.commit("pub fn f() {}\n");
+    let abandoned = fixture.commit("pub fn f() { let _x = 1; }\n");
+    fixture.git(&["reset", "-q", "--hard", &first]);
+    let second = fixture.commit("pub fn f() { let _y = 2; }\n");
+
+    // Not an ancestor, no cache: the reason is still `no_cache`, and the manifest has no previous.
+    let built = run(&fixture.options(&second, "a", Some(&abandoned), false)).expect("built");
+    assert_eq!(built.update.reason.as_str(), "no_cache");
+    assert!(built.update.previous_recorded().is_none());
+    assert_eq!(
+        built.update.not_recorded_reason().map(Reason::as_str),
+        Some("previous_not_ancestor")
+    );
+
+    // Missing.
+    let built = run(&fixture.options(&second, "b", Some(&"1".repeat(40)), false)).expect("built");
+    assert_eq!(
+        built.update.not_recorded_reason().map(Reason::as_str),
+        Some("previous_missing")
+    );
+
+    // No previous at all, and a verified one.
+    let built = run(&fixture.options(&second, "c", None, false)).expect("built");
+    assert_eq!(
+        built.update.not_recorded_reason().map(Reason::as_str),
+        Some("no_previous")
+    );
+    let built = run(&fixture.options(&second, "d", Some(&first), false)).expect("built");
+    assert!(built.update.not_recorded_reason().is_none());
+    assert_eq!(
+        built.update.previous_recorded().map(|p| p.as_str()),
+        Some(first.as_str())
+    );
+}
+
+#[test]
+fn a_shallow_repository_without_a_cache_says_so_in_the_summary() {
+    let fixture = Fixture::new();
+    fixture.commit("pub fn f() {}\n");
+    fixture.commit("pub fn f() { let _a = 1; }\n");
+    let head = fixture.commit("pub fn f() { let _a = 2; }\n");
+    let previous = fixture.git(&["rev-parse", "HEAD~1"]);
+    let shallow = fixture.root.join("shallow");
+    let url = format!("file://{}", fixture.repo.display());
+    fixture.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "-q",
+        "--depth",
+        "2",
+        &url,
+        shallow.to_str().unwrap(),
+    ]);
+    let mut options = fixture.options(&head, "out", Some(&previous), false);
+    options.repo = shallow;
+    let built = run(&options).expect("built");
+    assert_eq!(built.update.reason.as_str(), "no_cache");
+    assert_eq!(
+        built.update.not_recorded_reason().map(Reason::as_str),
+        Some("shallow_repository")
+    );
+    assert!(fixture.manifest("out").get("previous").is_none());
+}
+
+#[test]
+fn the_json_summary_says_whether_previous_went_into_the_manifest_and_why_not() {
+    let fixture = Fixture::new();
+    let first = fixture.commit("pub fn f() {}\n");
+    let second = fixture.commit("pub fn f() { let _a = 1; }\n");
+    let summary = |previous: &str, out: &str| -> Value {
+        let result = Command::new(env!("CARGO_BIN_EXE_kb-graph"))
+            .arg(&fixture.repo)
+            .args(["--commit", &second, "--binding", "b", "--provider", "git"])
+            .args(["--instance", "i", "--acl-version", "a"])
+            .args(["--previous", previous])
+            .args(["--locator-base", "https://git.example.invalid/r/blob"])
+            .arg("--cache-dir")
+            .arg(fixture.root.join("cache"))
+            .arg("--out")
+            .arg(fixture.root.join(out))
+            .output()
+            .expect("kb-graph");
+        assert!(result.status.success(), "{result:?}");
+        serde_json::from_slice(&result.stdout).expect("json")
+    };
+    let recorded = summary(&first, "ok");
+    assert_eq!(recorded["update"]["previous_recorded"], true);
+    assert_eq!(
+        recorded["update"]["previous_not_recorded_reason"],
+        Value::Null
+    );
+    let missing = summary(&"1".repeat(40), "missing");
+    assert_eq!(missing["update"]["previous_recorded"], false);
+    assert_eq!(
+        missing["update"]["previous_not_recorded_reason"],
+        "previous_missing"
+    );
+}
+
+#[test]
+fn a_previous_whose_tree_is_over_the_cap_is_still_recorded_when_it_is_an_ancestor() {
+    let fixture = Fixture::new();
+    let names: Vec<String> = (0..12).map(|n| format!("f{n}.txt")).collect();
+    for name in &names {
+        std::fs::write(fixture.repo.join(name), "x\n").unwrap();
+    }
+    let first = fixture.commit("pub fn f() {}\n");
+    let mut remove = vec!["rm", "-q"];
+    remove.extend(names.iter().map(String::as_str));
+    fixture.git(&remove);
+    let second = fixture.commit("pub fn f() { let _a = 1; }\n");
+    let mut options = fixture.options(&second, "out", Some(&first), true);
+    options.max_tree_entries = 6;
+    let built = run(&options).expect("built");
+    // Nothing is reused, because what changed cannot be listed, but the history was checked.
+    assert_eq!(built.update.reason.as_str(), "previous_unreadable");
+    assert_eq!(fixture.manifest("out")["previous"], first);
+    assert!(built.update.not_recorded_reason().is_none());
 }

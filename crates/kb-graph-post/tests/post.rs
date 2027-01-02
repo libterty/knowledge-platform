@@ -1252,9 +1252,22 @@ fn a_cursor_at_the_commit_of_the_build_is_a_fence_only_repost_whatever_previous_
 #[test]
 fn an_older_build_is_refused_before_any_ingest_request() {
     // The cursor is at B. The directory is A's, whose previous is not B.
-    let dir = batch_dir_after(2, Some("cccccccccccccccccccccccccccccccccccccccc"));
+    let other = "cccccccccccccccccccccccccccccccccccccccc";
+    let dir = batch_dir_after(2, Some(other));
     let err = refused_at(dir.path(), 2, OTHER_SHA);
     assert_rewind_refusal(&err, OTHER_SHA);
+    assert!(
+        err.contains(&format!(
+            "manifest says it follows {other}, not {OTHER_SHA}"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!(
+            "from a descendant of {OTHER_SHA} with `--previous {OTHER_SHA}`"
+        )),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1262,6 +1275,9 @@ fn a_build_with_no_verified_previous_is_refused_when_the_cursor_is_elsewhere() {
     let dir = batch_dir(1);
     let err = refused_at(dir.path(), 7, OTHER_SHA);
     assert_rewind_refusal(&err, OTHER_SHA);
+    assert!(err.contains("manifest has no previous"), "{err}");
+    assert!(err.contains("could not verify ancestry"), "{err}");
+    assert!(err.contains("kb-graph summary"), "{err}");
 }
 
 #[test]
