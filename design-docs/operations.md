@@ -119,7 +119,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 
 - **Code.** `.github/CODEOWNERS` makes the lead maintainer in [MAINTAINERS.md](../MAINTAINERS.md) the owner of every path, `migrations/` and `contracts/` included. Changes go through a pull request to `main` and are squash merged ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **Contract.** A minor change needs schema, Rust types, an example and parity tests in one PR. A major change needs a new `v2/` directory and a coordinated client update ([ADR 0002](adr/0002-versioned-contract.md)).
-- **Runtime.** Only `kb_owner` creates repositories, bindings and clients, sets a binding's recipient rules and a client's purposes and audiences, and runs migrations. Day-to-day operation does not need its credentials; keep them apart from those of `kb_api` and `kb_worker`.
+- **Runtime.** Only `kb_owner` creates repositories, bindings and clients, sets a binding's recipient rules, source capabilities (`supports_backfill`, `supports_deletion_lookup`, `supports_permission_recheck`) and freshness limit, sets a client's purposes and audiences, and runs migrations. Day-to-day operation does not need its credentials; keep them apart from those of `kb_api` and `kb_worker`.
 
 ### Known limits
 
@@ -142,6 +142,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - A rebuild without `"default": true` is never read by a query that names no snapshot. Until the first `default: true` rebuild after an upgrade or a restore, those queries read an older default generation, or none.
 - **Upgrading to migration 0007.** The migration marks every existing snapshot default, including one that was built for a pull request head before the upgrade, so an unpinned query may still read such a snapshot. After upgrading, send one rebuild of the default branch with `"default": true`: it is the newest default generation, so unpinned queries move to it. Switch rebuild automation to send `default: true` before the deploy (a service older than 0007 ignores the unknown field).
 - **Correcting the flag.** `snapshots.is_default` is the one column of a ready snapshot that `kb_owner` may still change; the lifecycle trigger does not guard it, and `kb_api` and `kb_worker` cannot update it. To take a pull request snapshot out of the unpinned read, or to put a default one back: `UPDATE snapshots SET is_default = false WHERE repository_id = <id> AND generation = <n>;` (or `true`). It changes what unpinned queries read on the next query, with no rebuild.
+- A binding is behind in its sync when its cursor never advanced or last advanced more than `freshness_limit_seconds` (default 86,400, one day) ago; the clock is the database's and the time is the `updated_at` of its `sync_cursors` row (migration 0011). A query that covers the repository names each such binding the reader may see in `gaps` (`sync_never binding=<key>` or `sync_stale binding=<key> last_sync=<time>`, see [contracts/README.md](../contracts/README.md)). The owner sets `freshness_limit_seconds` to NULL for a binding that should not be tracked. Upgrading to migration 0011 gives every existing binding the default limit, so one that has no cursor yet is reported at once. Source capabilities are owner-set and default to false; nothing reads them yet.
 - A query returns at most 50 neighbor items, one hop away; when that cap cuts some off, the answer has the gap `relations_truncated`.
 - At most 1,000 outgoing-edge evidence rows per query are followed; beyond that the rest are not followed and the answer has the gap `relations_truncated`. The cut is by evidence ID, and only edge evidence that passes the sharing rules for the request's recipients counts toward the 1,000, so the gap never reveals edges the recipients may not be told about.
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
@@ -271,7 +272,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 
 - **程式碼。** `.github/CODEOWNERS` 把所有路徑（包括 `migrations/` 和 `contracts/`）都指給 [MAINTAINERS.md](../MAINTAINERS.md#繁體中文) 裡的主要維護者。變更一律開 PR 到 `main`，用 squash merge 合併（[CONTRIBUTING.md](../CONTRIBUTING.md#繁體中文)）。
 - **契約。** 小版本變更要在同一個 PR 裡改 schema、Rust 型別、範例和一致性測試。大版本變更要開新的 `v2/` 目錄，並和使用端協調更新（[ADR 0002](adr/0002-versioned-contract.md#繁體中文)）。
-- **執行環境。** 只有 `kb_owner` 能建立 repo、binding 和用戶端，設定 binding 的收件規則和用戶端的用途、收件對象，以及跑 migration。日常維運不需要它的憑證；要和 `kb_api`、`kb_worker` 的憑證分開保管。
+- **執行環境。** 只有 `kb_owner` 能建立 repo、binding 和用戶端，設定 binding 的收件規則、來源能力（`supports_backfill`、`supports_deletion_lookup`、`supports_permission_recheck`）和新鮮度上限，設定用戶端的用途、收件對象，以及跑 migration。日常維運不需要它的憑證；要和 `kb_api`、`kb_worker` 的憑證分開保管。
 
 ### 已知限制
 
@@ -294,6 +295,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 沒帶 `"default": true` 的重建，沒指定快照的查詢永遠讀不到。升級或還原後，在第一次帶 `default: true` 的重建完成之前，這類查詢讀的是較舊的預設世代，或什麼都沒有。
 - **升級到 migration 0007。** 這個 migration 把所有現有快照都標成預設，包括升級前為 pull request head 建的快照，所以沒指定快照的查詢仍可能讀到它。升級後請對預設分支送一次帶 `"default": true` 的重建：它會成為最新的預設世代，沒指定快照的查詢就會移過去。請在部署前先讓重建自動化帶上 `default: true`（早於 0007 的服務會忽略這個未知欄位）。
 - **修正旗標。** `snapshots.is_default` 是已就緒快照裡唯一還能由 `kb_owner` 修改的欄位；生命週期 trigger 不管它，`kb_api` 和 `kb_worker` 不能更新。要讓 pull request 的快照不再被沒指定快照的查詢讀到，或把預設世代標回去：`UPDATE snapshots SET is_default = false WHERE repository_id = <id> AND generation = <n>;`（或 `true`）。下一次查詢就生效，不需要重建。
+- binding 的同步落後，是指它的游標從未前進，或上次前進已經超過 `freshness_limit_seconds`（預設 86,400 秒，也就是一天）；時鐘是資料庫的，時間取自它在 `sync_cursors` 那一列的 `updated_at`（migration 0011）。查詢涵蓋的 repo 裡，每個落後、而且讀取者本來就看得到的 binding，都會列在 `gaps`（`sync_never binding=<key>` 或 `sync_stale binding=<key> last_sync=<時間>`，見 [contracts/README.md](../contracts/README.md)）。不想被追蹤的 binding，由 owner 把 `freshness_limit_seconds` 設成 NULL。升級到 migration 0011 時，所有現有的 binding 都拿到預設上限，所以還沒有游標的 binding 會立刻被回報。來源能力由 owner 設定，預設都是 false，目前沒有程式讀它們。
 - 一次查詢最多回 50 筆相隔一步的相鄰證據；上限截掉部分證據時，回覆會帶缺口 `relations_truncated`。
 - 每次查詢最多追 1,000 筆出發邊證據；超過的邊不追，回覆帶缺口 `relations_truncated`。依證據 ID 截斷，只有通過這次請求收件對象分享規則的邊證據才計入這 1,000 筆，所以缺口不會透露收件對象不該知道的邊。
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。

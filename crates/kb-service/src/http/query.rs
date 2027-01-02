@@ -35,6 +35,7 @@ use crate::db::query::{
     excerpt, find_gaps, find_related_rows, find_rows, policy_epoch, recheck, repository_id,
 };
 use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
+use crate::db::sync::find_sync_gaps;
 use crate::share::{BodySource, ShareContext, attach_bodies, share_by, shareable};
 use axum::body::Body;
 use axum::extract::State;
@@ -434,6 +435,9 @@ struct Read {
     gaps: Vec<&'static str>,
     /// The gaps that only the neighbors caused. They go with the neighbors when these are dropped.
     neighbor_gaps: Vec<&'static str>,
+    /// The bindings the reader may see that are behind in their sync, as the text of each gap
+    /// (`db::sync::SyncGap`). A fact about the bindings, not about the rows, so no row decides it.
+    sync_gaps: Vec<String>,
     /// Evidence that is there because an edge of the snapshot touches a requested object.
     related: HashSet<String>,
     /// The generation of an unpinned query was fenced during the read: it is not reported.
@@ -677,9 +681,23 @@ async fn read_permissions(
         rows,
         gaps,
         neighbor_gaps,
+        sync_gaps: sync_gap_texts(scope, conn, budget, request, window.now).await?,
         related: related_ids,
         fenced: false,
     })
+}
+
+/// The text of each sync gap of the repository for the request's purpose (`find_sync_gaps`).
+async fn sync_gap_texts(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    budget: Budget,
+    request: &QueryRequest,
+    now: Timestamp,
+) -> Result<Vec<String>, Stop> {
+    budget.arm(conn).await?;
+    let gaps = find_sync_gaps(scope, conn, &request.repo, request.purpose.as_str(), now).await?;
+    Ok(gaps.iter().map(ToString::to_string).collect())
 }
 
 /// The second permission read, with a fresh clock, for the rows of the first and for the evidence
@@ -800,6 +818,7 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
         rows,
         mut gaps,
         neighbor_gaps,
+        sync_gaps,
         related,
         fenced: _,
     } = read;
@@ -821,5 +840,10 @@ fn share_rows(scope: &TenantScope, request: &QueryRequest, read: Read) -> QueryR
             gaps.push(gap);
         }
     }
-    reply(shared.items, gaps)
+    let mut response = reply(shared.items, gaps);
+    response
+        .gaps
+        .extend(sync_gaps.iter().filter_map(|gap| NonEmpty::parse(gap).ok()));
+    response.complete = response.gaps.is_empty();
+    response
 }

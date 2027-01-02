@@ -7,8 +7,11 @@
 //! seq 0, no position. The migration (0009) keeps the numbering: the first row is seq 1 and every
 //! change is by one.
 
+use super::query::scope_where;
 use crate::TenantScope;
+use kb_contract::{RepoRef, Timestamp};
 use sqlx::postgres::PgConnection;
+use std::fmt;
 
 /// The largest `seq` the contract allows (2^53 - 1). The table refuses a larger one too.
 pub const MAX_SEQ: u64 = 9_007_199_254_740_991;
@@ -183,4 +186,72 @@ async fn advance(
         seq: next,
         position: Some(position.to_owned()),
     }))
+}
+
+/// A binding the reader may see whose sync is out of date, as a gap of `/v1/query`. Its text is
+/// part of the API (documented in `contracts/README.md`): `sync_never binding=<key>` for a
+/// binding that never advanced its cursor, and
+/// `sync_stale binding=<key> last_sync=<RFC 3339 UTC time>` for one whose last advance is older
+/// than its freshness limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncGap {
+    pub binding_key: String,
+    /// The last advance of the cursor. `None`: it never advanced.
+    pub last_sync: Option<Timestamp>,
+}
+
+impl fmt::Display for SyncGap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.last_sync {
+            Some(at) => write!(f, "sync_stale binding={} last_sync={at}", self.binding_key),
+            None => write!(f, "sync_never binding={}", self.binding_key),
+        }
+    }
+}
+
+/// The bindings of the repository that are past their freshness limit at `now`, or never synced.
+///
+/// Who is named is decided here, by what the reader could already see: a binding of the caller's
+/// tenant and repository that lists the query's purpose, the same rule that lets its evidence into
+/// an answer. Nothing about evidence goes in, so no hidden item is counted or named, and the
+/// answer does not depend on `text`, `objects` or `as_of`. A binding whose limit is NULL is not
+/// tracked. Exactly the limit is fresh, one second more is stale (the rule of permission age).
+/// Ordered by binding key.
+///
+/// # Errors
+/// Fails when the database refuses the statement or the time is out of range.
+pub async fn find_sync_gaps(
+    scope: &TenantScope,
+    conn: &mut PgConnection,
+    repo: &RepoRef,
+    purpose: &str,
+    now: Timestamp,
+) -> Result<Vec<SyncGap>, sqlx::Error> {
+    let rows: Vec<(String, Option<i64>)> = sqlx::query_as(concat!(
+        "SELECT b.binding_key, extract(epoch FROM c.updated_at)::bigint \
+         FROM source_bindings b \
+         JOIN repositories r ON r.repository_id = b.repository_id \
+         LEFT JOIN sync_cursors c ON c.binding_id = b.binding_id \
+         WHERE ",
+        scope_where!(),
+        " AND $5 = ANY(b.purposes) AND b.freshness_limit_seconds IS NOT NULL \
+         AND (c.updated_at IS NULL \
+              OR c.updated_at + make_interval(secs => b.freshness_limit_seconds) < $6) \
+         ORDER BY b.binding_key"
+    ))
+    .bind(scope.tenant_key())
+    .bind(repo.org.as_str())
+    .bind(repo.provider_instance.as_str())
+    .bind(repo.repository.as_str())
+    .bind(purpose)
+    .bind(super::query::to_time(now)?)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(binding_key, synced)| SyncGap {
+            binding_key,
+            last_sync: synced.map(Timestamp::from_unix),
+        })
+        .collect())
 }
