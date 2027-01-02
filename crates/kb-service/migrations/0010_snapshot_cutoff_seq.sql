@@ -58,12 +58,26 @@ UPDATE claim_sets c SET ingest_seq = seconds.n FROM seconds WHERE seconds.record
 
 ALTER TABLE claim_sets ENABLE TRIGGER keep_append_only;
 
--- The number of the last second at or before the cutoff; 0 when nothing was recorded by then.
-UPDATE snapshots s SET cutoff_seq = coalesce((
-    SELECT max(n) FROM (
-        SELECT recorded_at, dense_rank() OVER (ORDER BY recorded_at) AS n
-        FROM (SELECT recorded_at FROM evidence UNION SELECT recorded_at FROM claim_sets) t
-    ) seconds WHERE seconds.recorded_at <= s.cutoff_at), 0);
+-- The number of the last second at or before the cutoff; 0 when nothing was recorded by then. That
+-- number is the count of distinct seconds up to the cutoff, so one ordered pass over the seconds and
+-- the cutoffs together gives every snapshot its number: a second sorts before a cutoff of the same
+-- time, and the running count of seconds is read at each cutoff. No ranking is repeated per snapshot,
+-- and no temporary table is needed (kb_owner has no TEMPORARY right, scripts/db/init-roles.sql).
+WITH marks AS (
+    SELECT t, is_cutoff, repository_id, generation,
+           count(*) FILTER (WHERE NOT is_cutoff)
+               OVER (ORDER BY t, is_cutoff ROWS UNBOUNDED PRECEDING) AS n
+    FROM (
+        SELECT recorded_at AS t, false AS is_cutoff, NULL::bigint AS repository_id,
+               NULL::bigint AS generation
+        FROM (SELECT recorded_at FROM evidence UNION SELECT recorded_at FROM claim_sets) distinct_seconds
+        UNION ALL
+        SELECT cutoff_at, true, repository_id, generation FROM snapshots
+    ) all_marks
+)
+UPDATE snapshots s SET cutoff_seq = marks.n
+FROM marks
+WHERE marks.is_cutoff AND marks.repository_id = s.repository_id AND marks.generation = s.generation;
 
 -- New rows continue after the highest number given above.
 SELECT setval('ingest_seq', 1 + greatest(
