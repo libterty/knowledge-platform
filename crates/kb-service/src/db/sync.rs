@@ -243,7 +243,8 @@ impl SyncGaps {
 /// binding's cursor never moves again, so it would be named for ever). Nothing about evidence
 /// goes in, so no hidden item is counted or named, and the answer does not depend on `text`,
 /// `objects` or `as_of`. A binding whose limit is NULL is not tracked. Exactly the limit is
-/// fresh, one second more is stale (the rule of permission age). Ordered by binding key, cut at
+/// fresh, one second more is stale (the rule of permission age). The database clock is cut to
+/// whole seconds, like `updated_at`, so a fraction of a second never makes a binding stale early. Ordered by binding key, cut at
 /// [`MAX_SYNC_GAPS`].
 ///
 /// # Errors
@@ -266,7 +267,7 @@ pub async fn find_sync_gaps(
          AND NOT EXISTS (SELECT 1 FROM revocations rv \
                          WHERE rv.binding_id = b.binding_id AND rv.target = 'binding') \
          AND (c.updated_at IS NULL \
-              OR c.updated_at + make_interval(secs => b.freshness_limit_seconds) < coalesce($6, now())) \
+              OR c.updated_at + make_interval(secs => b.freshness_limit_seconds) < coalesce($6, date_trunc('second', now()))) \
          ORDER BY b.binding_key LIMIT $7"
     ))
     .bind(scope.tenant_key())
