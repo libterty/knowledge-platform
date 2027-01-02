@@ -25,7 +25,9 @@
 //! not served from the old lookup.
 
 use super::error::internal;
-use super::{ApiError, AppState, QUERY_BODY_LIMIT, authorization, decode_request, read_body};
+use super::{
+    ApiError, AppState, QUERY_BODY_LIMIT, RequestStart, authorization, decode_request, read_body,
+};
 use crate::TenantScope;
 use crate::auth::{Principal, Role, authenticate, bearer_token};
 use crate::db::evidence::EvidenceRow;
@@ -37,6 +39,7 @@ use crate::db::query::{
 use crate::db::snapshots::{SnapshotRow, get, is_ready, latest_ready, latest_ready_for_revision};
 use crate::db::sync::find_sync_gaps;
 use crate::share::{BodySource, ShareContext, attach_bodies, share_by, shareable};
+use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -80,10 +83,11 @@ const GAP_POLICY_CHANGED: &str = "policy_changed";
 
 pub(super) async fn handle(
     State(state): State<AppState>,
+    Extension(RequestStart(started)): Extension<RequestStart>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    match run(&state, &headers, body).await {
+    match run(&state, &headers, body, started).await {
         Ok(response) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -161,8 +165,14 @@ fn deadline_of(body: &[u8], cap_ms: u64) -> Duration {
     Duration::from_millis(wanted.min(cap_ms))
 }
 
-async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8>, ApiError> {
-    let started = Instant::now();
+async fn run(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Body,
+    // When the request reached the service: before the quarantine lookup, which is part of the
+    // deadline.
+    started: Instant,
+) -> Result<Vec<u8>, ApiError> {
     // The body is read within the shortest time the service ever gives a query, counted from the
     // first byte: a client that is too slow gets a 408 and holds nothing.
     let body_time = state

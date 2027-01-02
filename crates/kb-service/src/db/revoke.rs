@@ -40,6 +40,9 @@ pub enum RevokeError {
     UnknownBinding,
     /// `effective_at` is more than a minute ahead of the database clock.
     EffectiveAtInFuture,
+    /// `revoke_expecting` found the repository's epoch is not the one the caller expected. Nothing
+    /// was written.
+    EpochMoved,
     Db(sqlx::Error),
 }
 
@@ -48,6 +51,7 @@ impl fmt::Display for RevokeError {
         match self {
             Self::UnknownBinding => f.write_str("unknown binding"),
             Self::EffectiveAtInFuture => f.write_str("effective_at is in the future"),
+            Self::EpochMoved => f.write_str("the policy epoch is not the expected one"),
             Self::Db(error) => write!(f, "database error: {error}"),
         }
     }
@@ -103,7 +107,7 @@ fn to_time(timestamp: Timestamp) -> Result<OffsetDateTime, sqlx::Error> {
 }
 
 /// The binding with `binding_key` in the repository, if the repository is in the caller's tenant.
-async fn binding_id(
+pub(crate) async fn binding_id(
     scope: &TenantScope,
     conn: &mut PgConnection,
     repository_id: i64,
@@ -229,6 +233,33 @@ pub async fn revoke(
     repository_id: i64,
     request: &RevokeRequest,
 ) -> Result<Revoked, RevokeError> {
+    revoke_inner(scope, pool, repository_id, request, None).await
+}
+
+/// Like [`revoke`], for a replay: the revocation must take epoch `expected_epoch`. The check runs
+/// inside the transaction, after the repository lock and before the insert, so a revocation that
+/// took the epoch first makes this one write nothing.
+///
+/// # Errors
+/// As [`revoke`], and [`RevokeError::EpochMoved`] when the repository's epoch is not
+/// `expected_epoch - 1`.
+pub async fn revoke_expecting(
+    scope: &TenantScope,
+    pool: &PgPool,
+    repository_id: i64,
+    request: &RevokeRequest,
+    expected_epoch: i64,
+) -> Result<Revoked, RevokeError> {
+    revoke_inner(scope, pool, repository_id, request, Some(expected_epoch)).await
+}
+
+async fn revoke_inner(
+    scope: &TenantScope,
+    pool: &PgPool,
+    repository_id: i64,
+    request: &RevokeRequest,
+    expected_epoch: Option<i64>,
+) -> Result<Revoked, RevokeError> {
     let mut tx = pool.begin().await?;
     let too_late: bool =
         sqlx::query_scalar("SELECT $1::timestamptz > now() + make_interval(secs => $2)")
@@ -243,6 +274,16 @@ pub async fn revoke(
         .await?
         .ok_or(RevokeError::UnknownBinding)?;
     lock_repository_exclusive(&mut tx, repository_id).await?;
+    if let Some(expected) = expected_epoch {
+        let current: i64 =
+            sqlx::query_scalar("SELECT policy_epoch FROM repositories WHERE repository_id = $1")
+                .bind(repository_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if current + 1 != expected {
+            return Err(RevokeError::EpochMoved);
+        }
+    }
     let (revocation_id, epoch) = append_to_ledger(&mut tx, repository_id, binding, request).await?;
     let object = request.object.as_ref();
     let walked = sqlx::query(REVOKE_SQL)

@@ -69,7 +69,7 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
         .map_err(|error| match error {
             RevokeError::UnknownBinding => ApiError::NotFound,
             RevokeError::EffectiveAtInFuture => ApiError::InvalidRequest,
-            RevokeError::Db(_) => internal("revoke_db_error"),
+            RevokeError::Db(_) | RevokeError::EpochMoved => internal("revoke_db_error"),
         })?;
     // Ids and counts only: the reason and the names in the request are not logged.
     tracing::info!(

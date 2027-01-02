@@ -42,6 +42,7 @@ async fn migrating_an_empty_database_creates_the_tables() {
             "repositories",
             "revocations",
             "revoked_evidence",
+            "service_state",
             "snapshot_sources",
             "snapshots",
             "source_bindings",

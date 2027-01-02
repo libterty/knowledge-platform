@@ -29,6 +29,9 @@ pub enum ApiError {
     /// The service could not get to the point of knowing who is asking, or whether they may, before
     /// the deadline: busy, not refused. The body is not an error/v1 record, and `Retry-After: 1` is set.
     Unavailable,
+    /// The database was restored and its revocation ledger is not confirmed complete yet: every
+    /// request is refused, whoever asks. The body is not an error/v1 record.
+    Quarantined,
     /// A failure on our side. The contract has no code for it, so the body is not an error/v1 record.
     Internal,
 }
@@ -44,7 +47,7 @@ impl ApiError {
             Self::Conflict(_) | Self::CheckpointMoved => StatusCode::CONFLICT,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::Quarantined => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -76,7 +79,7 @@ impl ApiError {
                 ErrorCode::InvalidRequest,
                 "the request body was not received in time",
             ),
-            Self::Unavailable | Self::Internal => return None,
+            Self::Unavailable | Self::Quarantined | Self::Internal => return None,
         })
     }
 }
@@ -92,6 +95,7 @@ impl IntoResponse for ApiError {
                 json!({"schema": "error/v1", "error": error})
             }
             None if self == Self::Unavailable => json!({"error": "unavailable"}),
+            None if self == Self::Quarantined => json!({"error": "quarantined"}),
             None => json!({"error": "internal_error"}),
         };
         let mut response = (
@@ -122,7 +126,7 @@ mod tests {
     use kb_contract::ErrorResponse;
     use kb_contract::schema_tag::decode_str;
 
-    const ALL: [ApiError; 13] = [
+    const ALL: [ApiError; 14] = [
         ApiError::Unauthorized,
         ApiError::Forbidden,
         ApiError::NotFound,
@@ -135,6 +139,7 @@ mod tests {
         ApiError::UnsupportedAudience,
         ApiError::RequestTimeout,
         ApiError::Unavailable,
+        ApiError::Quarantined,
         ApiError::Internal,
     ];
 
@@ -151,6 +156,8 @@ mod tests {
                 assert_eq!(text, r#"{"error":"internal_error"}"#);
             } else if error == ApiError::Unavailable {
                 assert_eq!(text, r#"{"error":"unavailable"}"#);
+            } else if error == ApiError::Quarantined {
+                assert_eq!(text, r#"{"error":"quarantined"}"#);
             } else {
                 assert!(decode_str::<ErrorResponse>(&text).is_ok(), "{text}");
             }
@@ -170,6 +177,7 @@ mod tests {
         assert_eq!(ApiError::PayloadTooLarge.status(), 413);
         assert_eq!(ApiError::RequestTimeout.status(), 408);
         assert_eq!(ApiError::Unavailable.status(), 503);
+        assert_eq!(ApiError::Quarantined.status(), 503);
         assert_eq!(ApiError::Internal.status(), 500);
     }
 }

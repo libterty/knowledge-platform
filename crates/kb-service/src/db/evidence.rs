@@ -615,6 +615,80 @@ pub async fn write_batch_with_deletes(
     })
 }
 
+/// Why [`replay_delete`] wrote nothing.
+#[derive(Debug)]
+pub enum ReplayDeleteError {
+    /// No binding with that key in the repository.
+    UnknownBinding,
+    /// The delete would not take the epoch it had: another ledger row got in first, or the delete
+    /// found its time covered already and added no row. Nothing was written.
+    EpochMoved,
+    Write(WriteError),
+}
+
+impl From<sqlx::Error> for ReplayDeleteError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Write(WriteError::Db(error))
+    }
+}
+
+/// Re-applies a delete row of the ledger to a restored database (see `restore`): the same code
+/// as the original delete (`delete::apply`: the ledger row, the lineage walk and the purge jobs),
+/// under the repository's exclusive lock, in one transaction. The delete must take epoch
+/// `expected_epoch`: the epoch is checked before and after, and anything else rolls the whole
+/// transaction back.
+///
+/// # Errors
+/// [`ReplayDeleteError::UnknownBinding`], [`ReplayDeleteError::EpochMoved`], and
+/// [`ReplayDeleteError::Write`] as `delete::apply` says.
+pub async fn replay_delete(
+    scope: &TenantScope,
+    pool: &PgPool,
+    repository_id: i64,
+    delete: (&str, &kb_contract::ObjectRef, Timestamp),
+    expected_epoch: i64,
+) -> Result<(), ReplayDeleteError> {
+    let (binding_key, object, observed_at) = delete;
+    let mut tx = pool.begin().await?;
+    let binding_id = super::revoke::binding_id(scope, &mut tx, repository_id, binding_key)
+        .await?
+        .ok_or(ReplayDeleteError::UnknownBinding)?;
+    let binding = load_binding(scope, &mut tx, binding_id)
+        .await
+        .map_err(ReplayDeleteError::Write)?;
+    lock_repository_exclusive(&mut tx, binding.repository_id).await?;
+    let before = current_epoch(&mut tx, binding.repository_id)
+        .await
+        .map_err(ReplayDeleteError::Write)?;
+    if before + 1 != expected_epoch {
+        return Err(ReplayDeleteError::EpochMoved);
+    }
+    let name = |text: &str| {
+        kb_contract::NonEmpty::parse(text)
+            .map_err(|_| ReplayDeleteError::Write(WriteError::Invalid("a name is empty")))
+    };
+    let delete = IngestDelete {
+        binding: name(&binding.binding_key)?,
+        source: Source {
+            provider: name(&binding.provider)?,
+            instance: name(&binding.source_instance)?,
+        },
+        object: object.clone(),
+        observed_at,
+    };
+    delete::apply(&mut tx, binding_id, &binding, &delete)
+        .await
+        .map_err(ReplayDeleteError::Write)?;
+    let after = current_epoch(&mut tx, binding.repository_id)
+        .await
+        .map_err(ReplayDeleteError::Write)?;
+    if after != expected_epoch {
+        return Err(ReplayDeleteError::EpochMoved);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 fn claims_of(item: &IngestItem) -> &[kb_contract::RelationClaim] {
     item.relations.as_deref().unwrap_or_default()
 }
