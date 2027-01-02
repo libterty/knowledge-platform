@@ -12,6 +12,7 @@
 
 use super::Facts;
 use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
+use crate::contract::has_scheme;
 use crate::facts::{FileFacts, Literal};
 use kb_contract::{CodeRevision, RelationClaim};
 use std::collections::BTreeMap;
@@ -47,16 +48,6 @@ pub(super) fn fold(dir: &str, rel: &str) -> Option<String> {
         }
     }
     Some(parts.join("/"))
-}
-
-/// `scheme:` in front, as in `https://..` or `urn:..`.
-fn has_scheme(target: &str) -> bool {
-    target.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    })
 }
 
 fn single<'a>(paths: &[&'a str]) -> Option<&'a str> {

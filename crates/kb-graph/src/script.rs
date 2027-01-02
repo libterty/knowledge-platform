@@ -25,15 +25,21 @@
 //! assigns in the function around them, as the language hoists them.
 //!
 //! An event call whose first argument is one of Node's own event names (`SCRIPT_BUILTIN_EVENTS`)
-//! is a claim only when it cannot be on a Node stream, socket or process: a call with no receiver,
-//! or one on a plain name that the file imports once from a relative specifier (a file of the
-//! tree) and nothing rebinds or assigns. Parameters, locals, `process`, `this.x`, longer chains
-//! and names imported from a package are dropped, which can miss a real event and never joins
-//! unrelated streams. The rule is decided in `finish`, when the names are known.
+//! gives no claim, with one exception: `message`, the name a real cross-language event is given,
+//! is a claim when the call has no receiver, or is on a plain name that the file imports once
+//! from a relative specifier (a file of the tree) and nothing rebinds or assigns. Every other
+//! built-in name (`error`, `close`, `data`, ..) stays out even on such a name, because a pool,
+//! a client or a server that a file of the tree exports emits them too, and they would meet at
+//! one event node. Parameters, locals, `process`, `this.x`, longer chains and names imported
+//! from a package are dropped for `message` as well. This can miss a real event and never
+//! joins unrelated streams. The rule is decided in `finish`, when the names are known.
 //!
 //! A plain string that may name a contract file is kept as a literal, as in Rust: the specifier
 //! of an `import`, `export .. from`, `require` or `import()` when it is relative (a path from
 //! this file), the value of a `$ref` property (without its `#fragment`), and any other string.
+//! A `$ref` without a scheme is always a path from this file, and one with a scheme (`https:`,
+//! `urn:`) names an `$id`, as in a contract; it never names a file by its name or by a path from
+//! the root of the tree. Any other string is matched as in Rust.
 
 use crate::cache::Language;
 use crate::event::{

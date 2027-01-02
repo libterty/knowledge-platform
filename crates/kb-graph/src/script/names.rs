@@ -1,6 +1,6 @@
 //! Which names a scope binds, and what `finish` makes of calls once the whole file is known.
 
-use super::{Receiver, Walker};
+use super::{PendingEvent, Receiver, Walker};
 use crate::facts::{Callee, DefKind, EventSite, FileFacts, ImportBinding, Origin};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -176,9 +176,17 @@ impl Walker<'_> {
         }
     }
 
-    /// Whether an event call of a built-in name is on a receiver that can be a bus of ours: no
-    /// receiver at all, or a name imported once, from a file of the tree, and never rebound.
-    /// Streams, sockets, `process` and child processes are parameters, locals and globals.
+    /// Whether a built-in event call is the `message` of a bus of ours. Every other built-in name
+    /// (`error`, `close`, ..) is also what a pool, a client or a server that a file of the tree
+    /// exports emits, so it is never an event; `message` is the name a real cross-language event
+    /// is given, and only on a bus: no receiver at all, or a name imported once from a file of
+    /// the tree and never rebound. Streams, sockets, `process` and child processes are
+    /// parameters, locals and globals.
+    fn is_bus_message(&self, event: &PendingEvent, scope: usize, module: &Module) -> bool {
+        event.name.as_deref() == Some("message")
+            && self.bus_receiver(&event.receiver, scope, module)
+    }
+
     fn bus_receiver(&self, receiver: &Receiver, scope: usize, module: &Module) -> bool {
         match receiver {
             Receiver::Bare => true,
@@ -203,7 +211,7 @@ impl Walker<'_> {
             let event = self
                 .events
                 .remove(&at)
-                .filter(|e| !e.builtin || self.bus_receiver(&e.receiver, scope, &module));
+                .filter(|e| !e.builtin || self.is_bus_message(e, scope, &module));
             if let (Some(event), false) = (event, bound_here) {
                 self.facts.events.push(EventSite {
                     role: event.role,

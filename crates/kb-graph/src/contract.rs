@@ -138,6 +138,16 @@ pub fn shows_schema_key(bytes: &[u8]) -> bool {
         })
 }
 
+/// `scheme:` in front, as in `https://..` or `urn:..`.
+pub(crate) fn has_scheme(target: &str) -> bool {
+    target.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
 /// # Errors
 /// [`ParseFailure::InvalidJson`] when the text is not one JSON document (or is nested too deep).
 pub fn extract(text: &str) -> Result<ContractFacts, ParseFailure> {
@@ -464,5 +474,5 @@ mod tests {
     }
 
     const PINNED_LISTS_HASH: &str =
-        "a7872a4fbed7eb181b776c2db14d04d6a4a2a18f4dd56f3a836b199213c75550";
+        "88a57f7373aac061eab8cbfddce3a0079b9ef2888cb7100dea9e5ea88853b722";
 }

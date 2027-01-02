@@ -866,19 +866,27 @@ fn a_script_that_the_caller_did_not_give_still_blocks_the_specifier() {
 }
 
 #[test]
-fn a_built_in_event_name_is_an_event_only_on_a_bus_imported_from_the_tree() {
-    let source = "import { bus } from './bus';\nimport { socket } from 'ws';\nfunction f(stream) {\n  stream.on('error', h);\n  stream.once('data', h);\n  stream.addListener('close', h);\n  process.on('exit', h);\n  process.stdout.on('drain', h);\n  socket.on('message', h);\n  this.bus.emit('end');\n  bus.emit('exit');\n  bus.on('message', h);\n  bus.on('order.created', h);\n  stream.on(name, h);\n  bus.emit(name);\n  emit('finish');\n}\n";
+fn only_message_is_an_event_on_a_bus_imported_from_the_tree() {
+    let source = "import { bus } from './bus';\nimport { socket } from 'ws';\nfunction f(stream) {\n  stream.on('error', h);\n  stream.once('data', h);\n  stream.addListener('close', h);\n  process.on('exit', h);\n  process.stdout.on('drain', h);\n  socket.on('message', h);\n  this.bus.emit('message');\n  bus.emit('exit');\n  bus.on('message', h);\n  bus.on('error', h);\n  bus.on('order.created', h);\n  stream.on(name, h);\n  bus.emit(name);\n  emit('finish');\n  emit('message');\n  stream.on('message', h);\n}\n";
     let built = run(&[("a.js", source), ("bus.js", "export const bus = 1;\n")]);
     assert_eq!(
         events(&built, "a.js"),
         [
-            "publishes symbol:a.js::f -> event:event:exit Inferred 11-11",
-            "publishes symbol:a.js::f -> event:event:finish Inferred 16-16",
-            "publishes symbol:a.js::f -> name:emit Unknown 15-15",
+            "publishes symbol:a.js::f -> event:event:message Inferred 18-18",
+            "publishes symbol:a.js::f -> name:emit Unknown 16-16",
             "subscribes symbol:a.js::f -> event:event:message Inferred 12-12",
-            "subscribes symbol:a.js::f -> event:event:order.created Inferred 13-13",
+            "subscribes symbol:a.js::f -> event:event:order.created Inferred 14-14",
         ]
     );
+}
+
+#[test]
+fn a_stream_name_on_an_imported_object_is_no_event() {
+    // `./db` may export a pool, a client or a server: `error` and `close` are theirs.
+    let source =
+        "import { db } from './db';\ndb.on('error', h);\ndb.on('close', h);\ndb.emit('end');\n";
+    let built = run(&[("a.js", source), ("db.js", "export const db = 1;\n")]);
+    assert_eq!(events(&built, "a.js"), Vec::<String>::new());
 }
 
 #[test]
@@ -964,5 +972,49 @@ fn a_javascript_file_and_a_file_name_literal_reach_the_contract_too() {
     assert_eq!(
         references(&built, "src/b.js"),
         ["references file:src/b.js -> file:schemas/order.schema.json Inferred 1-1"]
+    );
+}
+
+fn reference_targets(build: &Build, path: &str) -> Vec<String> {
+    references(build, path)
+        .iter()
+        .filter_map(|l| l.split("-> file:").nth(1))
+        .map(|t| t.split(' ').next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_scheme_less_ref_is_a_path_from_its_own_file() {
+    let source = "const a = { $ref: 'schemas/order.schema.json' };\n";
+    let root = ORDER_SCHEMA;
+    let near = (
+        "packages/web/schemas/order.schema.json",
+        "{\"type\": \"object\"}\n",
+    );
+    // Two schemas of the same name: the one next to the file.
+    let built = run(&[root, near, ("packages/web/a.ts", source)]);
+    assert_eq!(
+        reference_targets(&built, "packages/web/a.ts"),
+        ["packages/web/schemas/order.schema.json"]
+    );
+    // Only the one at the root of the tree: not a path from the file, and no guess.
+    let built = run(&[root, ("packages/web/a.ts", source)]);
+    assert_eq!(
+        references(&built, "packages/web/a.ts"),
+        Vec::<String>::new()
+    );
+    // Nor is a bare file name guessed for a `$ref`.
+    let bare = "const a = { $ref: 'order.schema.json' };\n";
+    let built = run(&[root, ("packages/web/a.ts", bare)]);
+    assert_eq!(
+        references(&built, "packages/web/a.ts"),
+        Vec::<String>::new()
+    );
+    // A `$ref` with a scheme names an `$id`.
+    let by_id = "const a = { $ref: 'https://example.invalid/order#/x' };\n";
+    let built = run(&[root, near, ("packages/web/a.ts", by_id)]);
+    assert_eq!(
+        reference_targets(&built, "packages/web/a.ts"),
+        ["schemas/order.schema.json"]
     );
 }

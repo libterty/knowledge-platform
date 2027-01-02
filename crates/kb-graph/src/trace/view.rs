@@ -86,11 +86,14 @@ fn strictly_inside(inner: LineRange, outer: LineRange) -> bool {
     inner != outer && outer.start <= inner.start && inner.end <= outer.end
 }
 
-/// `inner` is a definition inside `outer`: on fewer lines, or, when they share all their lines
-/// (`class C { m() {} }`, `trait T { fn m() {} }` on one line), a member named under it.
-fn nested_in(inner: &Def, outer: &Def) -> bool {
+/// `inner` is a definition inside `outer`: on fewer lines, or, in a script, when they share all
+/// their lines (`class C { m() {} }` on one line), a member named under it. A qualified name is
+/// no proof of nesting in Rust (`Id::get` of an `impl` is a sibling of `struct Id`), so there
+/// `class_members` is false.
+fn nested_in(inner: &Def, outer: &Def, class_members: bool) -> bool {
     strictly_inside(inner.range, outer.range)
-        || (inner.range == outer.range
+        || (class_members
+            && inner.range == outer.range
             && inner
                 .id
                 .strip_prefix(outer.id)
@@ -305,6 +308,8 @@ impl<'a> View<'a> {
         let Some(defs) = self.defs.get(path) else {
             return Vec::new();
         };
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let script = crate::Language::of(file).is_some_and(crate::Language::is_script);
         let headers: Vec<LineRange> = self
             .build
             .shapes
@@ -321,7 +326,7 @@ impl<'a> View<'a> {
                     .iter()
                     .filter_map(|r| clip(*r, def.range))
                     .collect();
-                for inner in defs.iter().filter(|d| nested_in(d, def)) {
+                for inner in defs.iter().filter(|d| nested_in(d, def, script)) {
                     left = subtract(left, inner.range);
                 }
                 !left.is_empty() || headers.iter().any(|h| strictly_inside(def.range, *h))

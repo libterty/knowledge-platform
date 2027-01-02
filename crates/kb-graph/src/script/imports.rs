@@ -1,6 +1,7 @@
 //! `import` and `export` declarations, and the calls that load a module by a literal name.
 
 use super::{Walker, lines_of};
+use crate::contract::has_scheme;
 use crate::event::script_literal_name;
 use crate::facts::{Export, Import, ImportBinding, Literal};
 use tree_sitter::Node;
@@ -71,7 +72,9 @@ impl Walker<'_> {
         let text = script_literal_name(self.text(value))
             .map(|t| t.split('#').next().unwrap_or_default().to_owned())
             .unwrap_or_default();
-        let relative = text.starts_with("./") || text.starts_with("../");
+        // Like a `$ref` in a contract: without a scheme it is a path from this file, whatever it
+        // starts with; with one it is an `$id`. It never names a contract by its file name.
+        let relative = !has_scheme(&text);
         let caller = self.caller_id(ctx);
         self.contract_literal(value, caller, &text, relative);
     }
