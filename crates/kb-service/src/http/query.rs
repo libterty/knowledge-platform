@@ -474,7 +474,10 @@ async fn read_guarded(
 ) -> Result<Guarded, Stop> {
     budget.arm(conn).await?;
     let before = policy_epoch(scope, conn, repository).await?;
+    // First, so a timeout here loses nothing that was found.
+    let sync_gaps = sync_gap_texts(scope, conn, budget, request, pin).await?;
     let mut read = read_permissions(scope, conn, budget, request, pin).await?;
+    read.sync_gaps = sync_gaps;
     fetch_excerpts(scope, conn, budget, request, &mut read.rows).await?;
     budget.arm(conn).await?;
     if policy_epoch(scope, conn, repository).await? != before {
@@ -681,23 +684,28 @@ async fn read_permissions(
         rows,
         gaps,
         neighbor_gaps,
-        sync_gaps: sync_gap_texts(scope, conn, budget, request, window.now).await?,
+        sync_gaps: Vec::new(),
         related: related_ids,
         fenced: false,
     })
 }
 
-/// The text of each sync gap of the repository for the request's purpose (`find_sync_gaps`).
+/// The text of each sync gap of the repository for the request's purpose (`find_sync_gaps`), as
+/// of now. None for a historical query, one with `as_of` or pinned to a snapshot or revision:
+/// today's freshness says nothing about a past generation.
 async fn sync_gap_texts(
     scope: &TenantScope,
     conn: &mut PgConnection,
     budget: Budget,
     request: &QueryRequest,
-    now: Timestamp,
+    pin: Option<&Pin>,
 ) -> Result<Vec<String>, Stop> {
+    if request.as_of.is_some() || pin.is_some_and(|pin| pin.cutoff.is_some()) {
+        return Ok(Vec::new());
+    }
     budget.arm(conn).await?;
-    let gaps = find_sync_gaps(scope, conn, &request.repo, request.purpose.as_str(), now).await?;
-    Ok(gaps.iter().map(ToString::to_string).collect())
+    let gaps = find_sync_gaps(scope, conn, &request.repo, request.purpose.as_str(), None).await?;
+    Ok(gaps.texts())
 }
 
 /// The second permission read, with a fresh clock, for the rows of the first and for the evidence

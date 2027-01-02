@@ -155,7 +155,7 @@ async fn a_binding_past_its_limit_is_named_with_its_last_sync_until_it_syncs_aga
     assert_eq!(
         gap_texts(&response),
         [format!(
-            "sync_stale binding=tracker-east last_sync={synced}"
+            "sync_stale last_sync={synced} binding=tracker-east"
         )]
     );
     // Its evidence is still answered: the gap says how old, it does not hide anything.
@@ -233,5 +233,53 @@ async fn the_gap_does_not_depend_on_what_the_query_asked() {
             .all(|g| g == &["sync_never binding=tracker-west"]),
         "{seen:?}"
     );
+    w.db.finish().await;
+}
+
+/// Asks with extra request fields and returns the answer and its gaps as text.
+async fn gaps_with(w: &World, extra: &serde_json::Value) -> (QueryResponse, Vec<String>) {
+    let mut request = query_request("repo-17", extra);
+    request["recipients"] = json!([{"type": "person"}]);
+    let (status, body) = post_json(&w.router, "/v1/query", Some(&w.reader), &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: QueryResponse = decode(&body).unwrap();
+    let gaps = response
+        .gaps
+        .iter()
+        .map(|g| g.as_str().to_owned())
+        .collect();
+    (response, gaps)
+}
+
+#[tokio::test]
+async fn a_revoked_binding_stops_being_reported_and_the_answer_is_complete() {
+    let w = world().await;
+    sync_once(&w, 0).await;
+    age_cursors(&w, 2 * 86_400).await;
+    let (_, before) = gaps_with(&w, &json!({})).await;
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    let policy = w.db.policy("tenant-a", w.repository).await;
+    let revoke = json!({
+        "schema": "revoke-request/v1", "target": "binding", "binding": "tracker-east",
+        "reason": "owner request (synthetic)", "effective_at": common::http::ago(5)
+    });
+    let (status, body) = post_json(&w.router, "/v1/revoke", Some(&policy), &revoke).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (response, after) = gaps_with(&w, &json!({})).await;
+    assert!(after.is_empty(), "{after:?}");
+    assert!(response.complete);
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_replay_with_as_of_carries_no_sync_gaps() {
+    let w = world().await;
+    // The binding never synced: a current query names it.
+    assert_eq!(gaps_with(&w, &json!({})).await.1.len(), 1);
+    // A replay at a past time says nothing about today's freshness.
+    let (response, gaps) = gaps_with(&w, &json!({"as_of": common::http::ago(60)})).await;
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(response.complete);
     w.db.finish().await;
 }

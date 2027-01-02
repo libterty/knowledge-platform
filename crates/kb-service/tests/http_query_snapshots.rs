@@ -1273,3 +1273,39 @@ async fn a_reader_is_not_told_which_sources_a_generation_was_made_from() {
     }
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_query_pinned_to_a_snapshot_carries_no_sync_gaps_but_an_unpinned_one_does() {
+    let w = world().await;
+    // The binding is tracked (the helper turns it off) and has never synced.
+    sqlx::query("UPDATE source_bindings SET freshness_limit_seconds = 86400")
+        .execute(&w.db.owner)
+        .await
+        .unwrap();
+    let g = ready(&w, SHA).await;
+    let unpinned = ask(&w, &json!({})).await;
+    assert!(
+        unpinned
+            .gaps
+            .iter()
+            .any(|gap| gap.as_str() == "sync_never binding=tracker-east"),
+        "{:?}",
+        unpinned.gaps
+    );
+    for pin in [
+        json!({"snapshot": {"generation": g}}),
+        json!({"revision": SHA}),
+    ] {
+        let pinned = ask(&w, &pin).await;
+        assert!(pinned.snapshot.is_some());
+        assert!(
+            pinned
+                .gaps
+                .iter()
+                .all(|gap| !gap.as_str().starts_with("sync_")),
+            "{:?}",
+            pinned.gaps
+        );
+    }
+    w.db.finish().await;
+}

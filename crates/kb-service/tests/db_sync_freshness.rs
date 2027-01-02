@@ -14,7 +14,7 @@ mod common;
 use common::{TestDb, sqlstate};
 use kb_contract::{RepoRef, Timestamp};
 use kb_service::TenantScope;
-use kb_service::db::sync::{SyncGap, find_sync_gaps};
+use kb_service::db::sync::{MAX_SYNC_GAPS, SyncGap, SyncGaps, find_sync_gaps};
 
 const DENIED: &str = "42501";
 const CHECK_VIOLATION: &str = "23514";
@@ -91,17 +91,21 @@ async fn db_now(f: &Fixture) -> i64 {
         .unwrap()
 }
 
-async fn gaps_for(f: &Fixture, tenant: &str, purpose: &str, unix: i64) -> Vec<SyncGap> {
+async fn all_gaps_for(f: &Fixture, tenant: &str, purpose: &str, unix: i64) -> SyncGaps {
     let mut conn = f.db.api.acquire().await.unwrap();
     find_sync_gaps(
         &TenantScope::for_tests(tenant),
         &mut conn,
         &repo(),
         purpose,
-        Timestamp::from_unix(unix),
+        Some(Timestamp::from_unix(unix)),
     )
     .await
     .unwrap()
+}
+
+async fn gaps_for(f: &Fixture, tenant: &str, purpose: &str, unix: i64) -> Vec<SyncGap> {
+    all_gaps_for(f, tenant, purpose, unix).await.named
 }
 
 async fn gaps_at(f: &Fixture, unix: i64) -> Vec<SyncGap> {
@@ -203,7 +207,7 @@ async fn a_fresh_binding_is_not_named_and_a_stale_one_is_named_with_its_last_syn
     let stamp = Timestamp::from_unix(synced).to_string();
     assert_eq!(
         gaps[0].to_string(),
-        format!("sync_stale binding=tracker-east last_sync={stamp}")
+        format!("sync_stale last_sync={stamp} binding=tracker-east")
     );
     f.db.finish().await;
 }
@@ -262,6 +266,27 @@ async fn bindings_the_reader_can_not_see_are_never_named() {
 }
 
 #[tokio::test]
+async fn without_a_time_the_database_clock_decides() {
+    let f = fixture().await;
+    let fresh = tracked(&f, "tracker-east").await;
+    tracked(&f, "tracker-west").await;
+    advance(&f, fresh).await;
+    let mut conn = f.db.api.acquire().await.unwrap();
+    let gaps = find_sync_gaps(
+        &TenantScope::for_tests("tenant-a"),
+        &mut conn,
+        &repo(),
+        "review",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(names(&gaps.named), ["tracker-west"]);
+    drop(conn);
+    f.db.finish().await;
+}
+
+#[tokio::test]
 async fn gaps_come_in_the_order_of_the_binding_keys() {
     let f = fixture().await;
     tracked(&f, "tracker-west").await;
@@ -269,4 +294,76 @@ async fn gaps_come_in_the_order_of_the_binding_keys() {
     let gaps = gaps_at(&f, db_now(&f).await).await;
     assert_eq!(names(&gaps), ["tracker-east", "tracker-west"]);
     f.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_revoked_binding_is_never_named() {
+    let f = fixture().await;
+    let binding = tracked(&f, "tracker-east").await;
+    tracked(&f, "tracker-west").await;
+    advance(&f, binding).await;
+    let far = db_now(&f).await + 10_000_000;
+    assert_eq!(
+        names(&gaps_at(&f, far).await),
+        ["tracker-east", "tracker-west"]
+    );
+    sqlx::query(
+        "INSERT INTO revocations (repository_id, binding_id, target, reason, effective_at) \
+         VALUES ($1, $2, 'binding', 'owner request (synthetic)', now())",
+    )
+    .bind(f.repository)
+    .bind(binding)
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+    assert_eq!(names(&gaps_at(&f, far).await), ["tracker-west"]);
+    // An object revocation does not retire the binding.
+    sqlx::query(
+        "INSERT INTO revocations (repository_id, binding_id, target, object_type, native_id, revision, reason, effective_at) \
+         SELECT $1, binding_id, 'object', 'issue', '1', '3', 'owner request (synthetic)', now() \
+         FROM source_bindings WHERE binding_key = 'tracker-west'",
+    )
+    .bind(f.repository)
+    .execute(&f.db.api)
+    .await
+    .unwrap();
+    assert_eq!(names(&gaps_at(&f, far).await), ["tracker-west"]);
+    f.db.finish().await;
+}
+
+#[tokio::test]
+async fn many_gaps_are_cut_to_a_bound_with_a_count_of_the_rest() {
+    let f = fixture().await;
+    for n in 0..MAX_SYNC_GAPS + 5 {
+        tracked(&f, &format!("tracker-{n:03}")).await;
+    }
+    let all = all_gaps_for(&f, "tenant-a", "review", db_now(&f).await).await;
+    assert_eq!(all.named.len(), MAX_SYNC_GAPS);
+    assert_eq!(all.more, 5);
+    assert_eq!(all.named[0].binding_key, "tracker-000");
+    assert_eq!(all.texts().last().unwrap(), "sync_more count=5");
+    assert_eq!(all.texts().len(), MAX_SYNC_GAPS + 1);
+
+    // At the bound exactly, nothing is summarised.
+    sqlx::query("DELETE FROM source_bindings WHERE binding_key >= $1")
+        .bind(format!("tracker-{MAX_SYNC_GAPS:03}"))
+        .execute(&f.db.owner)
+        .await
+        .unwrap();
+    let all = all_gaps_for(&f, "tenant-a", "review", db_now(&f).await).await;
+    assert_eq!((all.named.len(), all.more), (MAX_SYNC_GAPS, 0));
+    assert_eq!(all.texts().len(), MAX_SYNC_GAPS);
+    f.db.finish().await;
+}
+
+#[test]
+fn a_key_with_spaces_is_the_rest_of_the_text() {
+    let gap = SyncGap {
+        binding_key: "odd key last_sync=x".to_owned(),
+        last_sync: Some(Timestamp::from_unix(0)),
+    };
+    assert_eq!(
+        gap.to_string(),
+        "sync_stale last_sync=1970-01-01T00:00:00Z binding=odd key last_sync=x"
+    );
 }
