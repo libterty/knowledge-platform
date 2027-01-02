@@ -135,6 +135,42 @@ pub struct EventSite {
     pub name: Option<String>,
 }
 
+/// A whole plain string literal (`event::literal_name`) that may name a contract: the linker
+/// compares it with the paths, file names and `$id`s of the contract files of the tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Literal {
+    pub text: String,
+    /// The enclosing definition, as an index into [`FileFacts::callers`]; `None` outside any
+    /// function. The name is kept once per definition, not once per literal.
+    pub caller: Option<usize>,
+    /// The argument of `include_str!` or `include_bytes!`: a path relative to this file, not a
+    /// name to compare.
+    pub include: bool,
+    pub lines: Lines,
+}
+
+/// A `$ref` string of a JSON Schema file, where it is a schema keyword (not inside `enum`,
+/// `const`, `examples` or `default`, and not a property name).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContractRef {
+    pub target: String,
+    pub lines: Lines,
+}
+
+/// What a JSON file says about being a contract. Whether it is one also depends on its name
+/// (`*.schema.json`), which is the linker's to know, not the facts'.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContractFacts {
+    /// The top level is an object with a string `$schema` or `$id`.
+    pub marked: bool,
+    /// The top-level `$id` without its fragment, when it is a valid name.
+    pub id: Option<String>,
+    pub refs: Vec<ContractRef>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileFacts {
@@ -150,11 +186,17 @@ pub struct FileFacts {
     pub uses: Vec<Use>,
     pub calls: Vec<Call>,
     pub events: Vec<EventSite>,
+    pub literals: Vec<Literal>,
+    /// The distinct qualified names of the definitions that hold a literal.
+    pub callers: Vec<String>,
+    /// Set for a JSON file, whose facts have nothing else: the language in the cache key says
+    /// which parser made them.
+    pub contract: Option<ContractFacts>,
 }
 
 /// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
 /// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
-pub const FACTS_SCHEMA: u32 = 3;
+pub const FACTS_SCHEMA: u32 = 5;
 
 impl FileFacts {
     /// Whether facts read back from a cache could have come from parsing `source`: every line
@@ -205,5 +247,27 @@ impl FileFacts {
                 .events
                 .iter()
                 .all(|e| call_ok(&e.call) && e.name.as_ref().is_none_or(|n| is_valid_name(n)))
+            && self.contract_side_is_plausible(last, max_items, max_text)
+    }
+
+    /// The literals and the contract facts: same bounds as above. `last` is the last line of the
+    /// source, `max_items` the most items and `max_text` the longest text it could hold.
+    fn contract_side_is_plausible(&self, last: u32, max_items: usize, max_text: usize) -> bool {
+        let ok = |lines: &Lines| lines.start <= lines.end && lines.end.get() <= last;
+        self.literals.len() <= max_items
+            && self.callers.len() <= max_items
+            && self.callers.iter().all(|c| c.len() <= max_text)
+            && self.literals.iter().all(|l| {
+                ok(&l.lines)
+                    && is_valid_name(&l.text)
+                    && l.caller.is_none_or(|c| c < self.callers.len())
+            })
+            && self.contract.as_ref().is_none_or(|c| {
+                c.refs.len() <= max_items
+                    && c.refs
+                        .iter()
+                        .all(|r| ok(&r.lines) && is_valid_name(&r.target))
+                    && c.id.as_ref().is_none_or(|id| is_valid_name(id))
+            })
     }
 }

@@ -6,8 +6,8 @@
 //! trace. The diff is Myers' (the `similar` crate): two edits far apart in a file give two
 //! ranges, not everything between them.
 
-use crate::Tree;
 use crate::facts::Lines;
+use crate::{Language, Tree};
 use serde::Serialize;
 use similar::{Algorithm, DiffTag};
 use std::collections::BTreeMap;
@@ -98,10 +98,14 @@ pub fn changed_lines(base: &str, head: &str) -> FileChange {
     }
 }
 
-/// The bytes of each Rust file by path; `None` for a path listed twice.
+/// The bytes of each Rust and JSON file by path; `None` for a path listed twice.
 fn contents(tree: &Tree) -> BTreeMap<&str, Option<&[u8]>> {
     let mut files: BTreeMap<&str, Option<&[u8]>> = BTreeMap::new();
-    for file in tree.files.iter().filter(|f| f.path.ends_with(".rs")) {
+    for file in tree
+        .files
+        .iter()
+        .filter(|f| Language::of(&f.path).is_some())
+    {
         files
             .entry(file.path.as_str())
             .and_modify(|slot| *slot = None)
@@ -117,7 +121,7 @@ fn whole(bytes: &[u8]) -> Vec<LineRange> {
     to_ranges(&lines, &vec![true; lines.len()])
 }
 
-/// The changed Rust files between two trees, by path. A file only in `base` is removed (all its
+/// The changed Rust and JSON files between two trees, by path. A file only in `base` is removed (all its
 /// lines are changed on the base side), a file only in `head` is added, and a file with the same
 /// bytes on both sides is left out without being decoded. A path listed twice in one tree is left
 /// out: the build gives it no claims and reports it.

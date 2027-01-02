@@ -33,9 +33,15 @@ const UTIL: &str = "pub fn helper() {}\n";
 
 /// A repository with two Rust files in one commit. Returns the commit SHA.
 fn synthetic_repo(repo: &Path) -> String {
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    std::fs::write(repo.join("src/lib.rs"), LIB).unwrap();
-    std::fs::write(repo.join("src/util.rs"), UTIL).unwrap();
+    synthetic_repo_with(repo, &[("src/lib.rs", LIB), ("src/util.rs", UTIL)])
+}
+
+fn synthetic_repo_with(repo: &Path, files: &[(&str, &str)]) -> String {
+    for (path, text) in files {
+        let full = repo.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
         // An inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or the like would point git away
@@ -319,6 +325,94 @@ async fn a_token_the_service_does_not_know_is_refused_on_the_first_batch() {
     assert!(err.contains("0 of 1 batches were accepted"), "{err}");
     assert!(!err.contains("not-a-known-token"), "{err}");
     assert_eq!(count(&db, "evidence").await, 0);
+    server.abort();
+    db.finish().await;
+}
+
+const SCHEMA_PATH: &str = "schemas/order.schema.json";
+const SCHEMA_TEXT: &str = "{\n  \"$id\": \"urn:example:order\",\n  \"type\": \"object\"\n}\n";
+
+/// A contract is the `file` node of its path, the same as the evidence the schema file is stored
+/// as: a reader at a Rust symbol that names it follows `references` and gets the schema text.
+#[tokio::test]
+async fn a_symbol_follows_a_references_edge_to_the_stored_schema() {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    let binding = db
+        .binding(repository, "git-main", ("git", "git.example.invalid"), 3600)
+        .await;
+    let connector = db.connector("tenant-a", binding).await;
+    let operator = db.operator("tenant-a", repository).await;
+    let reader = db
+        .reader("tenant-a", repository, &["review"], &["self"])
+        .await;
+
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    let lib = "pub fn load() {\n    read(\"schemas/order.schema.json\");\n}\n";
+    let sha = synthetic_repo_with(&repo, &[("src/lib.rs", lib), (SCHEMA_PATH, SCHEMA_TEXT)]);
+    let out = work.path().join("batches");
+    let summary = kb_graph_cli::run(&build_options(&repo, &sha, out.clone())).unwrap();
+    assert_eq!(summary.items, 2);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let state = AppState::new(db.api.clone(), 5000);
+    let server = tokio::spawn(async move { axum::serve(listener, router(state)).await });
+    let token_file = work.path().join("token");
+    std::fs::write(&token_file, format!("{connector}\n")).unwrap();
+    assert_eq!(post_dir(&out, &url, &token_file).await.created, 2);
+
+    let app = common::http::app(&db, 5000);
+    let (status, body) = post_json(
+        &app,
+        "/v1/rebuild",
+        Some(&operator),
+        &json!({
+            "schema": "rebuild-request/v1",
+            "repo": {"org": "example-org", "provider_instance": "scm.example.invalid", "repository": "repo-17"},
+            "revision": sha,
+            "reason": "graph pipeline test (synthetic)"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let generation = decode::<RebuildResponse>(&body).unwrap().generation;
+    while run_once(&db.worker).await.unwrap() != Outcome::Idle {}
+
+    // The edge is stored between the symbol and the `file` node of the schema's path.
+    let (to_kind, to_id, resolution): (String, String, String) = sqlx::query_as(
+        "SELECT to_kind, to_id, resolution FROM relations WHERE rel_type = 'references'",
+    )
+    .fetch_one(&db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        (to_kind.as_str(), to_id.as_str(), resolution.as_str()),
+        ("file", SCHEMA_PATH, "inferred")
+    );
+
+    // One hop from the symbol: the neighbour is the stored schema file, with its text.
+    let answer = ask(&db, &reader, generation, "src/lib.rs::load", &sha).await;
+    let found = answer
+        .items
+        .iter()
+        .find(|i| i.evidence.object.native_id.as_str() == SCHEMA_PATH)
+        .unwrap_or_else(|| panic!("no schema among {:?}", answer.items.len()));
+    assert_eq!(found.evidence.object.object_type.as_str(), "file");
+    assert_eq!(found.evidence.object.revision.as_str(), sha);
+    assert_eq!(found.reason.as_str(), "relation");
+    assert!(
+        found
+            .excerpt
+            .as_deref()
+            .is_some_and(|text| text.contains("urn:example:order")),
+        "{:?}",
+        found.excerpt
+    );
+
     server.abort();
     db.finish().await;
 }

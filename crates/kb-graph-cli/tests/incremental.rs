@@ -234,6 +234,61 @@ fn a_warm_incremental_build_writes_the_bytes_of_a_cold_build() {
 }
 
 #[test]
+fn a_warm_build_with_contracts_writes_the_bytes_of_a_cold_build_and_reuses_their_parse() {
+    let (fixture, _) = Fixture::first();
+    fixture.write("schemas/order.schema.json", "{\"$id\": \"urn:order\"}\n");
+    fixture.write(
+        "schemas/parent.schema.json",
+        "{\n  \"$ref\": \"order.schema.json\"\n}\n",
+    );
+    fixture.write("data/plain.json", "{\"a\": 1}\n");
+    let first = fixture.commit();
+    // Only the Rust file changes, and it now names the contract: the claim is new although the
+    // contract's parse is a hit, because linking runs again over the whole tree.
+    fixture.write(
+        "src/a.rs",
+        "pub fn f() { read(\"schemas/order.schema.json\"); }\n",
+    );
+    let second = fixture.commit();
+
+    let seeded = run(&fixture.cached(&first, "one", None)).expect("seed");
+    assert_eq!(seeded.build.report.parsed, 7);
+    let warm = run(&fixture.cached(&second, "warm", Some(&first))).expect("warm");
+    let cold = run(&fixture.options(&second, "cold")).expect("cold");
+    assert_eq!(warm.update.mode, Mode::Incremental);
+    assert_eq!(bytes_of(&warm), bytes_of(&cold));
+    let text = String::from_utf8(bytes_of(&warm).concat()).expect("utf8");
+    for wanted in ["\"references\"", "schemas/order.schema.json"] {
+        assert!(text.contains(wanted), "{wanted} is not in the output");
+    }
+    // Every file but `src/a.rs` is a hit, the three JSON files among them.
+    let stats = warm.cache.clone().expect("cache stats");
+    assert_eq!(
+        (stats.hits, stats.misses, stats.ignored),
+        (6, 1, 0),
+        "{stats:?}"
+    );
+    assert_eq!(warm.build.report.parsed, 1);
+    let changes = warm.update.changes.clone().expect("changes");
+    assert_eq!(strings(&changes.modified), ["src/a.rs"]);
+    assert_eq!(changes.other_files_changed, 0);
+}
+
+#[test]
+fn a_changed_contract_is_listed_with_the_changed_files() {
+    let (fixture, _) = Fixture::first();
+    fixture.write("schemas/order.schema.json", "{\"$id\": \"urn:order\"}\n");
+    let first = fixture.commit();
+    fixture.write("schemas/order.schema.json", "{\"$id\": \"urn:orders\"}\n");
+    let second = fixture.commit();
+    run(&fixture.cached(&first, "one", None)).expect("seed");
+    let warm = run(&fixture.cached(&second, "warm", Some(&first))).expect("warm");
+    let changes = warm.update.changes.clone().expect("changes");
+    assert_eq!(strings(&changes.modified), ["schemas/order.schema.json"]);
+    assert_eq!(warm.update.mode, Mode::Incremental);
+}
+
+#[test]
 fn the_summary_names_modified_added_deleted_and_renamed_files() {
     let (fixture, first) = Fixture::first();
     let second = fixture.second();

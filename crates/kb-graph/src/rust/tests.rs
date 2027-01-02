@@ -66,6 +66,53 @@ fn a_definition_leads_with_the_attributes_and_docs_right_above_it() {
     assert_eq!(leads, [(1, 3), (7, 7)]);
 }
 
+/// `text caller include line` of each literal.
+fn literals(source: &str) -> Vec<String> {
+    let found = facts(source);
+    found
+        .literals
+        .iter()
+        .map(|l| {
+            format!(
+                "{} {} {} {}",
+                l.text,
+                l.caller
+                    .and_then(|id| found.callers.get(id))
+                    .map_or("-", String::as_str),
+                l.include,
+                l.lines.start
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_plain_or_raw_literal_is_kept_with_its_symbol_and_line() {
+    let got = literals(
+        "const A: &str = \"a.json\";\nimpl S {\n    fn m() {\n        f(r#\"b.json\"#);\n    }\n}\nfn g() { let _ = || \"c.json\"; }\n",
+    );
+    assert_eq!(
+        got,
+        [
+            "a.json - false 1",
+            "b.json S::m false 4",
+            "c.json g false 7"
+        ]
+    );
+}
+
+#[test]
+fn a_literal_with_an_escape_in_an_attribute_or_in_another_macro_is_left_out() {
+    let source = "#![allow(x = \"f.json\")]\n#[doc = \"a.json\"]\nfn f() {\n    let _ = \"b\\n\";\n    let _ = b\"c.json\";\n    println!(\"d.json\");\n    let _ = vec![\"e.json\"];\n}\n";
+    assert_eq!(literals(source), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_sole_argument_of_include_str_and_include_bytes_is_an_include() {
+    let source = "fn f() {\n    let _ = include_str!(\"../a.json\");\n    let _ = std::include_bytes!(\"b.json\");\n    let _ = include_str!(concat!(\"c\", \".json\"));\n    let _ = include_str!(\"d.json\", 1);\n    let _ = include!(\"e.json\");\n}\n";
+    assert_eq!(literals(source), ["../a.json f true 2", "b.json f true 3"]);
+}
+
 #[test]
 fn calls_in_macros_and_nested_fns_are_attributed_or_left_out() {
     let found = facts("fn outer() { fn inner() { a(); } println!(\"{}\", b()); }\n");
