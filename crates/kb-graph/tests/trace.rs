@@ -826,3 +826,31 @@ fn a_changed_typescript_function_lists_its_callers_and_its_test_file() {
     assert_eq!(hops(&price.consumers), ["1 app.ts::total app.ts:3"]);
     assert_eq!(hops(&price.tests), ["1 lib.test.ts lib.test.ts:3"]);
 }
+
+#[test]
+fn a_change_on_a_line_shared_by_a_container_and_its_member_is_the_members() {
+    let cases = [
+        (
+            "src/lib.rs",
+            "pub trait T { fn m(&self) { let a = 1; } }\n",
+            "pub trait T { fn m(&self) { let a = 2; } }\n",
+            "src/lib.rs::T::m",
+        ),
+        (
+            "web/a.ts",
+            "export class C { m() { return 1; } }\n",
+            "export class C { m() { return 2; } }\n",
+            "web/a.ts::C::m",
+        ),
+    ];
+    for (path, before, after, member) in cases {
+        let got = run(&[(path, before)], &[(path, after)]);
+        assert_eq!(names(&got), [member], "{path}");
+    }
+    // The class is its own symbol when the change is in it and not in a method.
+    let got = run(
+        &[("web/a.ts", "export class C {\n  x = 1;\n  m() {}\n}\n")],
+        &[("web/a.ts", "export class C {\n  x = 2;\n  m() {}\n}\n")],
+    );
+    assert_eq!(names(&got), ["web/a.ts::C"]);
+}

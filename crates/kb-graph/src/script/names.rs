@@ -1,8 +1,8 @@
 //! Which names a scope binds, and what `finish` makes of calls once the whole file is known.
 
-use super::Walker;
+use super::{Receiver, Walker};
 use crate::facts::{Callee, DefKind, EventSite, FileFacts, ImportBinding, Origin};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 /// Every identifier in a pattern (or in the parameters of a function). The defaults and
@@ -35,6 +35,8 @@ struct Module {
     imports: HashMap<String, usize>,
     /// Names bound by `import * as`.
     namespaces: Vec<String>,
+    /// Names bound by an import of a relative specifier: a file of the tree, not a package.
+    from_tree: HashSet<String>,
 }
 
 impl Module {
@@ -47,6 +49,7 @@ impl Module {
         }
         let mut imports: HashMap<String, usize> = HashMap::new();
         let mut namespaces = Vec::new();
+        let mut from_tree = HashSet::new();
         for import in facts.script.iter().flat_map(|s| &s.imports) {
             let local = match &import.bound {
                 ImportBinding::Named { local, .. } | ImportBinding::Default { local } => local,
@@ -57,11 +60,15 @@ impl Module {
                 ImportBinding::Nothing => continue,
             };
             *imports.entry(local.clone()).or_default() += 1;
+            if import.spec.starts_with("./") || import.spec.starts_with("../") {
+                from_tree.insert(local.clone());
+            }
         }
         Self {
             functions,
             imports,
             namespaces,
+            from_tree,
         }
     }
 
@@ -89,9 +96,13 @@ impl Walker<'_> {
         }
     }
 
-    /// The names in `node` are bound in the function `ctx` is in.
+    /// The names in `node` are bound in the function `ctx` is in, not in a `catch` or `for`
+    /// inside it: a `var` or a function there is the function's.
     pub(super) fn bind(&mut self, node: Option<Node>, ctx: usize) {
-        let scope = self.ctx(ctx).scope;
+        let mut scope = self.ctx(ctx).scope;
+        while let Some(found) = self.scopes.get(scope).filter(|s| s.block) {
+            scope = found.parent;
+        }
         self.bind_in(scope, node);
     }
 
@@ -165,6 +176,21 @@ impl Walker<'_> {
         }
     }
 
+    /// Whether an event call of a built-in name is on a receiver that can be a bus of ours: no
+    /// receiver at all, or a name imported once, from a file of the tree, and never rebound.
+    /// Streams, sockets, `process` and child processes are parameters, locals and globals.
+    fn bus_receiver(&self, receiver: &Receiver, scope: usize, module: &Module) -> bool {
+        match receiver {
+            Receiver::Bare => true,
+            Receiver::Other => false,
+            Receiver::Name(name) => {
+                module.from_tree.contains(name)
+                    && !self.shadowed(scope, name)
+                    && self.stable(module, name)
+            }
+        }
+    }
+
     pub(super) fn finish(mut self) -> FileFacts {
         self.facts.script = Some(std::mem::take(&mut self.script));
         let module = Module::of(&self.facts);
@@ -174,7 +200,11 @@ impl Walker<'_> {
             // Like in Rust, a bare call of a name the code binds itself is no event call.
             let bound_here = matches!(&call.callee, Callee::Path(s) if matches!(s.as_slice(), [n] if self.shadowed(scope, n)));
             call.callee = self.settle(call.callee, scope, &module);
-            if let (Some(event), false) = (self.events.remove(&at), bound_here) {
+            let event = self
+                .events
+                .remove(&at)
+                .filter(|e| !e.builtin || self.bus_receiver(&e.receiver, scope, &module));
+            if let (Some(event), false) = (event, bound_here) {
                 self.facts.events.push(EventSite {
                     role: event.role,
                     call: call.clone(),

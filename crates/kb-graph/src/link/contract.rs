@@ -1,10 +1,11 @@
 //! Contracts in the linker. Which names reach a contract file is a question about the whole tree,
 //! so it is answered here and never cached with a file's facts.
 //!
-//! A Rust string literal reaches the contract whose repo-relative path equals it; else the one
+//! A string literal of a Rust or script file reaches the contract whose repo-relative path equals it; else the one
 //! whose `$id` equals it; else the one whose file name equals it, when exactly one contract has
 //! that file name. An `$id` or a file name that more than one contract has reaches nothing. The
-//! argument of `include_str!` or `include_bytes!` is a path relative to the file: it is resolved
+//! argument of `include_str!` or `include_bytes!`, and a relative module specifier or `$ref` of a
+//! script, is a path relative to the file: it is resolved
 //! against the file's directory and must stay inside the tree. A `$ref` reaches a contract the
 //! same way, as a path relative to the file that has it or as an `$id`, but never a URL that no
 //! contract's `$id` names: nothing is fetched and nothing outside the tree is followed.

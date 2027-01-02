@@ -15,9 +15,12 @@
 //! name there is a top-level function defined once in that file. Re-exports are not followed;
 //! nor are `require`, class members, `this.m()` or `Class.m()`. Anything not provably resolved is
 //! unknown, as in Rust.
+//!
+//! The literals of a file that name a contract file of the tree (`contract.rs`) give `references`
+//! claims, as in Rust.
 
 use super::Facts;
-use super::contract::{dir_of, fold};
+use super::contract::{Contracts, dir_of, fold};
 use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
 use crate::facts::{
     Callee, DefKind, EventRole, FileFacts, ImportBinding, Lines, Origin, ScriptFacts,
@@ -53,6 +56,7 @@ pub(super) struct Scripts<'a> {
     files: BTreeMap<&'a str, ScriptInfo<'a>>,
     /// Every script path of the tree, including the ones that gave no facts.
     all: &'a BTreeSet<String>,
+    contracts: &'a Contracts<'a>,
 }
 
 impl<'a> ScriptInfo<'a> {
@@ -111,7 +115,11 @@ impl<'a> ScriptInfo<'a> {
 }
 
 impl<'a> Scripts<'a> {
-    pub(super) fn new(files: &'a Facts, all: &'a BTreeSet<String>) -> Self {
+    pub(super) fn new(
+        files: &'a Facts,
+        all: &'a BTreeSet<String>,
+        contracts: &'a Contracts<'a>,
+    ) -> Self {
         let files = files
             .iter()
             .filter_map(|(path, facts)| {
@@ -119,7 +127,11 @@ impl<'a> Scripts<'a> {
                 Some((path.as_str(), ScriptInfo::new(path, facts, script)))
             })
             .collect();
-        Self { files, all }
+        Self {
+            files,
+            all,
+            contracts,
+        }
     }
 
     /// The claims of every script file, by path.
@@ -308,6 +320,10 @@ impl<'a> Scripts<'a> {
             out.extend(emit("calls", from, &target, call.lines));
         }
         out.extend(self.event_claims(info, revision));
+        out.extend(
+            self.contracts
+                .literal_claims(info.path, info.facts, revision),
+        );
         out.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         out.dedup_by(|a, b| sort_key(a) == sort_key(b));
         out
