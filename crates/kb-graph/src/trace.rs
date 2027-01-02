@@ -31,9 +31,16 @@
 //!   every changed symbol that has an event edge of the other side, since it may be the same
 //!   event.
 //!
-//! Only Rust files are traced. Limits: `max_depth` hops, and `max_hops` hops in all (consumers,
-//! tests, importers and possible consumers together); past either the output says so
-//! (`depth_limited`, `truncated`). Output is sorted, so one input gives one document.
+//! - Contracts: a changed contract file (any changed line) lists the symbols and files whose code
+//!   names it, and the contracts whose `$ref` reaches it, as consumers (`changed_contracts`); a
+//!   changed symbol lists the contracts it names (`contracts`), including the ones it named at
+//!   base. Each hop is an inferred `references` edge, one hop, not followed further. A JSON file
+//!   that is not a contract is not traced and is no gap.
+//!
+//! Only Rust files and contract files are traced. Limits: `max_depth` hops, and `max_hops` hops
+//! in all (consumers, tests, importers, contracts and possible consumers together); past either
+//! the output says so (`depth_limited`, `truncated`). Output is sorted, so one input gives one
+//! document.
 
 mod run;
 mod view;
@@ -132,10 +139,31 @@ pub struct ChangedSymbol {
     pub line_end: u32,
     pub consumers: Vec<Hop>,
     pub tests: Vec<Hop>,
+    /// The contracts this symbol names by a string (a `references` edge, inferred), as at head,
+    /// plus the ones it named at base. Each hop has the symbol as `consumer` and the contract as
+    /// `consumes`.
+    pub contracts: Vec<Hop>,
     pub possible: Vec<Possible>,
     /// Some hop at `max_depth` has consumers that were not followed.
     pub depth_limited: bool,
     /// The `max_hops` budget ran out while tracing this symbol.
+    pub truncated: bool,
+}
+
+/// A contract file with a changed line. Its consumers are one hop of inferred `references`
+/// edges: the Rust symbols (or files) whose code names it, and the contracts whose `$ref` reaches
+/// it. The hop is not followed further.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangedContract {
+    /// The contract is the `file` node of this path in claims.
+    pub path: String,
+    pub change: Change,
+    /// The build the consumers come from: `head`, or `base` for a contract that is gone.
+    pub traced_in: Side,
+    pub revision: String,
+    pub consumers: Vec<Hop>,
+    pub tests: Vec<Hop>,
+    /// The `max_hops` budget ran out while tracing this contract.
     pub truncated: bool,
 }
 
@@ -153,6 +181,7 @@ pub struct ChangedFile {
     /// did not trace.
     pub unattributed: Vec<Unattributed>,
     pub importers: Vec<Hop>,
+    pub contracts: Vec<Hop>,
     pub tests: Vec<Hop>,
     pub depth_limited: bool,
     pub truncated: bool,
@@ -186,6 +215,7 @@ pub struct Trace {
     pub max_hops: usize,
     pub changed_symbols: Vec<ChangedSymbol>,
     pub changed_files: Vec<ChangedFile>,
+    pub changed_contracts: Vec<ChangedContract>,
     pub unanalyzed: Vec<Gap>,
 }
 

@@ -18,7 +18,35 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const LANGUAGE: &str = "rust";
+/// What parses a file. It is part of the cache key: the same bytes are not the same facts under
+/// two parsers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    /// JSON, read for contracts (`contract.rs`).
+    Json,
+}
+
+impl Language {
+    /// By the extension of the path; `None` for a file nothing here reads.
+    #[must_use]
+    pub fn of(path: &str) -> Option<Self> {
+        if path.ends_with(".rs") {
+            Some(Self::Rust)
+        } else if crate::contract::is_json(path) {
+            Some(Self::Json)
+        } else {
+            None
+        }
+    }
+
+    const fn tag(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Json => "json",
+        }
+    }
+}
 
 /// Bump when the entry layout below changes.
 const ENTRY_FORMAT: u32 = 1;
@@ -39,9 +67,38 @@ pub struct CacheKey {
 impl CacheKey {
     #[must_use]
     pub fn new(bytes: &[u8], grammar_version: &str, config_version: u32, max_depth: usize) -> Self {
+        Self::with_language(
+            Language::Rust,
+            bytes,
+            grammar_version,
+            config_version,
+            max_depth,
+        )
+    }
+
+    /// The key of `file` under `config`; `None` for a file that is not read (see [`Language::of`]).
+    #[must_use]
+    pub fn of_file(file: &crate::SourceFile, config: &crate::Config) -> Option<Self> {
+        Some(Self::with_language(
+            Language::of(&file.path)?,
+            &file.bytes,
+            &config.grammar_version,
+            config.config_version,
+            config.limits.max_depth,
+        ))
+    }
+
+    #[must_use]
+    pub fn with_language(
+        language: Language,
+        bytes: &[u8],
+        grammar_version: &str,
+        config_version: u32,
+        max_depth: usize,
+    ) -> Self {
         Self {
             digest: Sha256::digest(bytes).into(),
-            language: LANGUAGE,
+            language: language.tag(),
             grammar_version: grammar_version.to_owned(),
             config_version,
             max_depth,
@@ -306,13 +363,48 @@ mod tests {
         let one = "{\"qname\":\"f\",\"kind\":\"Function\",\"origin\":\"Free\",\"cfg\":false,\"lines\":{\"start\":1,\"end\":1},\"lead\":1}";
         let many = vec![one; SOURCE.len() + 2].join(",");
         let facts = format!(
-            "{{\"macro_scopes\":[],\"defs\":[{many}],\"test_spans\":[],\"impls\":[],\"uses\":[],\"calls\":[],\"events\":[]}}"
+            "{{\"macro_scopes\":[],\"defs\":[{many}],\"test_spans\":[],\"impls\":[],\"uses\":[],\"calls\":[],\"events\":[],\"literals\":[],\"callers\":[],\"contract\":null}}"
         );
         assert!(
             serde_json::from_str::<FileFacts>(&facts).is_ok(),
             "the forged facts parse"
         );
         assert!(!ParseCache::default().load(key.clone(), &forged(&key, facts), SOURCE.as_bytes()));
+    }
+
+    #[test]
+    fn contract_facts_round_trip_and_a_forged_ref_is_refused() {
+        let source = "{\n  \"$ref\": \"a.json\"\n}\n";
+        let key = CacheKey::with_language(Language::Json, source.as_bytes(), "g", 1, 8);
+        assert_ne!(key, CacheKey::new(source.as_bytes(), "g", 1, 8));
+        let facts = FileFacts {
+            contract: Some(crate::contract::extract(source).expect("json")),
+            ..FileFacts::default()
+        };
+        let mut cache = ParseCache::default();
+        cache.insert(key.clone(), Arc::new(facts));
+        let bytes = cache.encode(&key).expect("encoded");
+        let mut other = ParseCache::default();
+        assert!(other.load(key.clone(), &bytes, source.as_bytes()));
+        assert_eq!(other.get(&key), cache.get(&key));
+        let json = serde_json::to_string(cache.get(&key).expect("facts").as_ref()).expect("json");
+        // A line the file does not have, a target the parser would not keep, and a literal that
+        // is not a valid name.
+        for (from, to) in [
+            ("\"start\":2,\"end\":2", "\"start\":2,\"end\":9"),
+            ("\"target\":\"a.json\"", "\"target\":\"\""),
+            (
+                "\"literals\":[]",
+                "\"literals\":[{\"text\":\"\",\"caller\":null,\"include\":false,\"lines\":{\"start\":1,\"end\":1}}]",
+            ),
+        ] {
+            let broken = json.replacen(from, to, 1);
+            assert_ne!(json, broken, "{from}");
+            assert!(
+                !ParseCache::default().load(key.clone(), &forged(&key, broken), source.as_bytes()),
+                "{from}"
+            );
+        }
     }
 
     #[test]
@@ -356,5 +448,5 @@ mod tests {
     }
 
     const PINNED_FACTS_HASH: &str =
-        "a5e718e8bb592c84e941ff317260bce69a2d752f113a2a4c11665abe687f0f16";
+        "ed3a9b5e177ed45f2175aad62c6be7f69bb9478b14d8e5ac73f8b4e265d255d1";
 }

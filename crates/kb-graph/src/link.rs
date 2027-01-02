@@ -21,15 +21,25 @@ use std::sync::Arc;
 
 pub type Facts = BTreeMap<String, Arc<FileFacts>>;
 
+/// The claims of the Rust files in `files` and of the contract files in `contracts`, by path.
 #[must_use]
-pub fn link(files: &Facts, revision: &CodeRevision) -> BTreeMap<String, Vec<RelationClaim>> {
-    let index = Index::new(files);
-    index
+pub fn link(
+    files: &Facts,
+    contracts: &Facts,
+    revision: &CodeRevision,
+) -> BTreeMap<String, Vec<RelationClaim>> {
+    let index = Index::new(files, contracts);
+    let mut claims: BTreeMap<String, Vec<RelationClaim>> = index
         .files
         .values()
         .map(|info| (info.path.to_owned(), index.claims(info, revision)))
-        .collect()
+        .collect();
+    claims.extend(index.contracts.own_claims(revision));
+    claims
 }
+
+mod contract;
+use contract::Contracts;
 
 mod info;
 use info::{FileInfo, file_info};
@@ -40,6 +50,7 @@ struct Index<'a> {
     modules: BTreeMap<String, BTreeMap<Vec<String>, Vec<&'a str>>>,
     /// Names of methods that any trait declares or implements in the tree.
     trait_methods: BTreeSet<&'a str>,
+    contracts: Contracts<'a>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,12 +77,13 @@ struct Site<'a, 'b> {
 }
 
 impl<'a> Index<'a> {
-    fn new(files: &'a Facts) -> Self {
+    fn new(files: &'a Facts, contracts: &'a Facts) -> Self {
         let roots = crate_roots(files.keys().map(String::as_str));
         let mut index = Self {
             files: BTreeMap::new(),
             modules: BTreeMap::new(),
             trait_methods: BTreeSet::new(),
+            contracts: Contracts::new(contracts),
         };
         for (path, facts) in files {
             let info = file_info(path, facts, &roots);
@@ -426,6 +438,10 @@ impl<'a> Index<'a> {
             out.extend(emit("calls", from, &target, call.lines));
         }
         out.extend(self.event_claims(info, revision));
+        out.extend(
+            self.contracts
+                .literal_claims(info.path, info.facts, revision),
+        );
         out.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         out.dedup_by(|a, b| sort_key(a) == sort_key(b));
         out

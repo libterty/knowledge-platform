@@ -1,7 +1,8 @@
 //! Turns built claims into `ingest-request/v1` batches.
 //!
-//! One item per Rust file of the commit: object `file`, `native_id` the path, `revision` the
-//! commit, `content_digest` the SHA-256 of the bytes, and the file's relation claims. A file that
+//! One item per Rust file and per contract file (JSON Schema, see `kb-graph`) of the commit:
+//! object `file`, `native_id` the path, `revision` the commit, `content_digest` the SHA-256 of
+//! the bytes, and the file's relation claims. A JSON file that is not a contract gets no item. A file that
 //! gave no claims (parse error, overflow) is still sent, without `relations`, so its content is
 //! searchable; the summary names it as a gap.
 

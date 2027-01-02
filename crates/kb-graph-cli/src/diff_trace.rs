@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use kb_contract::CodeRevision;
 use kb_graph::{
-    Config, Gap, ParseCache, Side, Trace, TraceConfig, TraceInput, Tree, build, changes_between,
-    trace,
+    Config, Gap, Language, ParseCache, Side, Trace, TraceConfig, TraceInput, Tree, build,
+    changes_between, trace,
 };
 
 use crate::error::Error;
@@ -43,8 +43,8 @@ fn revision(name: &str, text: &str) -> Result<CodeRevision, Error> {
         .map_err(|_| Error::new(name, "give the full commit SHA (40 or 64 lowercase hex)"))
 }
 
-/// What the trace cannot see: changed files that are not Rust, and changed Rust files that were
-/// not read (over the content limit, or not UTF-8). A file is changed when its object id differs
+/// What the trace cannot see: changed files that are neither Rust nor JSON, and changed Rust or
+/// JSON files that were not read (over the content limit, or not UTF-8). A file is changed when its object id differs
 /// or it exists on one side only.
 fn gaps(base: &Commit, head: &Commit) -> Vec<Gap> {
     let skipped = |commit: &Commit| -> BTreeSet<String> {
@@ -62,11 +62,11 @@ fn gaps(base: &Commit, head: &Commit) -> Vec<Gap> {
         if base.blobs.get(path) == head.blobs.get(path) {
             continue;
         }
-        if !path.ends_with(".rs") {
+        if Language::of(path).is_none() {
             found.push(Gap {
                 path: path.clone(),
                 side: None,
-                reason: "changed, but only Rust files are traced".to_owned(),
+                reason: "changed, but only Rust files and JSON contracts are traced".to_owned(),
             });
             continue;
         }
@@ -101,12 +101,17 @@ fn other_gaps(base: &Commit, head: &Commit, found: &mut Vec<Gap>) {
     }
 }
 
-/// Rust files that one commit has but did not read. Their other side looks added or removed
+/// Rust and JSON files that one commit has but did not read. Their other side looks added or removed
 /// without being so, so they are left out of the diff.
 fn unread(base: &Commit, head: &Commit) -> BTreeSet<String> {
     [base, head]
         .into_iter()
-        .flat_map(|c| c.skipped.too_large.iter().chain(&c.skipped.not_utf8))
+        .flat_map(|c| {
+            let skipped = &c.skipped;
+            (skipped.too_large.iter().chain(&skipped.not_utf8))
+                .chain(&skipped.invalid_plain_json)
+                .chain(&skipped.large_plain_json)
+        })
         .cloned()
         .collect()
 }

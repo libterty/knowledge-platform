@@ -227,6 +227,117 @@ fn batches_validate_and_claims_equal_the_in_memory_build() {
     assert_eq!(summary.skipped.other_language, 1);
 }
 
+/// Two contracts, the code that names one, and the JSON that is not a contract or cannot be read.
+fn contract_repo() -> (Fixture, String) {
+    let fixture = Fixture::new();
+    fixture.write(
+        "src/lib.rs",
+        b"pub fn load() {\n    read(\"schemas/order.schema.json\");\n}\n",
+    );
+    fixture.write("schemas/order.schema.json", b"{\"$id\": \"urn:order\"}\n");
+    fixture.write(
+        "schemas/parent.schema.json",
+        b"{\n  \"$ref\": \"order.schema.json\"\n}\n",
+    );
+    fixture.write("data/plain.json", b"{\"a\": 1}\n");
+    fixture.write("data/broken.json", b"{\"a\": ");
+    fixture.write("data/latin.json", &[b'{', 0xff, b'}']);
+    let huge = format!("{{\"pad\": \"{}\"}}\n", "x".repeat(MAX_CONTENT_BYTES));
+    fixture.write("data/huge.json", huge.as_bytes());
+    // Named or written like a schema: these are gaps. The ones above are not.
+    fixture.write("schemas/broken.schema.json", b"{\"a\": ");
+    fixture.write("schemas/latin.schema.json", &[b'{', 0xff, b'}']);
+    fixture.write("schemas/huge.schema.json", huge.as_bytes());
+    fixture.write("data/hinted.json", b"{\"$id\": \"x\",\n");
+    fixture.write("README.md", b"# docs\n");
+    let sha = fixture.commit();
+    (fixture, sha)
+}
+
+#[test]
+fn contract_files_are_sent_as_file_items_with_their_references() {
+    let (fixture, sha) = contract_repo();
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    let batches = read_batches(&summary.files);
+    assert!(validator().is_valid(&batches[0].0), "schema");
+    let items = &batches[0].1.items;
+    let paths: Vec<&str> = items.iter().map(|i| i.object.native_id.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "schemas/order.schema.json",
+            "schemas/parent.schema.json",
+            "src/lib.rs"
+        ]
+    );
+    assert!(
+        items
+            .iter()
+            .all(|i| i.object.object_type.as_str() == "file")
+    );
+    let edges = |item: usize| -> Vec<String> {
+        let claims = items[item].relations.as_ref().expect("relations");
+        claims
+            .iter()
+            .filter(|c| c.relation_type.as_str() == "references")
+            .map(|c| format!("{}:{} -> {}:{}", c.from.kind, c.from.id, c.to.kind, c.to.id))
+            .collect()
+    };
+    assert_eq!(edges(0), Vec::<String>::new());
+    assert_eq!(
+        edges(1),
+        ["file:schemas/parent.schema.json -> file:schemas/order.schema.json"]
+    );
+    assert_eq!(
+        edges(2),
+        ["symbol:src/lib.rs::load -> file:schemas/order.schema.json"]
+    );
+}
+
+#[test]
+fn json_that_is_not_a_contract_or_cannot_be_read_is_named_in_the_summary() {
+    let (fixture, sha) = contract_repo();
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    // Plain JSON is data: valid, invalid or too large, it is no gap and gets its own counts. JSON
+    // that is named like a schema or shows a `$id` or `$schema` key is a gap when unreadable.
+    assert_eq!(
+        names(&summary.skipped.too_large),
+        ["schemas/huge.schema.json"]
+    );
+    assert_eq!(
+        names(&summary.skipped.not_utf8),
+        ["schemas/latin.schema.json"]
+    );
+    assert_eq!(names(&summary.skipped.large_plain_json), ["data/huge.json"]);
+    assert_eq!(
+        names(&summary.skipped.invalid_plain_json),
+        ["data/broken.json", "data/latin.json"]
+    );
+    assert_eq!(
+        names(&summary.withheld),
+        ["data/hinted.json", "schemas/broken.schema.json"]
+    );
+    assert_eq!(summary.skipped.other_language, 1);
+    let errors: Vec<(&str, &str)> = summary
+        .build
+        .report
+        .parse_errors
+        .iter()
+        .map(|e| (e.path.as_str(), e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            ("data/hinted.json", "invalid_json"),
+            ("schemas/broken.schema.json", "invalid_json")
+        ]
+    );
+    assert_eq!(
+        summary.build.report.invalid_plain_json,
+        ["data/broken.json"]
+    );
+}
+
 #[test]
 fn the_same_commit_gives_byte_identical_files() {
     let (fixture, sha) = Fixture::standard();

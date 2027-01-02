@@ -18,8 +18,8 @@ use crate::{
 /// Exit code for a usage error, the same one clap uses.
 const EXIT_USAGE: u8 = 2;
 
-/// Reads one commit of a local repository, builds relation claims for its Rust files and writes
-/// `ingest-request/v1` batches. It never posts them and never runs repository code.
+/// Reads one commit of a local repository, builds relation claims for its Rust files and its
+/// JSON Schema files (contracts), and writes `ingest-request/v1` batches. It never posts them and never runs repository code.
 #[derive(Debug, Parser)]
 #[command(name = "kb-graph", version, about)]
 struct Cli {
@@ -49,7 +49,8 @@ struct Cli {
     sensitivity: Level,
     #[arg(long, default_value = "default")]
     retention_policy: String,
-    /// Most bytes of Rust source to read into memory; the run fails above it.
+    /// Most bytes of source to read into memory, Rust and JSON files together (JSON shares this
+    /// budget with Rust); the run fails above it.
     #[arg(long, default_value_t = crate::DEFAULT_MAX_TOTAL_BYTES)]
     max_total_bytes: usize,
     /// Most entries the commit's recursive tree listing may have; git is killed above it.
@@ -188,6 +189,8 @@ fn summary_json(summary: &Summary) -> Value {
             "submodules": skipped.submodules,
             "too_large": skipped.too_large,
             "not_utf8": skipped.not_utf8,
+            "invalid_plain_json": skipped.invalid_plain_json,
+            "large_plain_json": skipped.large_plain_json,
             "path_not_utf8": skipped.path_not_utf8,
             "other_language": skipped.other_language,
         },
@@ -224,7 +227,8 @@ struct TraceCli {
     /// trace says where it was cut.
     #[arg(long, default_value_t = TraceConfig::default().max_hops)]
     max_hops: usize,
-    /// Most bytes of Rust source to read into memory per commit; the run fails above it.
+    /// Most bytes of source (Rust and JSON together) to read into memory per commit; the run fails
+    /// above it.
     #[arg(long, default_value_t = crate::DEFAULT_MAX_TOTAL_BYTES)]
     max_total_bytes: usize,
     /// Most entries a commit's recursive tree listing may have; git is killed above it.

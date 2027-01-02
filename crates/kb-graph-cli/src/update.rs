@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kb_contract::CodeRevision;
 
+use kb_graph::Language;
+
 use crate::error::Error;
 use crate::git::Git;
 use crate::tree::{self, Caps, Listing};
@@ -83,8 +85,8 @@ pub struct Rename {
     pub to: String,
 }
 
-/// What differs between the previous commit and this one, by path. Rust files are listed; any
-/// other file is only counted, except the files that force a full build, which are named.
+/// What differs between the previous commit and this one, by path. Rust and JSON files are
+/// listed; any other file is only counted, except the files that force a full build, which are named.
 ///
 /// A rename is a deleted path and an added path with the same object id; a file renamed and
 /// edited is a deletion and an addition. There is no tombstone in the ingest contract (evidence
@@ -228,7 +230,7 @@ fn changes_between(previous: &Listing, current: Current<'_>) -> Changes {
         if before == after {
             continue;
         }
-        if !path.ends_with(".rs") {
+        if Language::of(path).is_none() {
             if !is_config(path) {
                 changes.other_files_changed += 1;
             }

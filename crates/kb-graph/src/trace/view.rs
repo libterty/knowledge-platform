@@ -34,6 +34,10 @@ pub(super) struct View<'a> {
     events_by_name: BTreeMap<(&'a str, &'a str), Vec<&'a RelationClaim>>,
     /// `publishes` and `subscribes` whose event name is not a literal, by relation.
     unknown_events: Incoming<'a>,
+    /// Inferred `references` to a contract, by its path.
+    contract_refs_in: Incoming<'a>,
+    /// The same edges by the node they come from (a symbol, a file or a contract).
+    contract_refs_out: Incoming<'a>,
     /// `defines` by path, in file order.
     pub defs: BTreeMap<&'a str, Vec<Def<'a>>>,
 }
@@ -114,6 +118,8 @@ impl<'a> View<'a> {
             events_from: Incoming::new(),
             events_by_name: BTreeMap::new(),
             unknown_events: Incoming::new(),
+            contract_refs_in: Incoming::new(),
+            contract_refs_out: Incoming::new(),
             defs: BTreeMap::new(),
         };
         for claims in build.claims.values() {
@@ -157,6 +163,15 @@ impl<'a> View<'a> {
                     .push(claim);
                 self.events_by_name
                     .entry((rel, to))
+                    .or_default()
+                    .push(claim);
+            }
+            // The only `references` edges are those to a contract, which is the `file` node of its
+            // path (its `method` says it is a contract's).
+            ("references", Resolution::Inferred, "file") => {
+                self.contract_refs_in.entry(to).or_default().push(claim);
+                self.contract_refs_out
+                    .entry(claim.from.id.as_str())
                     .or_default()
                     .push(claim);
             }
@@ -213,6 +228,21 @@ impl<'a> View<'a> {
             .filter(|claim| claim.from.id.as_str() != symbol)
             .take(limit)
             .collect()
+    }
+
+    /// At most `limit` edges that name the contract at `path`, in claim order:
+    /// by path, then by position. It stops as soon as it has enough.
+    pub(super) fn contract_consumers(&self, path: &str, limit: usize) -> Vec<&'a RelationClaim> {
+        let all = self
+            .contract_refs_in
+            .get(path)
+            .map_or(&[][..], Vec::as_slice);
+        all.iter().take(limit).copied().collect()
+    }
+
+    /// The edges from `node` to a contract.
+    pub(super) fn contracts_named_by(&self, node: &str) -> &[&'a RelationClaim] {
+        self.contract_refs_out.get(node).map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn calls_into(&self, symbol: &str) -> &[&'a RelationClaim] {
@@ -341,8 +371,8 @@ impl<'a> View<'a> {
         })
     }
 
-    /// A hop over an event edge: found by the text of a call, so inferred.
-    pub(super) fn event_hop(&self, claim: &RelationClaim) -> Option<Hop> {
+    /// A hop over an edge found by text (an event name, a string that names a contract): inferred.
+    pub(super) fn inferred_hop(&self, claim: &RelationClaim) -> Option<Hop> {
         self.hop(claim, 1).map(|hop| Hop {
             resolution: "inferred",
             ..hop

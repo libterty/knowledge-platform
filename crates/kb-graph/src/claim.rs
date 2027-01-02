@@ -18,10 +18,18 @@ pub mod rule {
     pub const EXTERNAL_PATH: &str = "external_path";
     pub const EVENT_LITERAL: &str = "event_literal";
     pub const EVENT_DYNAMIC: &str = "event_dynamic";
+    /// A Rust string literal that names a contract file.
+    pub const CONTRACT_LITERAL: &str = "contract_literal";
+    /// A `$ref` in a JSON Schema file that names another one.
+    pub const CONTRACT_REF: &str = "contract_ref";
 }
 
-/// `tree-sitter/rust@<grammar version>:<rule>`, for example `tree-sitter/rust@0.24.2:use_alias`.
+/// `tree-sitter/rust@<grammar version>:<rule>`, for example `tree-sitter/rust@0.24.2:use_alias`;
+/// the rule found in JSON has its own method, `json/schema:contract_ref`.
 pub fn method_of(rule: &str) -> Option<RelationMethod> {
+    if rule == rule::CONTRACT_REF {
+        return RelationMethod::parse(&format!("json/schema:{rule}")).ok();
+    }
     let version = crate::GRAMMAR_VERSION
         .rsplit(' ')
         .next()
@@ -31,7 +39,7 @@ pub fn method_of(rule: &str) -> Option<RelationMethod> {
 
 pub const CONFIDENCE_RESOLVED: f64 = 1.0;
 pub const CONFIDENCE_UNKNOWN: f64 = 0.0;
-/// An event edge found by the text of a call: a guess that the name is an event bus.
+/// An edge found by text: the name of an event bus call, or a string that names a contract.
 pub const CONFIDENCE_INFERRED: f64 = 0.5;
 
 pub struct Target {
@@ -67,6 +75,18 @@ impl Target {
             id: format!("event:{name}"),
             resolution: Resolution::Inferred,
             rule: rule::EVENT_LITERAL,
+        }
+    }
+
+    /// The node of a contract file, found by text (a literal or a `$ref`). It is the `file` node
+    /// of its path, the same one as the file's own item, so that a reader who follows the edge
+    /// reaches the stored schema. What makes the edge a contract's is its `method`.
+    pub fn contract(path: &str, rule: &'static str) -> Self {
+        Self {
+            kind: "file",
+            id: path.to_owned(),
+            resolution: Resolution::Inferred,
+            rule,
         }
     }
 
