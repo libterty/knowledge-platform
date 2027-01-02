@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod evidence_id;
 pub mod http;
+pub mod restore;
 pub mod scope;
 pub mod share;
 pub mod shutdown;
