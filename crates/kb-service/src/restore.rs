@@ -19,9 +19,10 @@
 //! before `kb-api` starts.
 
 use crate::TenantScope;
+use crate::db::evidence::{ReplayDeleteError, WriteError, replay_delete};
 use crate::db::revoke::{RevokeError, revoke_expecting};
 use kb_contract::schema_tag::decode;
-use kb_contract::{RevokeRequest, Timestamp};
+use kb_contract::{ObjectRef, RevokeRequest, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::postgres::{PgConnection, PgPool};
@@ -217,6 +218,8 @@ pub enum RestoreError {
     /// Another replay holds the replay lock of this database.
     Busy,
     Revoke(RevokeError),
+    /// A delete row could not be re-applied.
+    Delete(WriteError),
     Db(sqlx::Error),
 }
 
@@ -228,6 +231,7 @@ impl fmt::Display for RestoreError {
             Self::FileWrite => f.write_str("the file could not be written"),
             Self::Busy => f.write_str("another replay is running on this database"),
             Self::Revoke(error) => write!(f, "replay failed: {error}"),
+            Self::Delete(error) => write!(f, "replay of a delete failed: {error}"),
             Self::Db(error) => write!(f, "database error: {error}"),
         }
     }
@@ -538,25 +542,59 @@ async fn replay_repository(
     };
     let scope = TenantScope::new(key.tenant_key.as_str());
     for row in pending {
-        let request = request_of(row)?;
-        match revoke_expecting(&scope, pool, repository_id, &request, row.policy_epoch).await {
-            Ok(done) if i64::try_from(done.policy_epoch).ok() == Some(row.policy_epoch) => {
-                report.replayed += 1;
-            }
-            Ok(_) | Err(RevokeError::EpochMoved) => {
-                report
-                    .blockers
-                    .push(Blocker::EpochMismatch { repository_id });
-                return Ok(());
-            }
-            Err(RevokeError::UnknownBinding) => {
-                report
-                    .blockers
-                    .push(Blocker::BindingMissing { repository_id });
-                return Ok(());
-            }
-            Err(error) => return Err(RestoreError::Revoke(error)),
+        if let Some(blocker) = apply_row(pool, &scope, repository_id, row).await? {
+            report.blockers.push(blocker);
+            return Ok(());
         }
+        report.replayed += 1;
     }
     Ok(())
+}
+
+/// Applies one ledger row through the code that wrote it first: a `delete` row through the delete
+/// path (`replay_delete`), a `binding` or `object` row through the revoke path. `None` when it
+/// took the epoch it had, otherwise what stands in the way.
+async fn apply_row(
+    pool: &PgPool,
+    scope: &TenantScope,
+    repository_id: i64,
+    row: &ExportRevocation,
+) -> Result<Option<Blocker>, RestoreError> {
+    if row.target == "delete" {
+        return apply_delete(pool, scope, repository_id, row).await;
+    }
+    let request = request_of(row)?;
+    match revoke_expecting(scope, pool, repository_id, &request, row.policy_epoch).await {
+        Ok(done) if i64::try_from(done.policy_epoch).ok() == Some(row.policy_epoch) => Ok(None),
+        Ok(_) | Err(RevokeError::EpochMoved) => Ok(Some(Blocker::EpochMismatch { repository_id })),
+        Err(RevokeError::UnknownBinding) => Ok(Some(Blocker::BindingMissing { repository_id })),
+        Err(error) => Err(RestoreError::Revoke(error)),
+    }
+}
+
+async fn apply_delete(
+    pool: &PgPool,
+    scope: &TenantScope,
+    repository_id: i64,
+    row: &ExportRevocation,
+) -> Result<Option<Blocker>, RestoreError> {
+    const BAD: RestoreError = RestoreError::Export("a delete in the export is not valid");
+    let (Some(object_type), Some(native_id)) = (&row.object_type, &row.native_id) else {
+        return Err(BAD);
+    };
+    let mut object = json!({"type": object_type, "native_id": native_id});
+    if let (Some(fragment), Some(map)) = (&row.fragment, object.as_object_mut()) {
+        map.insert("fragment".to_owned(), json!(fragment));
+    }
+    let object: ObjectRef = serde_json::from_value(object).map_err(|_| BAD)?;
+    let observed_at = Timestamp::parse(&row.effective_at).map_err(|_| BAD)?;
+    let delete = (row.binding_key.as_str(), &object, observed_at);
+    match replay_delete(scope, pool, repository_id, delete, row.policy_epoch).await {
+        Ok(()) => Ok(None),
+        Err(ReplayDeleteError::EpochMoved) => Ok(Some(Blocker::EpochMismatch { repository_id })),
+        Err(ReplayDeleteError::UnknownBinding) => {
+            Ok(Some(Blocker::BindingMissing { repository_id }))
+        }
+        Err(ReplayDeleteError::Write(error)) => Err(RestoreError::Delete(error)),
+    }
 }

@@ -107,7 +107,7 @@ fn to_time(timestamp: Timestamp) -> Result<OffsetDateTime, sqlx::Error> {
 }
 
 /// The binding with `binding_key` in the repository, if the repository is in the caller's tenant.
-async fn binding_id(
+pub(crate) async fn binding_id(
     scope: &TenantScope,
     conn: &mut PgConnection,
     repository_id: i64,

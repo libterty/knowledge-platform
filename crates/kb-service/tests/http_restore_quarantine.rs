@@ -633,3 +633,105 @@ async fn an_export_file_is_private_complete_and_never_overwritten() {
     assert_eq!(names, ["ledger.json"]);
     live.db.finish().await;
 }
+
+/// The connector of `side` tells the service that `native_id` is gone from its source at
+/// `observed_at`.
+async fn delete_on(side: &Side, native_id: &str, observed_at: &str) {
+    let mut request = ingest_request(&[]);
+    request["deletes"] = json!([{
+        "binding": "tracker-east",
+        "source": {"provider": "tracker", "instance": "tracker-east.example.invalid"},
+        "object": {"type": "issue", "native_id": native_id},
+        "observed_at": observed_at
+    }]);
+    let (status, body) =
+        post_json(&side.router, "/v1/ingest", Some(&side.connector), &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deletes"], json!([{"status": "deleted"}]));
+}
+
+#[tokio::test]
+async fn a_delete_after_the_backup_is_replayed_through_the_delete_path() {
+    let live = side().await;
+    let restored = side().await;
+    let observed_at = ago(10);
+    delete_on(&live, "issue-1", &observed_at).await;
+    // A revocation after the delete: both kinds replay together, in epoch order.
+    revoke_on(&live, "issue-2").await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+    let rows: Vec<_> = export
+        .revocations
+        .iter()
+        .map(|r| (r.policy_epoch, r.target.as_str(), r.revision.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [(1, "delete", None), (2, "object", Some("3".to_owned()))]
+    );
+    assert_eq!(export.revocations[0].reason, "deleted");
+    assert_eq!(export.revocations[0].effective_at, observed_at);
+
+    // Reads are refused while quarantined, and the deleted item is unreadable once it lifts.
+    assert_eq!(query(&restored).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    let report = restore::replay(&restored.db.owner, &export, true)
+        .await
+        .unwrap();
+    assert_eq!(report.replayed, 2);
+    assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+    assert!(report.released);
+    assert_eq!(visible(&restored).await, Vec::<String>::new());
+    // The restored ledger holds the same two rows, and both pieces of evidence have a purge job.
+    let again = restore::export_ledger(&restored.db.owner).await.unwrap();
+    assert_eq!(again.revocations.len(), 2);
+    assert_eq!(again.revocations[0].target, "delete");
+    assert_eq!(again.revocations[0].effective_at, observed_at);
+    assert_eq!(epoch(&restored).await, 2);
+    let purges: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outbox WHERE kind = 'purge' AND state <> 'done'")
+            .fetch_one(&restored.db.owner)
+            .await
+            .unwrap();
+    assert_eq!(purges, 2);
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_delete_alone_hides_only_the_deleted_item() {
+    let live = side().await;
+    let restored = side().await;
+    delete_on(&live, "issue-1", &ago(10)).await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+    let report = restore::replay(&restored.db.owner, &export, true)
+        .await
+        .unwrap();
+    assert!(report.released, "{:?}", report.blockers);
+    assert_eq!(visible(&restored).await, ["issue-2"]);
+    live.db.finish().await;
+    restored.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_restored_delete_row_that_differs_from_the_export_stays_quarantined() {
+    let live = side().await;
+    let restored = side().await;
+    // The backup's epoch 1 is a delete of the same object seen at another time.
+    delete_on(&live, "issue-1", &ago(10)).await;
+    delete_on(&restored, "issue-1", &ago(20)).await;
+    restore::quarantine(&restored.db.owner).await.unwrap();
+    let export = restore::export_ledger(&live.db.owner).await.unwrap();
+
+    let report = restore::replay(&restored.db.owner, &export, true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        report.blockers.as_slice(),
+        [Blocker::LedgerDiverged { .. }]
+    ));
+    assert!(!report.released);
+    assert!(restore::is_quarantined(&restored.db.owner).await.unwrap());
+    live.db.finish().await;
+    restored.db.finish().await;
+}
