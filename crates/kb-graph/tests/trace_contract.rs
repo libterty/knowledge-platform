@@ -102,7 +102,6 @@ fn files<'a>(schema: &'a str, user: &'a str) -> [(&'a str, &'a str); 3] {
 fn a_changed_contract_lists_the_symbols_and_contracts_that_name_it() {
     let got = run(&files(SCHEMA, USER), &files(SCHEMA_CHANGED, USER));
     let order = contract(&got, "schemas/order.schema.json");
-    assert_eq!(order.contract, "contract:schemas/order.schema.json");
     assert_eq!(
         (order.change, order.traced_in),
         (Change::Modified, Side::Head)
@@ -111,18 +110,18 @@ fn a_changed_contract_lists_the_symbols_and_contracts_that_name_it() {
     assert_eq!(
         hops(&order.consumers),
         [
-            "1 contract:schemas/parent.schema.json schemas/parent.schema.json:3",
+            "1 schemas/parent.schema.json schemas/parent.schema.json:3",
             "1 src/lib.rs::load src/lib.rs:2",
         ]
     );
     let parent = &order.consumers[0];
-    assert_eq!(parent.consumer.kind, "contract");
+    assert_eq!(parent.consumer.kind, "file");
     assert_eq!(parent.resolution, "inferred");
     assert_eq!(parent.method.as_deref(), Some("json/schema:contract_ref"));
     let load = &order.consumers[1];
     assert_eq!(load.relation, "references");
-    assert_eq!(load.consumes.kind, "contract");
-    assert_eq!(load.consumes.id, "contract:schemas/order.schema.json");
+    assert_eq!(load.consumes.kind, "file");
+    assert_eq!(load.consumes.id, "schemas/order.schema.json");
     assert_eq!(load.resolution, "inferred");
     assert_eq!(load.revision, HEAD);
     assert_eq!(
@@ -166,7 +165,7 @@ fn a_changed_symbol_lists_the_contracts_it_names() {
     assert_eq!(hops(&load.contracts), ["1 src/lib.rs::load src/lib.rs:3"]);
     let hop = &load.contracts[0];
     assert_eq!(hop.relation, "references");
-    assert_eq!(hop.consumes.id, "contract:schemas/order.schema.json");
+    assert_eq!(hop.consumes.id, "schemas/order.schema.json");
     assert_eq!(hop.resolution, "inferred");
     assert_eq!(hop.revision, HEAD);
     // The contract did not change, and the contract is not a consumer of the symbol.
@@ -183,10 +182,7 @@ fn a_symbol_that_stops_naming_a_contract_still_lists_it() {
     let got = run(&files(SCHEMA, USER), &files(SCHEMA, dropped));
     let load = symbol(&got, "src/lib.rs::load");
     assert_eq!(load.contracts.len(), 1);
-    assert_eq!(
-        load.contracts[0].consumes.id,
-        "contract:schemas/order.schema.json"
-    );
+    assert_eq!(load.contracts[0].consumes.id, "schemas/order.schema.json");
     assert_eq!(load.contracts[0].revision, BASE);
 }
 
@@ -367,7 +363,7 @@ fn a_changed_module_level_or_associated_constant_lists_its_contract() {
         ["1 src/lib.rs src/lib.rs:1", "1 src/lib.rs src/lib.rs:5"]
     );
     let hop = &file.contracts[0];
-    assert_eq!(hop.consumes.id, "contract:schemas/order.schema.json");
+    assert_eq!(hop.consumes.id, "schemas/order.schema.json");
     assert_eq!(hop.relation, "references");
     assert_eq!(hop.resolution, "inferred");
     assert!(hop.touched_by_diff);
@@ -420,4 +416,32 @@ fn a_changed_invalid_plain_json_file_is_no_gap() {
         &[("tsconfig.json", "{\n  // b\n}\n"), ("src/lib.rs", USER)],
     );
     assert!(got.unanalyzed.is_empty(), "{:?}", got.unanalyzed);
+}
+
+#[test]
+fn a_consumer_that_named_the_old_id_is_still_listed_when_the_id_changes() {
+    let user = "pub fn load() {\n    read(\"https://example.invalid/order\");\n}\n";
+    let renamed = SCHEMA.replace("/order", "/orders");
+    let got = run(&files(SCHEMA, user), &files(&renamed, user));
+    let order = contract(&got, "schemas/order.schema.json");
+    let load: Vec<_> = order
+        .consumers
+        .iter()
+        .filter(|h| h.consumer.id == "src/lib.rs::load")
+        .collect();
+    assert_eq!(load.len(), 1, "{:?}", order.consumers);
+    // It no longer reaches the contract at head: the edge is the one base had.
+    assert_eq!(load[0].revision, BASE);
+    assert_eq!(load[0].consumes.id, "schemas/order.schema.json");
+    // A consumer that still names it is listed once, at head.
+    let path_user = "pub fn load() {\n    read(\"schemas/order.schema.json\");\n}\n";
+    let got = run(&files(SCHEMA, path_user), &files(&renamed, path_user));
+    let order = contract(&got, "schemas/order.schema.json");
+    let load: Vec<_> = order
+        .consumers
+        .iter()
+        .filter(|h| h.consumer.id == "src/lib.rs::load")
+        .collect();
+    assert_eq!(load.len(), 1);
+    assert_eq!(load[0].revision, HEAD);
 }

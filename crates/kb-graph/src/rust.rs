@@ -21,6 +21,7 @@ use crate::facts::{
 };
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use tree_sitter::Node;
 
@@ -34,6 +35,7 @@ pub fn extract(source: &str, limits: &Limits) -> Result<FileFacts, ParseFailure>
         ctxs: vec![Ctx::default()],
         bindings: Bindings::default(),
         next_fn: 0,
+        caller_ids: HashMap::new(),
     };
     let mut stack = vec![(tree.root_node(), 0_usize, 0_usize)];
     while let Some((node, ctx, depth)) = stack.pop() {
@@ -85,6 +87,8 @@ struct Walker<'s> {
     ctxs: Vec<Ctx>,
     bindings: Bindings,
     next_fn: usize,
+    /// The index of each name in `facts.callers`.
+    caller_ids: HashMap<String, usize>,
 }
 
 pub(super) fn line(row: usize) -> NonZeroU32 {
@@ -197,7 +201,16 @@ impl Walker<'_> {
         let Some(text) = literal_name(node.utf8_text(self.src).unwrap_or_default()) else {
             return;
         };
-        let caller = self.ctxs.get(ctx).and_then(|c| c.caller.clone());
+        let caller = self.ctxs.get(ctx).and_then(|c| c.caller.as_deref());
+        let caller = caller.map(|name| match self.caller_ids.get(name) {
+            Some(&id) => id,
+            None => {
+                let id = self.facts.callers.len();
+                self.facts.callers.push(name.to_owned());
+                self.caller_ids.insert(name.to_owned(), id);
+                id
+            }
+        });
         self.facts.literals.push(Literal {
             text: text.to_owned(),
             caller,
@@ -276,6 +289,8 @@ impl Walker<'_> {
                 self.macro_call(node, ctx);
                 None
             }
+            // A `macro_rules!` body is a template: its literals are never in code that runs.
+            "macro_definition" => None,
             "attribute_item" | "inner_attribute_item" | "string_literal" | "raw_string_literal" => {
                 self.literal(node, ctx, false);
                 None

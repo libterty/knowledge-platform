@@ -11,7 +11,7 @@
 
 use super::Facts;
 use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
-use crate::facts::Literal;
+use crate::facts::{FileFacts, Literal};
 use kb_contract::{CodeRevision, RelationClaim};
 use std::collections::BTreeMap;
 
@@ -124,14 +124,15 @@ impl<'a> Contracts<'a> {
     pub(super) fn literal_claims(
         &self,
         path: &str,
-        literals: &[Literal],
+        facts: &FileFacts,
         revision: &CodeRevision,
     ) -> Vec<RelationClaim> {
-        literals
+        facts
+            .literals
             .iter()
             .filter_map(|literal| {
                 let to = self.of_literal(path, literal)?;
-                let from = match &literal.caller {
+                let from = match literal.caller.and_then(|id| facts.callers.get(id)) {
                     Some(qname) => node_ref("symbol", &format!("{path}::{qname}")),
                     None => node_ref("file", path),
                 };
@@ -164,7 +165,7 @@ impl<'a> Contracts<'a> {
                             path,
                             revision,
                             "references",
-                            node_ref("contract", &format!("contract:{path}")),
+                            node_ref("file", path),
                             &Target::contract(to, rule::CONTRACT_REF),
                             r.lines,
                         )

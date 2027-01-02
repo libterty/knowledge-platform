@@ -78,11 +78,13 @@ impl Target {
         }
     }
 
-    /// The node of a contract file, found by text (a literal or a `$ref`).
+    /// The node of a contract file, found by text (a literal or a `$ref`). It is the `file` node
+    /// of its path, the same one as the file's own item, so that a reader who follows the edge
+    /// reaches the stored schema. What makes the edge a contract's is its `method`.
     pub fn contract(path: &str, rule: &'static str) -> Self {
         Self {
-            kind: "contract",
-            id: format!("contract:{path}"),
+            kind: "file",
+            id: path.to_owned(),
             resolution: Resolution::Inferred,
             rule,
         }

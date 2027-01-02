@@ -440,7 +440,7 @@ impl<'a> Index<'a> {
         out.extend(self.event_claims(info, revision));
         out.extend(
             self.contracts
-                .literal_claims(info.path, &info.facts.literals, revision),
+                .literal_claims(info.path, info.facts, revision),
         );
         out.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         out.dedup_by(|a, b| sort_key(a) == sort_key(b));

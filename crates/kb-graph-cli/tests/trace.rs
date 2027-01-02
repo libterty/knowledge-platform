@@ -614,11 +614,10 @@ fn a_changed_contract_file_lists_the_code_that_names_it() {
     assert_eq!(contracts.len(), 1, "{trace}");
     let order = &contracts[0];
     assert_eq!(order["path"], "schemas/order.schema.json");
-    assert_eq!(order["contract"], "contract:schemas/order.schema.json");
     assert_eq!(
         consumers(order, "consumers"),
         [
-            "1 contract:schemas/parent.schema.json schemas/parent.schema.json:2",
+            "1 schemas/parent.schema.json schemas/parent.schema.json:2",
             "1 src/lib.rs::load src/lib.rs:2",
         ]
     );

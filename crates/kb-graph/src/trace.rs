@@ -155,9 +155,8 @@ pub struct ChangedSymbol {
 /// it. The hop is not followed further.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChangedContract {
+    /// The contract is the `file` node of this path in claims.
     pub path: String,
-    /// The node id in claims: `contract:<path>`.
-    pub contract: String,
     pub change: Change,
     /// The build the consumers come from: `head`, or `base` for a contract that is gone.
     pub traced_in: Side,

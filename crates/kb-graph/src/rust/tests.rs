@@ -68,14 +68,17 @@ fn a_definition_leads_with_the_attributes_and_docs_right_above_it() {
 
 /// `text caller include line` of each literal.
 fn literals(source: &str) -> Vec<String> {
-    facts(source)
+    let found = facts(source);
+    found
         .literals
-        .into_iter()
+        .iter()
         .map(|l| {
             format!(
                 "{} {} {} {}",
                 l.text,
-                l.caller.as_deref().unwrap_or("-"),
+                l.caller
+                    .and_then(|id| found.callers.get(id))
+                    .map_or("-", String::as_str),
                 l.include,
                 l.lines.start
             )

@@ -259,7 +259,6 @@ fn changed_contracts(input: &TraceInput, views: Views) -> Vec<ChangedContract> {
             let (side, change) = contract_change(path, views)?;
             Some(ChangedContract {
                 path: path.clone(),
-                contract: format!("contract:{path}"),
                 change,
                 traced_in: side,
                 revision: pick(views, side).build.revision.as_str().to_owned(),
@@ -271,27 +270,43 @@ fn changed_contracts(input: &TraceInput, views: Views) -> Vec<ChangedContract> {
         .collect()
 }
 
-/// The code and the contracts that name a changed contract, one hop, inferred.
+/// The code and the contracts that name a changed contract, one hop, inferred. A contract that
+/// is at head also lists what named it at base and no longer reaches it: a literal of its old
+/// `$id` still names the old id, so the edge is gone at head while the code is not.
 fn add_contract_consumers(entry: &mut ChangedContract, views: Views, budget: &mut Budget) {
     let view = pick(views, entry.traced_in);
-    // One more than the budget, to know whether there was more.
-    let limit = budget.0.saturating_add(1);
-    for claim in view.contract_consumers(&entry.contract, limit) {
-        let Some(hop) = view.inferred_hop(claim) else {
-            continue;
-        };
-        if !budget.take() {
-            entry.truncated = true;
-            break;
-        }
-        let range = LineRange {
-            start: hop.line_start,
-            end: hop.line_end,
-        };
-        if view.is_test(&hop.path, range) {
-            entry.tests.push(hop);
-        } else {
-            entry.consumers.push(hop);
+    let mut sources = vec![(view, false)];
+    if entry.traced_in == Side::Head {
+        sources.push((views.0, true));
+    }
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    'sources: for (source, only_dropped) in sources {
+        // One more than the budget, to know whether there was more.
+        let limit = budget.0.saturating_add(1);
+        for claim in source.contract_consumers(&entry.path, limit) {
+            let from = claim.from.id.as_str();
+            if only_dropped && named.contains(from) {
+                continue;
+            }
+            let Some(hop) = source.inferred_hop(claim) else {
+                continue;
+            };
+            if !budget.take() {
+                entry.truncated = true;
+                break 'sources;
+            }
+            if !only_dropped {
+                named.insert(from.to_owned());
+            }
+            let range = LineRange {
+                start: hop.line_start,
+                end: hop.line_end,
+            };
+            if source.is_test(&hop.path, range) {
+                entry.tests.push(hop);
+            } else {
+                entry.consumers.push(hop);
+            }
         }
     }
     entry.consumers.sort();

@@ -8,7 +8,7 @@
 //! name>`; `external` is a path that starts outside this crate (`reqwest::get`, `::log::info`);
 //! `name` is a name whose definition is unknown, including a path anchored in this crate that
 //! matches nothing (`charge` for `x.charge()`, `billing::charge` when `billing` exists but has
-//! no such function). `contract` is a JSON Schema file, `contract:<path>` (`contract.rs`).
+//! no such function). A JSON Schema file (a contract, `contract.rs`) is the `file` node of its path, and its edges are told apart by their `method`.
 //! `calls`, `imports` and `defines` are `resolved` or `unknown`; `publishes` and `subscribes`
 //! (`event.rs`) are `inferred` or `unknown`, never resolved; `references` (to a contract, from a
 //! Rust symbol or file that has its path, file name or `$id` as a string literal, or from a
@@ -69,7 +69,7 @@ use std::sync::Arc;
 /// The grammar crate and version the facts come from. A test keeps it equal to `Cargo.toml`.
 pub const GRAMMAR_VERSION: &str = "tree-sitter-rust 0.24.2";
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 14;
+pub const CONFIG_VERSION: u32 = 15;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {

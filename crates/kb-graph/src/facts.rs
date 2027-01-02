@@ -141,8 +141,9 @@ pub struct EventSite {
 #[serde(deny_unknown_fields)]
 pub struct Literal {
     pub text: String,
-    /// The enclosing definition; `None` outside any function.
-    pub caller: Option<String>,
+    /// The enclosing definition, as an index into [`FileFacts::callers`]; `None` outside any
+    /// function. The name is kept once per definition, not once per literal.
+    pub caller: Option<usize>,
     /// The argument of `include_str!` or `include_bytes!`: a path relative to this file, not a
     /// name to compare.
     pub include: bool,
@@ -186,6 +187,8 @@ pub struct FileFacts {
     pub calls: Vec<Call>,
     pub events: Vec<EventSite>,
     pub literals: Vec<Literal>,
+    /// The distinct qualified names of the definitions that hold a literal.
+    pub callers: Vec<String>,
     /// Set for a JSON file, whose facts have nothing else: the language in the cache key says
     /// which parser made them.
     pub contract: Option<ContractFacts>,
@@ -193,7 +196,7 @@ pub struct FileFacts {
 
 /// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
 /// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
-pub const FACTS_SCHEMA: u32 = 4;
+pub const FACTS_SCHEMA: u32 = 5;
 
 impl FileFacts {
     /// Whether facts read back from a cache could have come from parsing `source`: every line
@@ -252,10 +255,12 @@ impl FileFacts {
     fn contract_side_is_plausible(&self, last: u32, max_items: usize, max_text: usize) -> bool {
         let ok = |lines: &Lines| lines.start <= lines.end && lines.end.get() <= last;
         self.literals.len() <= max_items
+            && self.callers.len() <= max_items
+            && self.callers.iter().all(|c| c.len() <= max_text)
             && self.literals.iter().all(|l| {
                 ok(&l.lines)
                     && is_valid_name(&l.text)
-                    && l.caller.as_ref().is_none_or(|c| c.len() <= max_text)
+                    && l.caller.is_none_or(|c| c < self.callers.len())
             })
             && self.contract.as_ref().is_none_or(|c| {
                 c.refs.len() <= max_items

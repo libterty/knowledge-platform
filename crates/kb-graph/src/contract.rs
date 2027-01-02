@@ -50,20 +50,61 @@ const SUBSCHEMA: &[&str] = &[
     "oneOf",
     "contentSchema",
 ];
-/// Top-level keywords that, with a `$schema`, make a file a schema.
+/// Top-level keywords that, with a `$schema`, make a file a schema: the applicators and the
+/// validation keywords of JSON Schema 2020-12, and the older names that schemas still use
+/// (`definitions`, `additionalItems`, `dependencies`). Annotations (`title`, `description`,
+/// `default`, `examples`) are not evidence: a data file can have them.
 const TOP_KEYWORDS: &[&str] = &[
-    "type",
-    "properties",
+    // Core.
+    "$ref",
+    "$dynamicRef",
     "$defs",
     "definitions",
+    // Applicators.
+    "prefixItems",
+    "items",
+    "additionalItems",
+    "contains",
+    "additionalProperties",
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "dependencies",
+    "propertyNames",
+    "if",
+    "then",
+    "else",
     "allOf",
     "anyOf",
     "oneOf",
-    "items",
-    "$ref",
-    "enum",
+    "not",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+    // Validation.
+    "type",
     "const",
+    "enum",
+    "multipleOf",
+    "maximum",
+    "exclusiveMaximum",
+    "minimum",
+    "exclusiveMinimum",
+    "maxLength",
+    "minLength",
+    "pattern",
+    "maxItems",
+    "minItems",
+    "uniqueItems",
+    "maxContains",
+    "minContains",
+    "maxProperties",
+    "minProperties",
     "required",
+    "dependentRequired",
+    "format",
+    "contentEncoding",
+    "contentMediaType",
+    "contentSchema",
 ];
 /// `serde_json` refuses a document nested deeper than 128, so the scan is never deeper.
 const MAX_DEPTH: usize = 128;
@@ -279,11 +320,13 @@ impl Scan<'_> {
     }
 
     fn reference(&mut self, at: Span) -> Option<()> {
-        let target = self.decode(at)?;
+        let text = self.decode(at)?;
         let line = self.line_at(at.0)?;
-        if is_valid_name(&target) {
+        // A JSON Pointer after the `#` can be long: only the part before it names a file.
+        let target = text.split('#').next().unwrap_or_default();
+        if !target.is_empty() && is_valid_name(target) {
             self.facts.refs.push(ContractRef {
-                target,
+                target: target.to_owned(),
                 lines: Lines {
                     start: line,
                     end: line,
@@ -421,5 +464,5 @@ mod tests {
     }
 
     const PINNED_LISTS_HASH: &str =
-        "6b48af756bed7554c1f6675464bbf9d353e30ab810f8e33bf3e4bc2706b71f84";
+        "d17e7c64640f182e7111fd6005eb5b7b74eb6ef3a9f8bb33c83c8f5f616060c0";
 }

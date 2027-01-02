@@ -135,8 +135,8 @@ fn a_literal_equal_to_a_contract_path_is_an_inferred_reference_from_the_symbol()
     assert_eq!(
         refs(&built, "src/lib.rs"),
         [
-            "file:src/lib.rs -> contract:contract:schemas/order.schema.json Inferred 1-1",
-            "symbol:src/lib.rs::load -> contract:contract:schemas/order.schema.json Inferred 3-3",
+            "file:src/lib.rs -> file:schemas/order.schema.json Inferred 1-1",
+            "symbol:src/lib.rs::load -> file:schemas/order.schema.json Inferred 3-3",
         ]
     );
     let claim = built.claims["src/lib.rs"]
@@ -157,7 +157,7 @@ fn a_raw_literal_counts_and_a_literal_with_an_escape_or_extra_text_does_not() {
     let built = run(&[("src/lib.rs", source), ("schemas/order.schema.json", ORDER)]);
     assert_eq!(
         refs(&built, "src/lib.rs"),
-        ["symbol:src/lib.rs::f -> contract:contract:schemas/order.schema.json Inferred 2-2"]
+        ["symbol:src/lib.rs::f -> file:schemas/order.schema.json Inferred 2-2"]
     );
 }
 
@@ -172,7 +172,7 @@ fn a_file_name_names_the_contract_only_when_it_is_unique() {
     ]);
     assert_eq!(
         refs(&built, "src/lib.rs"),
-        ["symbol:src/lib.rs::f -> contract:contract:one/item.schema.json Inferred 3-3"]
+        ["symbol:src/lib.rs::f -> file:one/item.schema.json Inferred 3-3"]
     );
 }
 
@@ -186,7 +186,7 @@ fn a_path_beats_a_file_name_and_gives_one_edge_per_literal() {
     ]);
     assert_eq!(
         refs(&built, "src/lib.rs"),
-        ["symbol:src/lib.rs::f -> contract:contract:x.schema.json Inferred 2-2"]
+        ["symbol:src/lib.rs::f -> file:x.schema.json Inferred 2-2"]
     );
 }
 
@@ -202,7 +202,7 @@ fn a_literal_equal_to_an_id_names_the_contract_when_the_id_is_unique() {
     ]);
     assert_eq!(
         refs(&built, "src/lib.rs"),
-        ["symbol:src/lib.rs::f -> contract:contract:schemas/order.schema.json Inferred 2-2"]
+        ["symbol:src/lib.rs::f -> file:schemas/order.schema.json Inferred 2-2"]
     );
 }
 
@@ -249,8 +249,8 @@ fn include_str_and_include_bytes_resolve_against_the_directory_of_the_file() {
     assert_eq!(
         refs(&built, "src/lib.rs"),
         [
-            "file:src/lib.rs -> contract:contract:schemas/order.schema.json Inferred 1-1",
-            "symbol:src/lib.rs::f -> contract:contract:src/data/x.schema.json Inferred 3-3",
+            "file:src/lib.rs -> file:schemas/order.schema.json Inferred 1-1",
+            "symbol:src/lib.rs::f -> file:src/data/x.schema.json Inferred 3-3",
         ]
     );
     for claim in built.claims["src/lib.rs"]
@@ -289,9 +289,9 @@ fn a_ref_to_another_contract_in_the_tree_is_an_inferred_edge_between_contracts()
     assert_eq!(
         refs(&built, "schemas/a.schema.json"),
         [
-            "contract:contract:schemas/a.schema.json -> contract:contract:schemas/b.schema.json Inferred 3-3",
-            "contract:contract:schemas/a.schema.json -> contract:contract:schemas/order.schema.json Inferred 5-5",
-            "contract:contract:schemas/a.schema.json -> contract:contract:shared/c.schema.json Inferred 4-4",
+            "file:schemas/a.schema.json -> file:schemas/b.schema.json Inferred 3-3",
+            "file:schemas/a.schema.json -> file:schemas/order.schema.json Inferred 5-5",
+            "file:schemas/a.schema.json -> file:shared/c.schema.json Inferred 4-4",
         ]
     );
     let claim = &built.claims["schemas/a.schema.json"][0];
@@ -318,9 +318,9 @@ fn a_ref_is_read_only_where_it_is_a_schema_keyword() {
     assert_eq!(
         targets,
         [
-            "contract:contract:c.schema.json Inferred 6-6",
-            "contract:contract:d.schema.json Inferred 8-8",
-            "contract:contract:e.schema.json Inferred 9-9",
+            "file:c.schema.json Inferred 6-6",
+            "file:d.schema.json Inferred 8-8",
+            "file:e.schema.json Inferred 9-9",
         ]
     );
 }
@@ -331,7 +331,7 @@ fn a_ref_to_an_id_in_the_tree_and_a_self_ref_are_handled() {
     let built = run(&[("a.schema.json", a), ("order.schema.json", ORDER)]);
     assert_eq!(
         refs(&built, "a.schema.json"),
-        ["contract:contract:a.schema.json -> contract:contract:order.schema.json Inferred 4-4"]
+        ["file:a.schema.json -> file:order.schema.json Inferred 4-4"]
     );
 }
 
@@ -459,7 +459,7 @@ fn a_literal_in_test_code_is_still_a_reference_and_a_file_in_a_cfg_test_module_t
     let built = run(&[("src/lib.rs", source), ("x.schema.json", "{}")]);
     assert_eq!(
         refs(&built, "src/lib.rs"),
-        ["symbol:src/lib.rs::tests::t -> contract:contract:x.schema.json Inferred 5-5"]
+        ["symbol:src/lib.rs::tests::t -> file:x.schema.json Inferred 5-5"]
     );
 }
 
@@ -562,9 +562,98 @@ fn only_known_subschema_keywords_are_searched_for_refs() {
     assert_eq!(
         targets,
         [
-            "contract:contract:c.schema.json Inferred 4-4",
-            "contract:contract:d.schema.json Inferred 5-5",
-            "contract:contract:e.schema.json Inferred 6-6",
+            "file:c.schema.json Inferred 4-4",
+            "file:d.schema.json Inferred 5-5",
+            "file:e.schema.json Inferred 6-6",
         ]
     );
+}
+
+#[test]
+fn any_schema_applicator_or_validation_keyword_at_the_top_is_evidence_for_a_schema_key() {
+    let with = |keyword: &str| format!("{{\"$schema\": \"x\", \"{keyword}\": 1}}");
+    let mut files: Vec<(String, String)> = Vec::new();
+    for keyword in [
+        "additionalProperties",
+        "patternProperties",
+        "not",
+        "if",
+        "propertyNames",
+        "prefixItems",
+        "contains",
+        "dependentSchemas",
+        "unevaluatedProperties",
+        "minimum",
+        "pattern",
+        "format",
+        "minLength",
+        "uniqueItems",
+        "$dynamicRef",
+    ] {
+        files.push((format!("{keyword}.json"), with(keyword)));
+    }
+    for keyword in ["title", "description", "default", "examples", "x-note"] {
+        files.push((format!("no_{keyword}.json"), with(keyword)));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let built = run(&refs);
+    for (path, _) in &refs {
+        assert_eq!(
+            built.contracts.contains(*path),
+            !path.starts_with("no_"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_facts_of_a_file_do_not_grow_with_the_length_of_the_name_of_its_function() {
+    let size = |name: &str| {
+        let literals: String = (0..3000)
+            .map(|i| format!("    let _ = \"s{i}\";\n"))
+            .collect();
+        let source = format!("fn {name}() {{\n{literals}}}\n");
+        let mut cache = ParseCache::default();
+        let tree = tree_of(&[("src/lib.rs", &source)]);
+        let built = build(&tree, &Config::default(), &mut cache);
+        assert_eq!(built.report.parsed, 1);
+        let key = kb_graph::CacheKey::new(
+            source.as_bytes(),
+            &Config::default().grammar_version,
+            Config::default().config_version,
+            Config::default().limits.max_depth,
+        );
+        cache.encode(&key).unwrap().len()
+    };
+    let (short, long) = (size("f"), size(&"n".repeat(200)));
+    // The name is kept once, not once per literal.
+    assert!(long - short < 2_000, "{short} {long}");
+}
+
+#[test]
+fn a_literal_in_a_macro_rules_definition_is_no_reference() {
+    let source = "macro_rules! m {\n    (\"x.schema.json\") => { read(\"x.schema.json\") };\n    () => { \"x.schema.json\" };\n}\nfn f() {\n    a(\"x.schema.json\");\n}\n";
+    let built = run(&[("src/lib.rs", source), ("x.schema.json", "{}")]);
+    assert_eq!(
+        refs(&built, "src/lib.rs"),
+        ["symbol:src/lib.rs::f -> file:x.schema.json Inferred 6-6"]
+    );
+}
+
+#[test]
+fn a_long_json_pointer_after_the_hash_does_not_hide_the_ref() {
+    let pointer = "p".repeat(400);
+    let a = format!("{{\"$ref\": \"b.schema.json#/$defs/{pointer}\"}}");
+    let built = run(&[("a.schema.json", &a), ("b.schema.json", "{}")]);
+    assert_eq!(
+        refs(&built, "a.schema.json"),
+        ["file:a.schema.json -> file:b.schema.json Inferred 1-1"]
+    );
+    // The part before the hash is still bounded.
+    let long = format!("{{\"$ref\": \"{}.json#/x\"}}", "q".repeat(400));
+    let built = run(&[("a.schema.json", &long)]);
+    assert_eq!(refs(&built, "a.schema.json"), Vec::<String>::new());
 }

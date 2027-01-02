@@ -286,13 +286,11 @@ fn contract_files_are_sent_as_file_items_with_their_references() {
     assert_eq!(edges(0), Vec::<String>::new());
     assert_eq!(
         edges(1),
-        [
-            "contract:contract:schemas/parent.schema.json -> contract:contract:schemas/order.schema.json"
-        ]
+        ["file:schemas/parent.schema.json -> file:schemas/order.schema.json"]
     );
     assert_eq!(
         edges(2),
-        ["symbol:src/lib.rs::load -> contract:contract:schemas/order.schema.json"]
+        ["symbol:src/lib.rs::load -> file:schemas/order.schema.json"]
     );
 }
 

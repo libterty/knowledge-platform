@@ -34,7 +34,7 @@ pub(super) struct View<'a> {
     events_by_name: BTreeMap<(&'a str, &'a str), Vec<&'a RelationClaim>>,
     /// `publishes` and `subscribes` whose event name is not a literal, by relation.
     unknown_events: Incoming<'a>,
-    /// Inferred `references` to a contract, by the contract node id.
+    /// Inferred `references` to a contract, by its path.
     contract_refs_in: Incoming<'a>,
     /// The same edges by the node they come from (a symbol, a file or a contract).
     contract_refs_out: Incoming<'a>,
@@ -166,7 +166,9 @@ impl<'a> View<'a> {
                     .or_default()
                     .push(claim);
             }
-            ("references", Resolution::Inferred, "contract") => {
+            // The only `references` edges are those to a contract, which is the `file` node of its
+            // path (its `method` says it is a contract's).
+            ("references", Resolution::Inferred, "file") => {
                 self.contract_refs_in.entry(to).or_default().push(claim);
                 self.contract_refs_out
                     .entry(claim.from.id.as_str())
@@ -228,10 +230,13 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// At most `limit` edges that name the contract `id` (`contract:<path>`), in claim order:
+    /// At most `limit` edges that name the contract at `path`, in claim order:
     /// by path, then by position. It stops as soon as it has enough.
-    pub(super) fn contract_consumers(&self, id: &str, limit: usize) -> Vec<&'a RelationClaim> {
-        let all = self.contract_refs_in.get(id).map_or(&[][..], Vec::as_slice);
+    pub(super) fn contract_consumers(&self, path: &str, limit: usize) -> Vec<&'a RelationClaim> {
+        let all = self
+            .contract_refs_in
+            .get(path)
+            .map_or(&[][..], Vec::as_slice);
         all.iter().take(limit).copied().collect()
     }
 

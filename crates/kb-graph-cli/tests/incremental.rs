@@ -258,7 +258,7 @@ fn a_warm_build_with_contracts_writes_the_bytes_of_a_cold_build_and_reuses_their
     assert_eq!(warm.update.mode, Mode::Incremental);
     assert_eq!(bytes_of(&warm), bytes_of(&cold));
     let text = String::from_utf8(bytes_of(&warm).concat()).expect("utf8");
-    for wanted in ["\"references\"", "contract:schemas/order.schema.json"] {
+    for wanted in ["\"references\"", "schemas/order.schema.json"] {
         assert!(text.contains(wanted), "{wanted} is not in the output");
     }
     // Every file but `src/a.rs` is a hit, the three JSON files among them.
