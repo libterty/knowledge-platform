@@ -148,6 +148,7 @@ async fn read_at(w: &World, now: i64) -> (Vec<EvidenceRow>, Vec<&'static str>) {
     let window = Window {
         as_of: None,
         now: Timestamp::from_unix(now),
+        max_ingest_seq: None,
     };
     let repo = repo();
     let mut conn = w.db.api.acquire().await.unwrap();
@@ -380,6 +381,7 @@ async fn evidence_written_just_now_is_found_by_a_query_at_the_same_second() {
     let window = Window {
         as_of: None,
         now: Timestamp::from_unix(now),
+        max_ingest_seq: None,
     };
     let repo = repo();
     let mut conn = w.db.api.acquire().await.unwrap();

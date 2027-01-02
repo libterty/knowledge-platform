@@ -8,7 +8,7 @@ use crate::error::ContractError;
 use crate::evidence::{Evidence, check_evidence_parts};
 use crate::relation::RelationClaim;
 use crate::schema_tag::{Record, Tag};
-use crate::snapshot::SnapshotState;
+use crate::snapshot::{SnapshotState, SourceCheckpoint};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -498,6 +498,14 @@ pub struct RebuildResponse {
     #[serde(deserialize_with = "crate::safe_int::safe_u64")]
     pub generation: u64,
     pub state: SnapshotState,
+    /// The cursor of each binding when the generation was made (#6, added in v1 as a minor
+    /// change). Only an operator gets it. `None` from a service that does not record them.
+    #[serde(
+        default,
+        deserialize_with = "crate::optional::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sources: Option<Vec<SourceCheckpoint>>,
 }
 
 impl Record for RebuildResponse {

@@ -11,13 +11,14 @@ use super::error::internal;
 use super::{ApiError, AppState, decode_request, principal, read_body};
 use crate::auth::Role;
 use crate::db::query::repository_id;
-use crate::db::snapshots::create_building;
+use crate::db::snapshots::{SourceRow, create_building, sources};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
-use kb_contract::{RebuildRequest, RebuildResponse, SnapshotState};
+use kb_contract::{NonEmpty, RebuildRequest, RebuildResponse, SnapshotState, SourceCheckpoint};
+use std::num::NonZeroU64;
 
 /// The largest rebuild body. A rebuild names a repository, a revision, a binding and a reason.
 const REBUILD_BODY_LIMIT: usize = 64 * 1024;
@@ -57,8 +58,8 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     if binding.is_some_and(|text| text.contains('\0')) {
         return Err(ApiError::InvalidRequest);
     }
-    let db_error = |_| internal("rebuild_db_error");
-    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let db_error = |error: sqlx::Error| rebuild_error(&error);
+    let mut tx = begin_read_committed(&state.pool).await.map_err(db_error)?;
     let found = repository_id(&principal.scope, &mut tx, &request.repo)
         .await
         .map_err(db_error)?;
@@ -76,14 +77,70 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     .await
     .map_err(db_error)?
     .ok_or(ApiError::NotFound)?;
+    // Read in the same transaction, so a failure here leaves no generation the caller never heard
+    // of. It is one short statement under the repository lock.
+    let recorded = sources(&principal.scope, &mut tx, bound, generation)
+        .await
+        .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
     let generation = u64::try_from(generation).map_err(|_| internal("rebuild_generation"))?;
     // Ids only: the reason and the names in the request are not logged.
     tracing::info!(repository_id = bound, generation, "rebuild requested");
+    response_body(generation, recorded)
+}
+
+fn response_body(generation: u64, recorded: Vec<SourceRow>) -> Result<Vec<u8>, ApiError> {
+    let sources = recorded
+        .into_iter()
+        .map(source_checkpoint)
+        .collect::<Result<Vec<_>, _>>()?;
     serde_json::to_vec(&RebuildResponse {
         schema: Tag::new(),
         generation,
         state: SnapshotState::Building,
+        sources: Some(sources),
     })
     .map_err(|_| internal("encode_error"))
+}
+
+/// A recorded cursor as the contract states it. Only an operator gets these (the response of the
+/// rebuild): the binding names are not for a reader.
+fn source_checkpoint(row: SourceRow) -> Result<SourceCheckpoint, ApiError> {
+    let bad = |_| internal("rebuild_source");
+    Ok(SourceCheckpoint {
+        binding: NonEmpty::parse(&row.binding_key).map_err(bad)?,
+        checkpoint: NonEmpty::parse(&row.position).map_err(bad)?,
+        seq: Some(NonZeroU64::new(row.seq).ok_or_else(|| internal("rebuild_source"))?),
+    })
+}
+
+/// The exclusive lock was not granted in time (SQLSTATE 55P03, `lock_timeout`): batches were still
+/// in flight, nothing was written, and the request is safe to send again.
+fn rebuild_error(error: &sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "55P03")
+    {
+        tracing::warn!(
+            code = "rebuild_lock_timeout",
+            status = 503,
+            "request failed"
+        );
+        return ApiError::Unavailable;
+    }
+    internal("rebuild_db_error")
+}
+
+/// The first statement of the transaction sets READ COMMITTED: the cursors the rebuild copies
+/// must see what its exclusive lock waited for, which a REPEATABLE READ default of the database
+/// would not show (see `create_building`).
+async fn begin_read_committed(
+    pool: &sqlx::PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }

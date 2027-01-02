@@ -225,7 +225,7 @@ async fn an_empty_newest_set_retracts_the_claims_before_it() {
 }
 
 #[tokio::test]
-async fn a_set_recorded_after_the_cutoff_is_not_used() {
+async fn a_set_written_after_the_cutoff_is_not_used() {
     let w = world().await;
     let a = w.db.put_evidence(w.east, "a", "x").await;
     let b = w.db.put_evidence(w.east, "b", "x").await;
@@ -238,45 +238,24 @@ async fn a_set_recorded_after_the_cutoff_is_not_used() {
         &[edge("a", "at_cutoff")],
     )
     .await;
-    // Appended after the snapshot was requested: the set before it still answers.
-    claim_set(
-        &w.db.owner,
-        w.repository,
-        &a,
-        2,
-        3600,
-        &[edge("a", "later")],
-    )
-    .await;
-    // A set that only exists after the cutoff is no set at the cutoff.
-    claim_set(
-        &w.db.owner,
-        w.repository,
-        &b,
-        1,
-        3600,
-        &[edge("b", "later")],
-    )
-    .await;
     let g = snapshot(&w, SHA).await;
+    // Appended after the snapshot was requested, in the same second or not: the set before it
+    // still answers.
+    claim_set(&w.db.owner, w.repository, &a, 2, 0, &[edge("a", "later")]).await;
+    // A set that only exists after the cutoff is no set at the cutoff.
+    claim_set(&w.db.owner, w.repository, &b, 1, 0, &[edge("b", "later")]).await;
     build(&w, g).await;
     assert_eq!(relations(&w, g).await, pairs(&[("a", "at_cutoff")]));
     w.db.finish().await;
 }
 
 #[tokio::test]
-async fn evidence_recorded_after_the_cutoff_is_not_used() {
+async fn evidence_written_after_the_cutoff_is_not_used() {
     let w = world().await;
     let a = w.db.put_evidence(w.east, "a", "x").await;
-    let late = w.db.put_evidence(w.east, "late", "x").await;
-    sqlx::query(
-        "UPDATE evidence SET recorded_at = now() + interval '1 hour' WHERE evidence_id = $1",
-    )
-    .bind(&late)
-    .execute(&w.db.owner)
-    .await
-    .unwrap();
     claim_set(&w.db.owner, w.repository, &a, 1, 0, &[edge("a", "in")]).await;
+    let g = snapshot(&w, SHA).await;
+    let late = w.db.put_evidence(w.east, "late", "x").await;
     claim_set(
         &w.db.owner,
         w.repository,
@@ -286,7 +265,6 @@ async fn evidence_recorded_after_the_cutoff_is_not_used() {
         &[edge("late", "out")],
     )
     .await;
-    let g = snapshot(&w, SHA).await;
     build(&w, g).await;
     assert_eq!(relations(&w, g).await, pairs(&[("a", "in")]));
     w.db.finish().await;

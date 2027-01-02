@@ -326,6 +326,29 @@
         "resolution",
         "confidence"
       ]
+    },
+    "snapshot_source": {
+      "description": "How far one binding had been read when a generation was made: its sync cursor then. `checkpoint` is the position the connector stored, unchanged; `seq` is how many times the cursor had advanced (added in v1 as a minor change, #6). A binding that had no cursor yet is not listed.",
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "string",
+          "minLength": 1
+        },
+        "checkpoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "binding",
+        "checkpoint"
+      ]
     }
   }
 }

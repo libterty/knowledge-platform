@@ -12,11 +12,13 @@
   "sources": [
     {
       "binding": "scm-main",
-      "checkpoint": "cursor-100"
+      "checkpoint": "cursor-100",
+      "seq": 12
     },
     {
       "binding": "tracker-east",
-      "checkpoint": "cursor-7"
+      "checkpoint": "cursor-7",
+      "seq": 3
     }
   ],
   "index_version": "idx-1",

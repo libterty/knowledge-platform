@@ -83,9 +83,10 @@ pub(crate) async fn lock_repository(
     Ok(())
 }
 
-/// The exclusive lock of a repository, for a revocation: waits for every writer that holds the
-/// shared one, and holds the writers that come after it back until the transaction ends.
-async fn lock_repository_exclusive(
+/// The exclusive lock of a repository, for a revocation or the creation of a snapshot: waits for
+/// every writer that holds the shared one, and holds the writers that come after it back until the
+/// transaction ends.
+pub(crate) async fn lock_repository_exclusive(
     tx: &mut Transaction<'_, Postgres>,
     repository_id: i64,
 ) -> Result<(), sqlx::Error> {

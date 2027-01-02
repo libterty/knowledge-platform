@@ -667,7 +667,8 @@ async fn a_pinned_query_does_not_see_what_was_ingested_after_its_cutoff() {
     let w = world().await;
     ingest(&w, "early").await;
     let g = ready(&w, SHA).await;
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    // No pause: the cutoff is a position in the order of writes, not a time, so a batch that
+    // commits in the same second as the rebuild's creation is still after it.
     ingest(&w, "late").await;
     let pinned = ask(&w, &json!({"snapshot": {"generation": g}})).await;
     assert_eq!(native_ids(&pinned), ["early"]);
@@ -1099,6 +1100,7 @@ async fn related_of_hub(
     let window = Window {
         as_of: None,
         now: database_now(&mut conn).await.unwrap(),
+        max_ingest_seq: None,
     };
     let filter = Filter {
         repo: &repo,
@@ -1230,5 +1232,44 @@ async fn edge_evidence_closed_to_the_recipients_does_not_use_up_the_bound() {
         .map(|r| r.row.native_id.as_str())
         .collect();
     assert_eq!(ids, ["t3"]);
+    w.db.finish().await;
+}
+
+/// The binding names and cursors of a generation are for the operator that asked for it. A reader
+/// gets the generation number and nothing about how the generation was made.
+#[tokio::test]
+async fn a_reader_is_not_told_which_sources_a_generation_was_made_from() {
+    let w = world().await;
+    let item = serde_json::from_value(ingest_item("early", "text")).unwrap();
+    let checkpoint = kb_service::db::sync::Checkpoint {
+        after: 0,
+        advance_to: Some("position-from-the-source".to_owned()),
+    };
+    kb_service::db::evidence::write_batch(
+        &w.scope,
+        &w.db.api,
+        w.binding,
+        &[item],
+        Some(&checkpoint),
+    )
+    .await
+    .unwrap();
+    let g = ready(&w, SHA).await;
+    let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshot_sources")
+        .fetch_one(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(recorded, 1);
+    let mut request = query_request("repo-17", &json!({"snapshot": {"generation": g}}));
+    request["recipients"] = json!([{"type": "person"}]);
+    let (status, body) = post_json(&app(&w.db, 5000), "/v1/query", Some(&w.token), &request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["snapshot"], json!({"generation": g}));
+    // The answer holds the evidence, which names its own binding as it always did; nothing of the
+    // record of the generation is in it.
+    let text = body.to_string();
+    for leaked in ["sources", "position-from-the-source", "checkpoint"] {
+        assert!(!text.contains(leaked), "{leaked} is in the answer: {text}");
+    }
     w.db.finish().await;
 }

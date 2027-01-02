@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/rebuild-response.schema.json",
   "title": "RebuildResponse",
-  "description": "The generation the rebuild produces and its state.",
+  "description": "The generation the rebuild produces, its state and, for a service that records them, the cursor of each binding at that moment.",
   "type": "object",
   "properties": {
     "schema": {
@@ -20,6 +20,13 @@
         "fenced",
         "purged"
       ]
+    },
+    "sources": {
+      "description": "The cursors the generation was made with: the same list as `sources` of the snapshot. Only an operator gets it. Absent from a service that does not record them; an empty list means no binding had a cursor.",
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/snapshot_source"
+      }
     }
   },
   "required": [

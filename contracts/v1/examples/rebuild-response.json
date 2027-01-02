@@ -1,5 +1,17 @@
 {
   "schema": "rebuild-response/v1",
   "generation": 9,
-  "state": "building"
+  "state": "building",
+  "sources": [
+    {
+      "binding": "scm-main",
+      "checkpoint": "cursor-100",
+      "seq": 12
+    },
+    {
+      "binding": "tracker-east",
+      "checkpoint": "cursor-7",
+      "seq": 3
+    }
+  ]
 }

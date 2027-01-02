@@ -92,6 +92,7 @@ async fn now_window(w: &World, as_of: Option<Timestamp>) -> Window {
     Window {
         as_of,
         now: database_now(&mut conn).await.unwrap(),
+        max_ingest_seq: None,
     }
 }
 

@@ -1886,3 +1886,100 @@ fn a_cursor_has_a_position_exactly_when_its_seq_is_above_zero() {
         );
     }
 }
+
+// ---- snapshot sources (#6) ----
+
+/// Where a list of snapshot sources appears, as (example, pointer to the list).
+const SOURCES_PLACES: [(&str, &str); 2] = [
+    ("snapshot.json", "/sources"),
+    ("rebuild-response.json", "/sources"),
+];
+
+#[test]
+fn a_source_of_a_snapshot_names_the_binding_its_position_and_its_seq() {
+    for (file, pointer) in SOURCES_PLACES {
+        let doc = example(file);
+        let sources = doc.pointer(pointer).and_then(Value::as_array).unwrap();
+        assert!(!sources.is_empty(), "{file} lists no source");
+        for source in sources {
+            assert!(source["seq"].as_u64().unwrap() >= 1, "{file}");
+        }
+        assert!(
+            validator(&kind_of(&doc), &registry()).is_valid(&doc),
+            "{file}"
+        );
+        assert!(rust_accepts(&kind_of(&doc), &doc), "{file}");
+    }
+    let snapshot: Snapshot = decode(&example("snapshot.json")).unwrap();
+    let first = &snapshot.sources[0];
+    assert_eq!(first.binding.as_str(), "scm-main");
+    assert_eq!(first.checkpoint.as_str(), "cursor-100");
+    assert_eq!(first.seq.map(std::num::NonZeroU64::get), Some(12));
+}
+
+#[test]
+fn a_source_seq_is_an_integer_from_one_to_two_to_the_fifty_third_minus_one() {
+    let registry = registry();
+    for (file, list) in SOURCES_PLACES {
+        let base = example(file);
+        let kind = kind_of(&base);
+        let schema = validator(&kind, &registry);
+        let pointer = format!("{list}/0/seq");
+        for (leaf, ok) in [
+            (json!(1), true),
+            (json!(9_007_199_254_740_991_u64), true),
+            (json!(0), false),
+            (json!(9_007_199_254_740_992_u64), false),
+            (json!(-1), false),
+            (json!(1.5), false),
+            (json!("3"), false),
+            (json!(null), false),
+        ] {
+            let doc = with_leaf(&base, &pointer, leaf.clone());
+            assert_eq!(schema.is_valid(&doc), ok, "schema {file} {leaf}");
+            assert_eq!(rust_accepts(&kind, &doc), ok, "Rust {file} {leaf}");
+        }
+    }
+}
+
+/// `seq` was added to a source as a minor change: a document written before it, and one that is
+/// written again without it, are both valid.
+#[test]
+fn a_source_without_a_seq_is_still_read_and_written_back_without_one() {
+    let mut doc = example("snapshot.json");
+    for source in doc["sources"].as_array_mut().unwrap() {
+        source.as_object_mut().unwrap().remove("seq");
+    }
+    assert!(validator("snapshot", &registry()).is_valid(&doc));
+    let snapshot: Snapshot = decode(&doc).unwrap();
+    assert!(snapshot.sources.iter().all(|source| source.seq.is_none()));
+    assert_eq!(serde_json::to_value(&snapshot).unwrap(), doc);
+}
+
+#[test]
+fn a_rebuild_response_may_leave_the_sources_out_and_an_empty_list_is_not_the_same() {
+    let mut doc = example("rebuild-response.json");
+    let with = doc.clone();
+    doc.as_object_mut().unwrap().remove("sources");
+    assert!(validator("rebuild-response", &registry()).is_valid(&doc));
+    let response: RebuildResponse = decode(&doc).unwrap();
+    assert!(response.sources.is_none());
+    assert_eq!(serde_json::to_value(&response).unwrap(), doc);
+
+    doc["sources"] = json!([]);
+    assert!(validator("rebuild-response", &registry()).is_valid(&doc));
+    let response: RebuildResponse = decode(&doc).unwrap();
+    assert_eq!(response.sources, Some(Vec::new()));
+    assert_eq!(serde_json::to_value(&response).unwrap(), doc);
+
+    let response: RebuildResponse = decode(&with).unwrap();
+    assert_eq!(response.sources.unwrap().len(), 2);
+    for bad in [json!(null), json!("scm-main"), json!({})] {
+        doc["sources"] = bad.clone();
+        assert!(
+            !validator("rebuild-response", &registry()).is_valid(&doc),
+            "{bad}"
+        );
+        assert!(decode::<RebuildResponse>(&doc).is_err(), "{bad}");
+    }
+}

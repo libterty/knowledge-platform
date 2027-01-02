@@ -236,6 +236,11 @@ async fn checked_at_to_store(
 }
 
 /// Inserts the evidence row. `None` means the identity already exists.
+///
+/// The row takes its `ingest_seq` from the column default. A snapshot's exact cutoff (migration 0010,
+/// `snapshots::create_building`) holds only if the caller already holds the repository's shared
+/// lock (`lock_repository`): the database does not enforce it, so every new insert into
+/// `evidence` must keep to it.
 async fn insert_evidence(
     conn: &mut PgConnection,
     id: &str,
