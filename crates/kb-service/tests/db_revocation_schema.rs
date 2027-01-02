@@ -504,7 +504,7 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
            AND p.proname IN ('purge_evidence', 'revocations_take_epoch', 'keep_append_only', \
                              'repositories_keep_epoch', 'acl_push_sensitivity_down', \
                              'evidence_basis_inherit_sensitivity', 'acl_checks_fold_into_state', \
-                             'acl_stricter', 'acl_sensitivity_rank') \
+                             'acl_stricter', 'acl_sensitivity_rank', 'sync_cursors_keep_order') \
          ORDER BY 1",
     )
     .fetch_all(&f.db.owner)
@@ -522,7 +522,8 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
             "keep_append_only",
             "purge_evidence",
             "repositories_keep_epoch",
-            "revocations_take_epoch"
+            "revocations_take_epoch",
+            "sync_cursors_keep_order"
         ]
     );
     for (name, definer, config, public) in &rows {
@@ -536,6 +537,7 @@ async fn the_definer_functions_pin_their_search_path_and_are_not_callable_by_pub
             "repositories_keep_epoch",
             "acl_stricter",
             "acl_sensitivity_rank",
+            "sync_cursors_keep_order",
         ]
         .contains(&name.as_str());
         assert_eq!(*definer, !guard, "{name}");

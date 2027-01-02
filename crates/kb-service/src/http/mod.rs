@@ -1,4 +1,5 @@
-//! The HTTP API: `POST /v1/query`, `POST /v1/ingest`, `POST /v1/revoke` and `POST /v1/rebuild`.
+//! The HTTP API: `POST /v1/query`, `POST /v1/ingest`, `POST /v1/checkpoint`, `POST /v1/revoke` and
+//! `POST /v1/rebuild`.
 //!
 //! Each request is handled in the same order: authenticate from the header alone, then read the
 //! body up to a limit and a time, then decode and validate it, then authorize, then touch the data.
@@ -12,6 +13,7 @@
 //! of connections, and rate-limit per client. The service listens on loopback by default for that
 //! reason.
 
+mod checkpoint;
 mod error;
 mod ingest;
 mod query;
@@ -69,6 +71,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/v1/query", post(query::handle))
         .route("/v1/ingest", post(ingest::handle))
+        .route("/v1/checkpoint", post(checkpoint::handle))
         .route("/v1/revoke", post(revoke::handle))
         .route("/v1/rebuild", post(rebuild::handle))
         .with_state(state)

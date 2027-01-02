@@ -51,6 +51,17 @@ fn check_non_empty(text: &str) -> Result<(), &'static str> {
     }
 }
 
+/// The most bytes a sync cursor position may hold.
+pub const MAX_CURSOR_POSITION_BYTES: usize = 1024;
+
+fn check_cursor_position(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() || text.len() > MAX_CURSOR_POSITION_BYTES {
+        Err("must be 1 to 1024 bytes")
+    } else {
+        Ok(())
+    }
+}
+
 const MAX_METHOD_CHARS: usize = 128;
 
 /// `^[a-z0-9][a-z0-9._:/@-]{0,127}$`
@@ -160,6 +171,13 @@ validated_string!(
     /// 1 to 128 characters of `a-z`, `0-9` and `. _ : / @ -`, starting with a letter or digit.
     RelationMethod,
     check_relation_method
+);
+validated_string!(
+    /// Where a connector stopped reading its source: an opaque string of 1 to 1024 bytes that the
+    /// service stores and never interprets. The schema's `maxLength` counts characters, so it is
+    /// the loosest form of the byte limit, as for ingest `content`.
+    CursorPosition,
+    check_cursor_position
 );
 validated_string!(
     /// `ev-` followed by 64 lowercase hex characters. See `evidence_id_preimage`.

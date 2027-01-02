@@ -1,0 +1,13 @@
+{
+  "schema": "ingest-response/v1",
+  "items": [
+    {
+      "evidence_id": "ev-53eed437a4a179cc3a99a4f38974b1f49eb67ced3e42e8e85ea3716a4a797398",
+      "status": "created"
+    }
+  ],
+  "checkpoint": {
+    "seq": 7,
+    "position": "page-7-cursor-2026-01-04"
+  }
+}

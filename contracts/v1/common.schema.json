@@ -222,6 +222,18 @@
         "generation"
       ]
     },
+    "cursor_seq": {
+      "description": "How many times a binding's sync cursor has advanced. 0 means it never has.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cursor_position": {
+      "description": "Where a connector stopped reading its source, written by the connector. An opaque string: the service stores it and never interprets it. At most 1024 bytes of UTF-8; maxLength counts characters, so it is only the loosest form of this limit and the service refuses a request whose position is over the byte limit.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
     "node_ref": {
       "description": "One end of a relation.",
       "type": "object",

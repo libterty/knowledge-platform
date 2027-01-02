@@ -28,6 +28,43 @@
           "status"
         ]
       }
+    },
+    "checkpoint": {
+      "type": "object",
+      "description": "Present only when the request carried a checkpoint: the binding's cursor as the service holds it after this request (seq and position as advanced, or unchanged for a fence-only request). A connector must stop when a response lacks it after a request that carried one. A position is present exactly when seq is above 0.",
+      "properties": {
+        "seq": {
+          "$ref": "common.schema.json#/$defs/cursor_seq"
+        },
+        "position": {
+          "$ref": "common.schema.json#/$defs/cursor_position"
+        }
+      },
+      "required": [
+        "seq"
+      ],
+      "if": {
+        "properties": {
+          "seq": {
+            "const": 0
+          }
+        },
+        "required": [
+          "seq"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "position"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "position"
+        ]
+      }
     }
   },
   "required": [
