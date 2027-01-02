@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/ingest-response.schema.json",
   "title": "IngestResponse",
-  "description": "One result per ingested item.",
+  "description": "One result per ingested item, and one per delete when the request carried deletes.",
   "type": "object",
   "properties": {
     "schema": {

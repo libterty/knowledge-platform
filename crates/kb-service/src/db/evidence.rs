@@ -224,16 +224,23 @@ async fn checked_at_to_store(
     conn: &mut PgConnection,
     item: &IngestItem,
 ) -> Result<OffsetDateTime, WriteError> {
-    let (too_late, stored): (bool, OffsetDateTime) = sqlx::query_as(
+    let (too_late, retrieved_too_late, stored): (bool, bool, OffsetDateTime) = sqlx::query_as(
         "SELECT $1::timestamptz > now() + make_interval(secs => $2), \
+                $3::timestamptz > now() + make_interval(secs => $2), \
                 LEAST($1::timestamptz, date_trunc('second', now()))",
     )
     .bind(to_time(item.acl_checked_at)?)
     .bind(MAX_CLOCK_SKEW_SECONDS)
+    .bind(to_time(item.retrieved_at)?)
     .fetch_one(conn)
     .await?;
     if too_late {
         return Err(WriteError::Invalid("acl_checked_at is in the future"));
+    }
+    // A delete covers what was retrieved at or before its `observed_at`, which is capped the same
+    // way: a `retrieved_at` far ahead would outlive every delete (see `delete`).
+    if retrieved_too_late {
+        return Err(WriteError::Invalid("retrieved_at is in the future"));
     }
     Ok(stored)
 }

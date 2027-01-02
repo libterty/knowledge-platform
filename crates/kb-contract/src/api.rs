@@ -250,6 +250,13 @@ impl Record for IngestResponse {
     const SCHEMA: &'static str = "ingest-response/v1";
 
     fn validate(&self) -> Result<(), ContractError> {
+        if self
+            .deletes
+            .as_ref()
+            .is_some_and(|d| d.is_empty() || d.len() > MAX_INGEST_ITEMS)
+        {
+            return Err(invalid("deletes must hold 1 to 100 entries when present"));
+        }
         self.checkpoint.iter().try_for_each(Cursor::validate)
     }
 }

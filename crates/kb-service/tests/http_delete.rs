@@ -714,3 +714,21 @@ async fn writes_racing_with_a_delete_never_leave_an_older_revision_readable() {
     }
     w.db.finish().await;
 }
+
+#[tokio::test]
+async fn a_retrieved_at_more_than_a_minute_ahead_is_refused_and_a_few_seconds_is_not() {
+    // A revision dated after a later delete would survive it, so `retrieved_at` has the cap of
+    // `observed_at` and `acl_checked_at`.
+    let w = world().await;
+    // The real clock, not `at`: the cap is measured against the database clock now.
+    let mut ahead = item("42", "3", 0);
+    ahead["retrieved_at"] = json!(ago(-61));
+    let (status, _) = send(&w, &ingest_request(&[ahead])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(count(&w, "SELECT count(*) FROM evidence").await, 0);
+    let mut near = item("42", "3", 0);
+    near["retrieved_at"] = json!(ago(-30));
+    let (status, body) = send(&w, &ingest_request(&[near])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    w.db.finish().await;
+}

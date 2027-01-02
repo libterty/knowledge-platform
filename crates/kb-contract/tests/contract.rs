@@ -2131,3 +2131,17 @@ fn a_reader_that_does_not_know_deletes_reads_a_document_that_has_them() {
     plain.as_object_mut().unwrap().remove("deletes");
     assert!(validator("ingest-request", &registry()).is_valid(&plain));
 }
+
+#[test]
+fn a_response_with_deletes_holds_one_to_one_hundred_of_them_in_both_readers() {
+    let registry = registry();
+    let schema = validator("ingest-response", &registry);
+    let base = example("ingest-response.delete.json");
+    let one = base["deletes"][0].clone();
+    for (count, ok) in [(0, false), (1, true), (100, true), (101, false)] {
+        let mut doc = base.clone();
+        doc["deletes"] = Value::Array(vec![one.clone(); count]);
+        assert_eq!(schema.is_valid(&doc), ok, "schema, {count}");
+        assert_eq!(rust_accepts("ingest-response", &doc), ok, "Rust, {count}");
+    }
+}
