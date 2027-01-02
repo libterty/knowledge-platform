@@ -23,11 +23,12 @@ use crate::facts::{
     Callee, DefKind, EventRole, FileFacts, ImportBinding, Lines, Origin, ScriptFacts,
 };
 use kb_contract::{CodeRevision, NodeRef, RelationClaim, Resolution};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const EXTENSIONS: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "cjs"];
-/// A specifier that ends like this may name the TypeScript file the compiler turns into it.
-const JS_SUFFIXES: [&str; 4] = [".js", ".jsx", ".mjs", ".cjs"];
+/// A specifier that ends like this may name the TypeScript file the compiler turns into it. `.mjs`
+/// and `.cjs` come from `.mts` and `.cts`, which are not read.
+const TS_OF: [(&str, &[&str]); 2] = [(".js", &[".ts", ".tsx"]), (".jsx", &[".tsx"])];
 
 pub(super) struct ScriptInfo<'a> {
     path: &'a str,
@@ -50,6 +51,8 @@ enum Module<'a> {
 
 pub(super) struct Scripts<'a> {
     files: BTreeMap<&'a str, ScriptInfo<'a>>,
+    /// Every script path of the tree, including the ones that gave no facts.
+    all: &'a BTreeSet<String>,
 }
 
 impl<'a> ScriptInfo<'a> {
@@ -108,7 +111,7 @@ impl<'a> ScriptInfo<'a> {
 }
 
 impl<'a> Scripts<'a> {
-    pub(super) fn new(files: &'a Facts) -> Self {
+    pub(super) fn new(files: &'a Facts, all: &'a BTreeSet<String>) -> Self {
         let files = files
             .iter()
             .filter_map(|(path, facts)| {
@@ -116,7 +119,7 @@ impl<'a> Scripts<'a> {
                 Some((path.as_str(), ScriptInfo::new(path, facts, script)))
             })
             .collect();
-        Self { files }
+        Self { files, all }
     }
 
     /// The claims of every script file, by path.
@@ -140,25 +143,35 @@ impl<'a> Scripts<'a> {
         let Some(base) = resolve(dir_of(from), spec) else {
             return Module::Missing;
         };
-        let mut candidates = vec![base.clone()];
-        for ext in EXTENSIONS {
-            candidates.push(format!("{base}.{ext}"));
-            candidates.push(format!("{base}/index.{ext}"));
-        }
-        for suffix in JS_SUFFIXES {
-            if let Some(stem) = base.strip_suffix(suffix) {
-                candidates.push(format!("{stem}.ts"));
-                candidates.push(format!("{stem}.tsx"));
+        // A specifier that names a directory only ever leads to its `index`.
+        let directory = matches!(spec, "." | "..")
+            || spec.ends_with(['/'])
+            || spec.ends_with("/.")
+            || spec.ends_with("/..");
+        let mut candidates = Vec::new();
+        if !directory {
+            candidates.push(base.clone());
+            candidates.extend(EXTENSIONS.iter().map(|ext| format!("{base}.{ext}")));
+            for (suffix, exts) in TS_OF {
+                if let Some(stem) = base.strip_suffix(suffix) {
+                    candidates.extend(exts.iter().map(|ext| format!("{stem}{ext}")));
+                }
             }
         }
-        let mut found: Vec<&'a str> = candidates
+        candidates.extend(EXTENSIONS.iter().map(|ext| format!("{base}/index.{ext}")));
+        // A file that was refused or skipped still is the file: it makes the specifier ambiguous.
+        let mut found: Vec<&str> = candidates
             .iter()
-            .filter_map(|c| self.files.get_key_value(c.as_str()).map(|(k, _)| *k))
+            .map(String::as_str)
+            .filter(|c| self.all.contains(*c))
             .collect();
         found.sort_unstable();
         found.dedup();
         match found.as_slice() {
-            [one] => Module::File(one),
+            [one] => self
+                .files
+                .get_key_value(*one)
+                .map_or(Module::Missing, |(k, _)| Module::File(k)),
             _ => Module::Missing,
         }
     }

@@ -69,7 +69,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 16;
+pub const CONFIG_VERSION: u32 = 17;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -219,6 +219,15 @@ fn shapes_of(
         .collect()
 }
 
+/// Every JavaScript and TypeScript path of the tree, whether or not it gave facts.
+fn script_paths(tree: &Tree) -> BTreeSet<String> {
+    tree.files
+        .iter()
+        .filter(|f| Language::of(&f.path).is_some_and(Language::is_script))
+        .map(|f| f.path.clone())
+        .collect()
+}
+
 /// How many times each path we read is in the tree.
 fn copies_of(tree: &Tree) -> BTreeMap<&str, usize> {
     let mut copies = BTreeMap::new();
@@ -278,6 +287,17 @@ fn sort_json(
     }
 }
 
+/// A file with more than [`MAX_RELATIONS_PER_ITEM`] claims has none, and is reported.
+fn drop_overflow(claims: &mut BTreeMap<String, Vec<RelationClaim>>, report: &mut Report) {
+    claims.retain(|path, found| {
+        let fits = found.len() <= MAX_RELATIONS_PER_ITEM;
+        if !fits {
+            report.overflow.push(path.clone());
+        }
+        fits
+    });
+}
+
 /// Builds the claims of `tree`. `cache` only saves parsing; it never changes the result.
 #[must_use]
 pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
@@ -313,14 +333,14 @@ pub fn build(tree: &Tree, config: &Config, cache: &mut ParseCache) -> Build {
         }
     }
     report.sort();
-    let mut claims = link::link(&facts, &scripts, &contracts, &tree.revision);
-    claims.retain(|path, found| {
-        let fits = found.len() <= MAX_RELATIONS_PER_ITEM;
-        if !fits {
-            report.overflow.push(path.clone());
-        }
-        fits
-    });
+    let mut claims = link::link(
+        &facts,
+        &scripts,
+        &script_paths(tree),
+        &contracts,
+        &tree.revision,
+    );
+    drop_overflow(&mut claims, &mut report);
     Build {
         revision: tree.revision.clone(),
         shapes: shapes_of([&facts, &scripts], &claims),

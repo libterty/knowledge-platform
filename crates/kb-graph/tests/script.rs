@@ -676,3 +676,131 @@ fn reordering_the_files_gives_the_same_json() {
         serde_json::to_string(&run(&reversed).claims).unwrap()
     );
 }
+
+fn no_resolved_call(built: &Build, path: &str) {
+    assert!(
+        !calls(built, path).iter().any(|l| l.contains("Resolved")),
+        "{:?}",
+        calls(built, path)
+    );
+}
+
+#[test]
+fn a_for_loop_or_parenthesised_target_without_a_declaration_assigns_the_name() {
+    for body in [
+        "for (f of xs) {}",
+        "for (f in xs) {}",
+        "(f) = g;",
+        "(f)++;",
+        "[f] = xs;",
+    ] {
+        let source = format!("function f() {{}}\nfunction g() {{ {body} }}\nf();\n");
+        let built = run(&[("a.js", &source)]);
+        no_resolved_call(&built, "a.js");
+        // A declaring loop binds a new name and leaves the outer one alone.
+        let declared = "function f() {}\nfunction g() { for (const f of xs) {} }\nf();\n";
+        let built = run(&[("a.js", declared)]);
+        assert!(calls(&built, "a.js").iter().any(|l| l.contains("Resolved")));
+    }
+    let lib = "export function f() {}\nfunction g() { for (f of xs) {} }\n";
+    let built = run(&[
+        ("lib.js", lib),
+        ("app.js", "import { f } from './lib';\nf();\n"),
+    ]);
+    no_resolved_call(&built, "app.js");
+}
+
+#[test]
+fn a_specifier_that_names_a_directory_only_reaches_its_index() {
+    let app = "import { f } from '..';\nimport { g } from './';\nimport { h } from '../lib/.';\n";
+    let files = [
+        ("src/app/main.ts", app),
+        ("src/app.ts", "export function f() {}\n"),
+        ("src/app/x.ts", "export function x() {}\n"),
+        ("src/lib.ts", "export function h() {}\n"),
+    ];
+    let built = run(&files);
+    let imports = claims(&built, "src/app/main.ts", &["imports"]);
+    assert!(imports.iter().all(|l| l.contains("Unknown")), "{imports:?}");
+    let with_index = run(&[
+        ("src/app/main.ts", "import { f } from '..';\nf();\n"),
+        ("src/index.ts", "export function f() {}\n"),
+    ]);
+    assert_eq!(
+        calls(&with_index, "src/app/main.ts"),
+        ["calls file:src/app/main.ts -> symbol:src/index.ts::f Resolved 2-2"]
+    );
+}
+
+#[test]
+fn a_file_that_failed_to_parse_still_makes_its_specifier_ambiguous() {
+    let built = run(&[
+        ("a.ts", "function broken( {\n"),
+        ("a/index.ts", "export function f() {}\n"),
+        ("app.ts", "import { f } from './a';\nf();\n"),
+    ]);
+    assert_eq!(
+        claims(&built, "app.ts", &["imports"]),
+        ["imports file:app.ts -> name:./a Unknown 1-1"]
+    );
+    no_resolved_call(&built, "app.ts");
+}
+
+#[test]
+fn mjs_and_cjs_specifiers_do_not_reach_typescript_files() {
+    let built = run(&[
+        ("a.ts", "export function f() {}\n"),
+        ("b.tsx", "export function g() {}\n"),
+        (
+            "app.ts",
+            "import { f } from './a.mjs';\nimport { f as f2 } from './a.cjs';\nimport { g } from './b.jsx';\nimport { f as f3 } from './a.js';\n",
+        ),
+    ]);
+    assert_eq!(
+        claims(&built, "app.ts", &["imports"]),
+        [
+            "imports file:app.ts -> module:a.ts Resolved 4-4",
+            "imports file:app.ts -> module:b.tsx Resolved 3-3",
+            "imports file:app.ts -> name:./a.cjs Unknown 2-2",
+            "imports file:app.ts -> name:./a.mjs Unknown 1-1",
+        ]
+    );
+}
+
+#[test]
+fn a_long_var_of_arrow_functions_is_read_in_linear_time() {
+    let declarators: Vec<String> = (0..20_000).map(|i| format!("a{i}=()=>{{}}")).collect();
+    let source = format!("var {};\n", declarators.join(","));
+    assert!(source.len() < MAX_CONTENT_BYTES);
+    // The parse limit depends on the machine and is not what is tested here: lift it, so a busy
+    // machine cannot fail the test. A quadratic walk would take minutes, not seconds.
+    let mut config = Config::default();
+    config.limits.parse_timeout = Duration::from_secs(120);
+    let started = std::time::Instant::now();
+    let built = build(
+        &tree_at(REV, &[("min.js", &source)]),
+        &config,
+        &mut ParseCache::default(),
+    );
+    assert_eq!(built.report.parsed, 1, "{:?}", built.report);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    // Over the claim cap, so it is a gap; what matters is that every declarator was read.
+    assert_eq!(built.report.overflow, ["min.js"]);
+}
+
+#[test]
+fn node_built_in_event_names_give_no_event_claims() {
+    let source = "function f(stream, bus) {\n  stream.on('error', h);\n  stream.once('data', h);\n  stream.addListener('close', h);\n  bus.emit('exit');\n  bus.on('message', h);\n  bus.on('order.created', h);\n  stream.on(name, h);\n  bus.emit(name);\n}\n";
+    let built = run(&[("a.js", source)]);
+    assert_eq!(
+        events(&built, "a.js"),
+        [
+            "publishes symbol:a.js::f -> name:emit Unknown 9-9",
+            "subscribes symbol:a.js::f -> event:event:order.created Inferred 7-7",
+        ]
+    );
+}

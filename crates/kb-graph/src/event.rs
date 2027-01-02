@@ -22,6 +22,11 @@ pub const QUIET_WHEN_DYNAMIC: &[&str] = &["on"];
 pub const SCRIPT_PUBLISH_NAMES: &[&str] = &["sendEvent"];
 pub const SCRIPT_SUBSCRIBE_NAMES: &[&str] = &["addListener", "once"];
 pub const SCRIPT_QUIET_WHEN_DYNAMIC: &[&str] = &["once"];
+/// Event names Node's streams, sockets, servers and processes emit themselves. A literal one on a
+/// script call gives no claim: the name is shared by unrelated files, so it would join them.
+pub const SCRIPT_BUILTIN_EVENTS: &[&str] = &[
+    "error", "data", "end", "close", "finish", "drain", "readable", "connect", "message", "exit",
+];
 
 /// The longest event name that becomes part of a node id, in bytes.
 pub const MAX_EVENT_NAME_BYTES: usize = 256;
@@ -149,6 +154,7 @@ mod tests {
         assert!(script_dynamic_is_unknown("emit"));
         assert!(!script_dynamic_is_unknown("on"));
         assert!(!script_dynamic_is_unknown("once"));
+        assert!(SCRIPT_BUILTIN_EVENTS.contains(&"error"));
     }
 
     #[test]
@@ -167,7 +173,7 @@ mod tests {
     #[test]
     fn the_lists_are_pinned_to_the_config_version() {
         let text = format!(
-            "{PUBLISH_NAMES:?}|{SUBSCRIBE_NAMES:?}|{QUIET_WHEN_DYNAMIC:?}|{MAX_EVENT_NAME_BYTES}|{SCRIPT_PUBLISH_NAMES:?}|{SCRIPT_SUBSCRIBE_NAMES:?}|{SCRIPT_QUIET_WHEN_DYNAMIC:?}"
+            "{PUBLISH_NAMES:?}|{SUBSCRIBE_NAMES:?}|{QUIET_WHEN_DYNAMIC:?}|{MAX_EVENT_NAME_BYTES}|{SCRIPT_PUBLISH_NAMES:?}|{SCRIPT_SUBSCRIBE_NAMES:?}|{SCRIPT_QUIET_WHEN_DYNAMIC:?}|{SCRIPT_BUILTIN_EVENTS:?}"
         );
         let hash: String = Sha256::digest(text.as_bytes())
             .iter()
@@ -180,5 +186,5 @@ mod tests {
     }
 
     const PINNED_LISTS_HASH: &str =
-        "c7e8b8a1bed57dd3930208aa2f31ccb5418b686b840d8e387263ac118bb8ce35";
+        "cd573ee07be075aef9d15d6460362c44489f23a2b609e205d94442a010b698ec";
 }

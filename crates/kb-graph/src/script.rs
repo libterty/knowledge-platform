@@ -21,7 +21,9 @@
 //! followed.
 
 use crate::cache::Language;
-use crate::event::{script_dynamic_is_unknown, script_literal_name, script_role_of};
+use crate::event::{
+    SCRIPT_BUILTIN_EVENTS, script_dynamic_is_unknown, script_literal_name, script_role_of,
+};
 use crate::facts::{Call, Callee, Def, DefKind, EventRole, FileFacts, Lines, Origin, ScriptFacts};
 use crate::parse::{Limits, ParseFailure, parse_with};
 use crate::rust::line;
@@ -100,6 +102,8 @@ struct Walker<'s> {
     events: HashMap<usize, PendingEvent>,
     /// The index of each name in `facts.callers`.
     caller_ids: HashMap<String, usize>,
+    /// The statement last counted by `declarator_count`, and its count.
+    declarators: (usize, usize),
 }
 
 fn lines_of(node: Node) -> Lines {
@@ -155,7 +159,27 @@ impl<'s> Walker<'s> {
             call_scopes: Vec::new(),
             events: HashMap::new(),
             caller_ids: HashMap::new(),
+            declarators: (usize::MAX, 0),
         }
+    }
+
+    /// How many declarators the statement has, counted once per statement.
+    fn declarator_count(&mut self, statement: Node) -> usize {
+        if self.declarators.0 != statement.id() {
+            let declaration = if statement.kind() == "export_statement" {
+                statement.child_by_field_name("declaration")
+            } else {
+                Some(statement)
+            };
+            let count = declaration.map_or(0, |d| {
+                let mut cursor = d.walk();
+                d.children(&mut cursor)
+                    .filter(|c| c.kind() == "variable_declarator")
+                    .count()
+            });
+            self.declarators = (statement.id(), count);
+        }
+        self.declarators.1
     }
 
     fn text(&self, node: Node) -> &str {
@@ -212,13 +236,24 @@ impl<'s> Walker<'s> {
     }
 
     fn define(&mut self, qname: String, kind: DefKind, origin: Origin, lines: Lines, lead: Node) {
+        self.define_at(qname, kind, origin, lines, lead_line(lead));
+    }
+
+    fn define_at(
+        &mut self,
+        qname: String,
+        kind: DefKind,
+        origin: Origin,
+        lines: Lines,
+        lead: NonZeroU32,
+    ) {
         self.facts.defs.push(Def {
             qname,
             kind,
             origin,
             cfg: false,
             lines,
-            lead: lead_line(lead),
+            lead,
         });
     }
 
@@ -281,6 +316,10 @@ impl<'s> Walker<'s> {
             }
             "internal_module" | "module" => self.bind(node.child_by_field_name("name"), ctx),
             "catch_clause" => self.bind(node.child_by_field_name("parameter"), ctx),
+            // `for (f of xs)` with no `let`, `const` or `var` assigns an existing name.
+            "for_in_statement" if node.child_by_field_name("kind").is_none() => {
+                self.assign(node.child_by_field_name("left"), ctx);
+            }
             "for_in_statement" => self.bind(node.child_by_field_name("left"), ctx),
             "update_expression" => self.assign(node.child_by_field_name("argument"), ctx),
             _ => self.assign(node.child_by_field_name("left"), ctx),
@@ -394,14 +433,15 @@ impl<'s> Walker<'s> {
         match (name.filter(|n| n.kind() == "identifier"), function, stmt) {
             (Some(name), true, Some(stmt)) => {
                 let name = self.text(name).to_owned();
-                let whole = if declarators(stmt) == 1 { stmt } else { node };
-                self.define(
-                    name.clone(),
-                    DefKind::Function,
-                    Origin::Free,
-                    lines_of(whole),
-                    whole,
-                );
+                if self.declarator_count(stmt) == 1 {
+                    let lines = lines_of(stmt);
+                    self.define(name.clone(), DefKind::Function, Origin::Free, lines, stmt);
+                } else {
+                    // No walk over the siblings for a lead: that is quadratic in a long `var`.
+                    let lines = lines_of(node);
+                    let lead = lines.start;
+                    self.define_at(name.clone(), DefKind::Function, Origin::Free, lines, lead);
+                }
                 let here = self.ctx(ctx);
                 self.push(Ctx {
                     caller: Some(name),
@@ -494,6 +534,13 @@ impl<'s> Walker<'s> {
             .then(|| script_literal_name(self.text(first)))
             .flatten()
             .map(str::to_owned);
+        // A built-in event name (`error`, `data`, ..) is no domain event.
+        if name
+            .as_deref()
+            .is_some_and(|n| SCRIPT_BUILTIN_EVENTS.contains(&n))
+        {
+            return;
+        }
         if name.is_none() && !script_dynamic_is_unknown(last) {
             return;
         }
@@ -516,18 +563,4 @@ impl<'s> Walker<'s> {
             self.facts.test_spans.push(lines_of(statement));
         }
     }
-}
-
-fn declarators(statement: Node) -> usize {
-    let declaration = if statement.kind() == "export_statement" {
-        statement.child_by_field_name("declaration")
-    } else {
-        Some(statement)
-    };
-    declaration.map_or(0, |d| {
-        let mut cursor = d.walk();
-        d.children(&mut cursor)
-            .filter(|c| c.kind() == "variable_declarator")
-            .count()
-    })
 }

@@ -98,6 +98,13 @@ impl Walker<'_> {
     /// An assignment binds nothing new, but it changes what the name is for every reader: the
     /// name is hidden in its own scope and marked for the whole file.
     pub(super) fn assign(&mut self, target: Option<Node>, ctx: usize) {
+        // `(f) = g` and `(f)++` assign `f` too.
+        let mut target = target;
+        while let Some(inner) = target
+            .filter(|t| matches!(t.kind(), "parenthesized_expression" | "non_null_expression"))
+        {
+            target = inner.named_child(0);
+        }
         let Some(target) = target
             .filter(|t| matches!(t.kind(), "identifier" | "object_pattern" | "array_pattern"))
         else {

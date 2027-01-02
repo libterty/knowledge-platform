@@ -27,6 +27,7 @@ pub type Facts = BTreeMap<String, Arc<FileFacts>>;
 pub fn link(
     files: &Facts,
     scripts: &Facts,
+    script_paths: &BTreeSet<String>,
     contracts: &Facts,
     revision: &CodeRevision,
 ) -> BTreeMap<String, Vec<RelationClaim>> {
@@ -36,7 +37,7 @@ pub fn link(
         .values()
         .map(|info| (info.path.to_owned(), index.claims(info, revision)))
         .collect();
-    claims.extend(Scripts::new(scripts).own_claims(revision));
+    claims.extend(Scripts::new(scripts, script_paths).own_claims(revision));
     claims.extend(index.contracts.own_claims(revision));
     claims
 }

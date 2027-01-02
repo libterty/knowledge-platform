@@ -43,7 +43,7 @@ fn revision(name: &str, text: &str) -> Result<CodeRevision, Error> {
         .map_err(|_| Error::new(name, "give the full commit SHA (40 or 64 lowercase hex)"))
 }
 
-/// What the trace cannot see: changed files that are neither Rust nor JSON, and changed Rust or
+/// What the trace cannot see: changed files that are none of Rust, JavaScript, TypeScript and JSON, and changed source or
 /// JSON files that were not read (over the content limit, or not UTF-8). A file is changed when its object id differs
 /// or it exists on one side only.
 fn gaps(base: &Commit, head: &Commit) -> Vec<Gap> {
@@ -101,7 +101,7 @@ fn other_gaps(base: &Commit, head: &Commit, found: &mut Vec<Gap>) {
     }
 }
 
-/// Rust and JSON files that one commit has but did not read. Their other side looks added or removed
+/// Source and JSON files that one commit has but did not read. Their other side looks added or removed
 /// without being so, so they are left out of the diff.
 fn unread(base: &Commit, head: &Commit) -> BTreeSet<String> {
     [base, head]

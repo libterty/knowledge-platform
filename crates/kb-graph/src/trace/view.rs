@@ -273,7 +273,8 @@ impl<'a> View<'a> {
     pub(super) fn is_test(&self, path: &str, range: LineRange) -> bool {
         let mut parts = path.split('/');
         let file = parts.next_back().unwrap_or_default();
-        let in_dir = parts.any(|part| matches!(part, "tests" | "__tests__"));
+        let script = crate::Language::of(file).is_some_and(crate::Language::is_script);
+        let in_dir = parts.any(|part| part == "tests" || (script && part == "__tests__"));
         in_dir
             || file == "tests.rs"
             || is_script_test_name(file)
