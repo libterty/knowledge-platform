@@ -33,6 +33,7 @@ For whoever deploys, upgrades or restores the service. It describes migrations 0
 - Some steps cannot be undone by running older code. For example, 0002 copies `source_bindings.purpose` into the new `purposes` list and drops the old column.
 - 0008 raises the sensitivity of derived evidence to that of its basis for the lineage that exists. It updates only the `acl_state` rows whose level rises, at most four times each, with one indexed lookup per basis; it rewrites no table. Those rows stay locked until the migration commits, so a writer that touches one waits. Run it in the same window as the other migrations. It has not been timed on a large database.
 - 0009 only adds the table `sync_cursors` ([ADR 0004](adr/0004-sync-cursors.md)), so it is safe for a binary rollback as far as the schema goes. **The fence hazard.** A `kb-api` older than 0009 ignores the unknown `checkpoint` field of an ingest request: it writes the items without the fence, moves no cursor and answers without `checkpoint`. Nothing fails. A connector must stop when the response to a request that carried a checkpoint has none (contract rule), so rolling back the binary while a connector runs stops it at its next batch; the items of that one batch are written, and they are safe to send again. Do not run an older `kb-api` beside a connector that relies on the cursor, and start the new `kb-api` before the connector that sends checkpoints.
+- 0010 (#6) rewrites every row of `evidence` and `claim_sets` once, to give each an `ingest_seq`: the rows of one second share a number, so each snapshot that exists keeps exactly the rows it held. It also adds the sequence `ingest_seq`, the table `snapshot_sources` and an index on each of the two rewritten tables. The rewritten rows stay locked until the migration commits, so a writer that touches one waits; run it in the same window as the other migrations. It has not been timed on a large database. **Roll `kb-api` and `kb-worker` back together, or not at all.** An older `kb-api` still writes, because the column default fills `ingest_seq`, but it asks for a generation without the exclusive lock and without `snapshot_sources`, and a 0010 worker reads that generation by `cutoff_seq`: a batch that was in flight at that moment can be missing from it, and it lists no sources. Do not ask for a rebuild while the two versions are mixed.
 
 To keep a rollback possible, split a breaking schema change over two releases: first add (new column, new table, both readable by old and new code), and remove the old part only after no running binary reads it.
 
@@ -111,6 +112,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - Nothing goes back: a fenced snapshot cannot become ready again, and no snapshot row can be deleted. To serve again, ask for a new rebuild.
 - Purging changes only the state. The relations of a purged generation stay in `relations` (see known limits).
 - The relations of revoked evidence leave every generation, fenced and purged ones included, through the revocation's purge job.
+- The answer of `/v1/rebuild` lists `sources`: the cursor (`seq` and position) of each binding that had one when the generation was made. Compare it with what the connector says it has sent before you trust the generation: a binding that is missing or behind has not finished its pass. Later, as `kb_owner` (**manual**): `SELECT b.binding_key, ss.seq, ss.position FROM snapshot_sources ss JOIN source_bindings b ON b.binding_id = ss.binding_id WHERE ss.repository_id = <repository_id> AND ss.generation = <generation>;`. Only an operator gets this list; a reader never sees binding names or positions.
 
 ### Maintainer rights
 
@@ -126,7 +128,11 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - There is no endpoint to register repositories, bindings or clients, and no org operator endpoint for inventory or health.
 - All client kinds share the `kb_api` role. A defect in the service's role check is not stopped by the database.
 - A code edge counts only in a generation built for its revision. Connectors must send code evidence and its claims again at every SHA that a snapshot should cover.
-- A snapshot reads `evidence.recorded_at` and `claim_sets.recorded_at`, which are the start of the ingest transaction cut to the second, not its commit. A long ingest that commits after a rebuild was requested may or may not be in that generation.
+- A generation ends at an exact number (`cutoff_seq`), and its rebuild pays for it: the request takes the repository's exclusive lock, which waits for the batches in flight and holds every ingest batch of that repository behind it until the rebuild commits (a revocation does the same). The wait is as long as the slowest batch in flight. Measured with 4 writers that send 50-item batches without pause, in a debug build on a laptop with PostgreSQL in Docker (`db_snapshot_sources::the_wait_of_a_rebuild_for_the_batches_in_flight`, ignored by default): a rebuild took 4 ms at the median with no writer, and 720 ms at the median and 1.0 s at most with them; a batch took 270 ms at the median before the rebuilds and 620 ms at the median while one came every 250 ms. It is not measured in production.
+- `ingest_seq` is an order of writing, not a count: a rolled-back write leaves a gap, and rows of other repositories take numbers too. The sequence is in the database, so a restore brings it back to its value at the backup. The rows written after the backup are lost with their numbers, and new rows take those numbers again; no generation that survives the restore can hold one of them, because its `cutoff_seq` is at most the value at the backup.
+- A generation made before migration 0010 has no `snapshot_sources`: its cursors were not recorded. Its cutoff number was derived from its time, so one second counts as one step and it holds exactly the rows it held before. Only a generation from a rebuild after 0010 has an exact end.
+- The cursors of a generation say that the batches up to them are in it. They do not say that a connector has finished reading its source: a rebuild asked for while a connector is in the middle of a pass gives a generation that ends at the last committed batch.
+- `kb_api` writes `snapshot_sources` itself, copying `sync_cursors`, and is trusted with that as it is with the evidence it ingests. The database keeps the rows from changing afterwards (no role may update or delete one); it does not check them when they are written.
 - A build is one transaction, and its end takes the repository's shared lock, so a revocation waits for the tail of a build in progress.
 - The binding a rebuild names is recorded only; every build covers the whole repository.
 - Fence and purge are owner SQL only, and purging a snapshot does not delete its relations yet.
@@ -176,6 +182,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 有些步驟跑回舊程式也還原不了。例如 0002 把 `source_bindings.purpose` 複製到新的 `purposes` 清單後，就刪掉了舊欄位。
 - 0008 會把現有衍生關係中，衍生證據的敏感度提高到基礎證據的級別。它只更新級別會升高的 `acl_state` 資料列，每列最多四次，每個基礎證據只查一次索引，不會重寫任何資料表。這些資料列在 migration 提交前一直被鎖住，碰到它們的寫入會等待，所以跟其他 migration 一起在維護時段執行。還沒有在大型資料庫上量過時間。
 - 0009 只新增 `sync_cursors` 這個資料表（[ADR 0004](adr/0004-sync-cursors.md#繁體中文)），就 schema 而言，只回退執行檔是安全的。**柵欄的風險。** 比 0009 舊的 `kb-api` 會忽略匯入請求裡不認得的 `checkpoint` 欄位：不加柵欄就寫入項目、不移動游標，回應也沒有 `checkpoint`。不會有任何錯誤。connector 送出帶 checkpoint 的請求後，如果回應沒有它，就必須停下來（契約規定），所以 connector 執行中回退執行檔，它在下一個批次就會停下來；那一個批次的項目已經寫入，重送也是安全的。不要讓舊的 `kb-api` 和依賴游標的 connector 一起跑，並且先啟動新的 `kb-api`，再啟動會送 checkpoint 的 connector。
+- 0010（#6）會把 `evidence` 和 `claim_sets` 的每一列重寫一次，替每一列補上 `ingest_seq`：同一秒的資料列共用一個編號，所以現有的每個快照包含的資料列和以前完全相同。它還新增 sequence `ingest_seq`、資料表 `snapshot_sources`，以及在這兩張被重寫的表上各加一個索引。被重寫的資料列在 migration 提交前一直被鎖住，碰到它們的寫入會等待，所以跟其他 migration 一起在維護時段執行。還沒有在大型資料庫上量過時間。**`kb-api` 和 `kb-worker` 要一起回退，或都不回退。** 比較舊的 `kb-api` 仍然能寫入（欄位預設值會補上 `ingest_seq`），但它要求的世代沒有取排他鎖、也沒有 `snapshot_sources`；而 0010 的 worker 是用 `cutoff_seq` 讀這個世代，所以當時進行中的批次可能不在裡面，世代也不會列出任何來源。兩個版本並存期間不要要求重建。
 
 為了保留回退的可能，會破壞相容性的 schema 變更要分兩個版本做：先新增（新欄位、新資料表，新舊程式都讀得懂），等到執行中的程式都不再讀舊的部分，再移除。
 
@@ -254,6 +261,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 狀態不能倒回：封存的快照不能再變回 ready，快照的資料列也不能刪。要重新提供服務，就再要求一次重建。
 - 清除只改狀態，已清除世代的關係邊仍留在 `relations`（見已知限制）。
 - 已撤銷證據的關係邊，會由撤權的 purge 工作從所有世代刪掉，封存和清除的世代也一樣。
+- `/v1/rebuild` 的回應會列出 `sources`：每個在世代建立時已有游標的 binding，以及它的游標（`seq` 和位置）。相信這個世代之前，先拿它和 connector 自己說已送出的進度比對：缺少或落後的 binding 表示它還沒跑完。事後可以用 `kb_owner`（**手動**）查：`SELECT b.binding_key, ss.seq, ss.position FROM snapshot_sources ss JOIN source_bindings b ON b.binding_id = ss.binding_id WHERE ss.repository_id = <repository_id> AND ss.generation = <generation>;`。只有維運人員拿得到這份清單，讀取端看不到 binding 名稱和位置。
 
 ### 維護者權限
 
@@ -269,7 +277,11 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 沒有登記 repo、binding 或用戶端的端點，也沒有給組織管理者看盤點和健康狀態的端點。
 - 所有用戶端類型共用 `kb_api` 角色。服務的角色檢查如果有錯，資料庫擋不住。
 - 程式碼的關係邊只在依它的版本建置的世代裡才算。快照要涵蓋哪些 SHA，connector 就要在每個 SHA 重送程式碼證據和它的宣告。
-- 快照依據的是 `evidence.recorded_at` 和 `claim_sets.recorded_at`，也就是匯入交易開始的時間（只到秒），不是提交的時間。執行很久的匯入如果在要求重建之後才提交，可能在那個世代裡，也可能不在。
+- 世代的截止點是一個確切的編號（`cutoff_seq`），代價由重建請求承擔：它會取得該 repo 的排他鎖，等所有進行中的批次提交，並把該 repo 之後的匯入批次都擋在後面，直到重建提交（撤權也是這樣）。等待的時間就是進行中最慢的那個批次。量測條件：4 個寫入者不間斷地送每批 50 個項目，debug 建置，筆電上用 Docker 跑 PostgreSQL（`db_snapshot_sources::the_wait_of_a_rebuild_for_the_batches_in_flight`，預設不執行）：沒有寫入者時，重建的中位數是 4 ms；有寫入者時，中位數 720 ms、最長 1.0 秒；一個批次在重建開始前的中位數是 270 ms，每 250 ms 重建一次的期間是 620 ms。還沒有在正式環境量過。
+- `ingest_seq` 是寫入的先後順序，不是計數：回滾的寫入會留下空號，其他 repo 的資料列也會用掉編號。sequence 在資料庫裡，所以還原會讓它回到備份當時的值。備份之後寫入的資料列連同它們的編號一起遺失，新的資料列會再用到這些編號；但還原後留下的世代不可能包含其中任何一個，因為它的 `cutoff_seq` 不超過備份當時的值。
+- migration 0010 之前建的世代沒有 `snapshot_sources`：當時沒有記錄游標。它的截止編號是從時間推算出來的，所以一秒算一格，包含的資料列和以前完全相同。只有 0010 之後重建出來的世代，截止點才是確切的。
+- 世代的游標只表示游標以前的批次都在這個世代裡，不表示 connector 已經讀完來源：connector 跑到一半時要求重建，得到的世代會停在最後一個已提交的批次。
+- `snapshot_sources` 是 `kb_api` 自己從 `sync_cursors` 複製寫入的，對它的信任和對它匯入的證據一樣。資料庫保證這些資料列事後不會被改（任何角色都不能 UPDATE 或 DELETE），但不會在寫入時檢查內容。
 - 一次建置是一個交易，最後還要取得 repo 的共用鎖，所以撤權要等進行中的建置跑完最後一段。
 - 重建請求帶的 binding 只做紀錄；每次建置都涵蓋整個 repo。
 - 封存和清除只能由 owner 執行 SQL，清除快照目前也還不會刪掉它的關係邊。

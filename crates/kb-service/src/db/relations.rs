@@ -95,14 +95,14 @@ macro_rules! neighbors_sql {
              JOIN evidence e ON e.evidence_id = rel.evidence_id AND e.repository_id = rel.repository_id \
              JOIN source_bindings b ON b.binding_id = e.binding_id ", acl_join!(), " \
              WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(), " AND NOT ", stale_expr!("$6"),
-            " AND $10 = ANY(b.purposes) AND rel.generation = $7 AND rel.", $kind, " = $8 AND rel.", $id, " = $9 \
-             AND ", end_hash!("rel.", $kind, $id), " = ", end_hash!("", "$8", "$9"), " \
+            " AND $11 = ANY(b.purposes) AND rel.generation = $8 AND rel.", $kind, " = $9 AND rel.", $id, " = $10 \
+             AND ", end_hash!("rel.", $kind, $id), " = ", end_hash!("", "$9", "$10"), " \
              ORDER BY rel.relation_pk LIMIT 1000"
         )
     };
 }
 
-/// Edges that start at a node, at most 1000. Parameters: see `query` (`$1` to `$6`), then
+/// Edges that start at a node, at most 1000. Parameters: see `query` (`$1` to `$7`), then
 /// generation, kind, ID and the purpose.
 pub const SQL_OUTGOING: &str = neighbors_sql!("from_kind", "from_id");
 /// Edges that end at a node. Same parameters as [`SQL_OUTGOING`].

@@ -48,6 +48,7 @@ fn at_now() -> Window {
     Window {
         as_of: None,
         now: ts(NOW),
+        max_ingest_seq: None,
     }
 }
 
@@ -273,6 +274,7 @@ async fn a_replay_does_not_see_what_was_recorded_after_its_cutoff() {
     let as_of = |text: &str| Window {
         as_of: Some(ts(text)),
         now: ts(NOW),
+        max_ingest_seq: None,
     };
 
     // Valid from January 3 but recorded on January 4 at 09:00: invisible on January 3.
@@ -398,6 +400,7 @@ async fn stale_permissions_still_apply_to_a_historical_replay() {
     let window = Window {
         as_of: Some(ts("2026-01-04T10:00:00Z")),
         now: ts(NOW),
+        max_ingest_seq: None,
     };
     let (found, gaps) = ids(
         &w,
@@ -683,6 +686,7 @@ async fn the_gap_does_not_depend_on_what_the_caller_asks_for() {
     let early = Window {
         as_of: Some(ts("2025-01-01T00:00:00Z")),
         now: ts(NOW),
+        max_ingest_seq: None,
     };
     let (found, gaps) = ids(&w, &scope, &filter(&r, &early, None, None)).await;
     assert!(found.is_empty());
@@ -926,6 +930,7 @@ async fn recheck_drops_what_turned_stale_after_the_first_read() {
             let window = Window {
                 as_of: None,
                 now: ts(now),
+                max_ingest_seq: None,
             };
             let mut conn = w.db.api.acquire().await.unwrap();
             recheck(scope, &mut conn, r, &window, "review", &[id])

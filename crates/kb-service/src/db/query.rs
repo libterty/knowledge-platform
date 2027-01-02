@@ -44,16 +44,20 @@ pub const GAP_PERMISSION_UNVERIFIED: &str = "permission_unverified";
 pub const MAX_LIMIT: u32 = 500;
 
 /// Predicates shared with the relation queries. Parameters: `$1` tenant, `$2` org, `$3` provider
-/// instance, `$4` repository, `$5` as-of time, `$6` now. Tables: `e` evidence, `r` repositories,
-/// `b` source_bindings, `a` the permission state in effect ([`acl_join`]).
+/// instance, `$4` repository, `$5` as-of time, `$6` now, `$7` the highest `ingest_seq` a pinned
+/// query may read (NULL: no limit). Tables: `e` evidence, `r` repositories, `b` source_bindings,
+/// `a` the permission state in effect ([`acl_join`]).
 macro_rules! scope_where {
     () => {
         "r.tenant_key = $1 AND r.org_key = $2 AND r.provider_instance = $3 AND r.provider_repo_id = $4"
     };
 }
+/// A pinned query reads no later than its generation's cutoff twice over: the time (`$5` is no
+/// later than the cutoff time) and, exactly, the position in the order of writes (`$7`).
 macro_rules! window_where {
     () => {
-        "e.recorded_at <= $5 AND e.valid_from <= $5 AND (a.valid_to IS NULL OR a.valid_to > $5) \
+        "e.recorded_at <= $5 AND ($7::bigint IS NULL OR e.ingest_seq <= $7) \
+         AND e.valid_from <= $5 AND (a.valid_to IS NULL OR a.valid_to > $5) \
          AND (a.expires_at IS NULL OR a.expires_at > $6)"
     };
 }
@@ -87,7 +91,7 @@ macro_rules! not_revoked {
 }
 pub(crate) use {acl_join, not_revoked, scope_where, stale_expr, window_where};
 
-/// Binds `$1` to `$6` of the shared predicates.
+/// Binds `$1` to `$7` of the shared predicates.
 macro_rules! bind_scope {
     ($query:expr, $params:expr) => {
         $query
@@ -97,11 +101,12 @@ macro_rules! bind_scope {
             .bind(&$params.repository)
             .bind($params.as_of)
             .bind($params.now)
+            .bind($params.max_ingest_seq)
     };
 }
 pub(crate) use bind_scope;
 
-/// The values of `$1` to `$6`.
+/// The values of `$1` to `$7`.
 pub(crate) struct ScopeParams {
     pub tenant: String,
     pub org: String,
@@ -109,6 +114,7 @@ pub(crate) struct ScopeParams {
     pub repository: String,
     pub as_of: OffsetDateTime,
     pub now: OffsetDateTime,
+    pub max_ingest_seq: Option<i64>,
 }
 
 pub(crate) fn to_time(timestamp: Timestamp) -> Result<OffsetDateTime, sqlx::Error> {
@@ -130,15 +136,19 @@ impl ScopeParams {
             repository: repo.repository.as_str().to_owned(),
             as_of: window.as_of.map(to_time).transpose()?.unwrap_or(now),
             now,
+            max_ingest_seq: window.max_ingest_seq,
         })
     }
 }
 
 /// When to look. `as_of` is the replay cutoff; `now` is the time permissions and retention are judged at.
+/// `max_ingest_seq` is set by a query pinned to a snapshot: the `cutoff_seq` of its generation,
+/// the exact end of what it may read (see `snapshots::create_building`). `None`: no such limit.
 #[derive(Debug, Clone, Copy)]
 pub struct Window {
     pub as_of: Option<Timestamp>,
     pub now: Timestamp,
+    pub max_ingest_seq: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -194,14 +204,14 @@ const FRESH_SQL: &str = concat!(
     not_revoked!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " AND $7 = ANY(b.purposes) \
-     AND ($8::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
-          (SELECT * FROM unnest($8::text[], $9::text[], $10::text[], $11::text[]))) \
-     AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
+    " AND $8 = ANY(b.purposes) \
+     AND ($9::text[] IS NULL OR (e.object_type, e.native_id, e.revision, e.fragment) IN \
+          (SELECT * FROM unnest($9::text[], $10::text[], $11::text[], $12::text[]))) \
+     AND ($13::text IS NULL OR EXISTS (SELECT 1 FROM evidence_search s \
           WHERE s.evidence_id = e.evidence_id AND s.repository_id = e.repository_id \
-            AND s.tsv @@ websearch_to_tsquery('simple', $12::text))) \
-     AND ($14::text IS NULL OR e.object_type <> ALL($15::text[]) OR e.revision = $14) \
-     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $13"
+            AND s.tsv @@ websearch_to_tsquery('simple', $13::text))) \
+     AND ($15::text IS NULL OR e.object_type <> ALL($16::text[]) OR e.revision = $15) \
+     ORDER BY e.recorded_at DESC, e.evidence_id LIMIT $14"
 );
 
 /// Whether the repository holds retained evidence, valid at `now`, with a stale check. Evidence
@@ -341,8 +351,8 @@ macro_rules! visible_edges {
         concat!(
             "SELECT rel.evidence_id, rel.from_kind, rel.from_id, rel.to_kind, rel.to_id, \
                     a.sensitivity, b.external_model, b.model_regions \
-             FROM unnest($10::text[], $11::text[]) AS n(kind, id) \
-             JOIN relations rel ON rel.generation = $9 \
+             FROM unnest($11::text[], $12::text[]) AS n(kind, id) \
+             JOIN relations rel ON rel.generation = $10 \
               AND hashtextextended(rel.", $end_kind, ", hashtextextended(rel.", $end_id, ", 0)) \
                   = hashtextextended(n.kind, hashtextextended(n.id, 0)) \
               AND rel.", $end_kind, " = n.kind AND rel.", $end_id, " = n.id \
@@ -351,20 +361,20 @@ macro_rules! visible_edges {
              JOIN source_bindings b ON b.binding_id = e.binding_id ",
             acl_join!(),
             " WHERE ", scope_where!(), " AND ", window_where!(), " AND ", not_revoked!(),
-            " AND NOT ", stale_expr!("$6"), " AND $7 = ANY(b.purposes)"
+            " AND NOT ", stale_expr!("$6"), " AND $8 = ANY(b.purposes)"
         )
     };
 }
 
 /// The evidence one hop from the requested nodes in a generation. For an edge that starts at a
 /// requested node, the evidence of the node it points to (type and native ID as the node's kind and
-/// ID; a code node only at the revision of the generation, see `$13`); for an edge that ends at
+/// ID; a code node only at the revision of the generation, see `$14`); for an edge that ends at
 /// one, the evidence that cites the edge. Both kinds of edge come from [`visible_edges`], so an
 /// edge counts only when its own evidence may be read, and the evidence found through it is read
-/// with the same rules as [`FRESH_SQL`] again. Parameters: `$1` to `$6` as in [`scope_where`], `$7`
-/// the purpose, `$8` evidence to leave out, `$9` the generation, `$10` and `$11` the kinds and IDs
-/// of the nodes, `$12` the limit, `$13` the revision the generation was built for, `$14` the code
-/// object types, `$15` the evidence of the outgoing edges that may be followed (see
+/// with the same rules as [`FRESH_SQL`] again. Parameters: `$1` to `$7` as in [`scope_where`] and [`window_where`], `$8`
+/// the purpose, `$9` evidence to leave out, `$10` the generation, `$11` and `$12` the kinds and IDs
+/// of the nodes, `$13` the limit, `$14` the revision the generation was built for, `$15` the code
+/// object types, `$16` the evidence of the outgoing edges that may be followed (see
 /// [`EDGE_SETTINGS_SQL`]). Each row also says through which edge evidence an outgoing neighbor was
 /// found (`via`, empty when the row cites an edge itself), so the caller can check that evidence
 /// again.
@@ -385,8 +395,8 @@ const RELATED_SQL: &str = concat!(
     scope_where!(),
     " JOIN evidence e ON e.repository_id = r.repository_id \
          AND e.object_type = p.to_kind AND e.native_id = p.to_id \
-         AND (e.object_type <> ALL($14::text[]) OR e.revision = $13) \
-         WHERE p.evidence_id = ANY($15::text[]) \
+         AND (e.object_type <> ALL($15::text[]) OR e.revision = $14) \
+         WHERE p.evidence_id = ANY($16::text[]) \
      ), neighbor AS ( \
         SELECT evidence_id, \
                CASE WHEN bool_or(via IS NULL) THEN ARRAY[]::text[] \
@@ -408,8 +418,8 @@ const RELATED_SQL: &str = concat!(
     not_revoked!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " AND $7 = ANY(b.purposes) AND NOT (e.evidence_id = ANY($8::text[])) \
-     ORDER BY e.evidence_id LIMIT $12"
+    " AND $8 = ANY(b.purposes) AND NOT (e.evidence_id = ANY($9::text[])) \
+     ORDER BY e.evidence_id LIMIT $13"
 );
 
 /// `share::shareable` as a SQL condition over the settings of a piece of evidence, with the values
@@ -438,10 +448,10 @@ macro_rules! shareable_where {
 }
 
 /// The sharing settings of the evidence of the outgoing edges of the requested nodes that may be
-/// shared with the recipients, from the same [`visible_edges`] as [`RELATED_SQL`], the first `$12`
+/// shared with the recipients, from the same [`visible_edges`] as [`RELATED_SQL`], the first `$13`
 /// by evidence ID. The sharing rule is applied before the limit, so the bound counts only evidence
-/// the recipients may be told about. Parameters as in [`RELATED_SQL`] up to `$11`, then `$13` to
-/// `$16` the values of a [`SqlRule`].
+/// the recipients may be told about. Parameters as in [`RELATED_SQL`] up to `$12`, then `$14` to
+/// `$17` the values of a [`SqlRule`].
 const EDGE_SETTINGS_SQL: &str = concat!(
     "WITH pointed_to AS (",
     visible_edges!("from_kind", "from_id"),
@@ -450,12 +460,12 @@ const EDGE_SETTINGS_SQL: &str = concat!(
         "sensitivity",
         "external_model",
         "model_regions",
-        "$13",
         "$14",
         "$15",
-        "$16"
+        "$16",
+        "$17"
     ),
-    " ORDER BY evidence_id LIMIT $12"
+    " ORDER BY evidence_id LIMIT $13"
 );
 
 /// Decides [`crate::share::shareable`] in the database with the same predicate the edge read uses, for the parity
@@ -625,7 +635,7 @@ const RECHECK_SQL: &str = concat!(
     not_revoked!(),
     " AND NOT ",
     stale_expr!("$6"),
-    " AND $7 = ANY(b.purposes) AND e.evidence_id = ANY($8::text[])"
+    " AND $8 = ANY(b.purposes) AND e.evidence_id = ANY($9::text[])"
 );
 
 /// What the second check read for a piece of evidence that is still allowed: the binding's

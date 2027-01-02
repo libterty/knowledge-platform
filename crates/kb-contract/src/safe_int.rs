@@ -31,6 +31,14 @@ pub(crate) fn safe_nonzero_u64<'de, D: Deserializer<'de>>(
     Ok(n)
 }
 
+/// For an optional field that may be left out but not be `null`: reads a present value as
+/// [`safe_nonzero_u64`] does.
+pub(crate) fn present_safe_nonzero_u64<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NonZeroU64>, D::Error> {
+    safe_nonzero_u64(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

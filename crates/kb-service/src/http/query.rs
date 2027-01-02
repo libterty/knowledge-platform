@@ -312,6 +312,9 @@ struct Pin {
     /// Set when the caller named a snapshot or a revision: the replay cutoff of the snapshot. A
     /// query that names neither reads the relations of the latest generation and is not replayed.
     cutoff: Option<Timestamp>,
+    /// Set with `cutoff`: the exact end of the generation in the order of writes. A pinned query
+    /// reads no evidence above it, whatever the time says (two writes can share a second).
+    cutoff_seq: Option<i64>,
     /// The revision the snapshot was built for, reported when the caller pinned.
     revision: Option<CodeRevision>,
 }
@@ -332,6 +335,7 @@ fn pin_of(row: &SnapshotRow, pinned: bool) -> Result<Pin, Stop> {
         git_sha: row.git_sha.clone(),
         built_at: Timestamp::from_unix(row.cutoff_at.unix_timestamp()),
         cutoff: pinned.then(|| Timestamp::from_unix(row.cutoff_at.unix_timestamp())),
+        cutoff_seq: pinned.then_some(row.cutoff_seq),
         revision: pinned
             .then(|| CodeRevision::parse(&row.git_sha).ok())
             .flatten(),
@@ -506,7 +510,13 @@ fn window_of(request: &QueryRequest, now: Timestamp, pin: Option<&Pin>) -> Resul
         Some(cutoff) => Some(request.as_of.unwrap_or(now).min(cutoff)),
         None => request.as_of,
     };
-    Ok(Window { as_of, now })
+    Ok(Window {
+        as_of,
+        now,
+        max_ingest_seq: pin
+            .filter(|pin| pin.cutoff.is_some())
+            .and_then(|pin| pin.cutoff_seq),
+    })
 }
 
 /// The neighbors found, with what is needed to check them again, and the gaps that say what they

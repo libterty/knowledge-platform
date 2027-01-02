@@ -3,6 +3,7 @@
 use crate::common::{CodeRevision, NonEmpty, Scope, Timestamp};
 use crate::schema_tag::{Record, Tag};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,11 +14,20 @@ pub enum SnapshotState {
     Purged,
 }
 
-/// How far one binding has been read into this snapshot.
+/// How far one binding had been read when the generation was made: its sync cursor then.
+/// `checkpoint` is the position the connector stored, and `seq` says how many times the cursor
+/// had advanced. A binding that had no cursor yet is not listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCheckpoint {
     pub binding: NonEmpty,
     pub checkpoint: NonEmpty,
+    /// Added in v1 as a minor change (#6): a document written before it has none.
+    #[serde(
+        default,
+        deserialize_with = "crate::safe_int::present_safe_nonzero_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub seq: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

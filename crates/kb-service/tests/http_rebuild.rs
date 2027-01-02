@@ -13,15 +13,19 @@ mod common;
 use axum::Router;
 use axum::http::StatusCode;
 use common::TestDb;
-use common::http::{app, post, post_json};
+use common::http::{app, ingest_item, post, post_json};
 use kb_contract::schema_tag::decode;
 use kb_contract::{ErrorCode, ErrorResponse, RebuildResponse, SnapshotState};
+use kb_service::TenantScope;
+use kb_service::db::evidence::write_batch;
+use kb_service::db::sync::Checkpoint;
 use serde_json::{Value, json};
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct World {
     db: TestDb,
+    binding: i64,
     operator: String,
     router: Router,
 }
@@ -31,17 +35,19 @@ async fn world() -> World {
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
         .await;
-    db.binding(
-        repository,
-        "tracker-east",
-        ("tracker", "tracker-east.example.invalid"),
-        3600,
-    )
-    .await;
+    let binding = db
+        .binding(
+            repository,
+            "tracker-east",
+            ("tracker", "tracker-east.example.invalid"),
+            3600,
+        )
+        .await;
     let operator = db.operator("tenant-a", repository).await;
     let router = app(&db, 5000);
     World {
         db,
+        binding,
         operator,
         router,
     }
@@ -276,5 +282,77 @@ async fn a_body_over_the_limit_is_refused() {
     let big = request("repo-17", &json!({"reason": "x".repeat(70 * 1024)}));
     let (status, _) = post_json(&w.router, "/v1/rebuild", Some(&w.operator), &big).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    w.db.finish().await;
+}
+
+/// One committed batch of the connector that advances its cursor by one, from `after`.
+async fn advance(w: &World, native_id: &str, after: u64, to: &str) {
+    let item = serde_json::from_value(ingest_item(native_id, "text")).unwrap();
+    let checkpoint = Checkpoint {
+        after,
+        advance_to: Some(to.to_owned()),
+    };
+    write_batch(
+        &TenantScope::for_tests("tenant-a"),
+        &w.db.api,
+        w.binding,
+        &[item],
+        Some(&checkpoint),
+    )
+    .await
+    .unwrap();
+}
+
+async fn rebuild(w: &World) -> Value {
+    let (status, body) = post_json(
+        &w.router,
+        "/v1/rebuild",
+        Some(&w.operator),
+        &request("repo-17", &json!({"default": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn the_response_lists_the_cursor_of_each_binding_as_it_was_at_the_request() {
+    let w = world().await;
+    advance(&w, "a", 0, "page-1").await;
+    let first = rebuild(&w).await;
+    assert_eq!(
+        first["sources"],
+        json!([{"binding": "tracker-east", "checkpoint": "page-1", "seq": 1}])
+    );
+    advance(&w, "b", 1, "page-2").await;
+    let second = rebuild(&w).await;
+    assert_eq!(
+        second["sources"],
+        json!([{"binding": "tracker-east", "checkpoint": "page-2", "seq": 2}])
+    );
+    // What the first one recorded is what it answered with.
+    let recorded: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT generation, seq, position FROM snapshot_sources ORDER BY generation",
+    )
+    .fetch_all(&w.db.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        [(1, 1, "page-1".to_owned()), (2, 2, "page-2".to_owned())]
+    );
+    decode::<RebuildResponse>(&second).unwrap();
+    w.db.finish().await;
+}
+
+#[tokio::test]
+async fn a_repository_whose_connectors_never_advanced_gets_an_empty_list() {
+    let w = world().await;
+    let body = rebuild(&w).await;
+    assert_eq!(body["sources"], json!([]));
+    assert_eq!(
+        decode::<RebuildResponse>(&body).unwrap().sources,
+        Some(Vec::new())
+    );
     w.db.finish().await;
 }

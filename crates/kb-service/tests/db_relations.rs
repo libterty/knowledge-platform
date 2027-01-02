@@ -46,6 +46,7 @@ fn window() -> Window {
     Window {
         as_of: None,
         now: Timestamp::parse(NOW).unwrap(),
+        max_ingest_seq: None,
     }
 }
 
@@ -354,6 +355,7 @@ async fn both_directions_use_their_index() {
                 time::OffsetDateTime::from_unix_timestamp(Timestamp::parse(NOW).unwrap().unix())
                     .unwrap(),
             )
+            .bind(None::<i64>)
             .bind(1_i64)
             .bind("symbol")
             .bind("pkg::from_7")

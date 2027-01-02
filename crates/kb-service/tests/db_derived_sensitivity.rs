@@ -122,6 +122,7 @@ async fn read(w: &World) -> Vec<EvidenceRow> {
     let window = Window {
         as_of: None,
         now: Timestamp::from_unix(now),
+        max_ingest_seq: None,
     };
     let repo = repo();
     let mut conn = w.db.api.acquire().await.unwrap();

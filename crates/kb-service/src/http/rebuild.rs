@@ -11,13 +11,14 @@ use super::error::internal;
 use super::{ApiError, AppState, decode_request, principal, read_body};
 use crate::auth::Role;
 use crate::db::query::repository_id;
-use crate::db::snapshots::create_building;
+use crate::db::snapshots::{SourceRow, create_building, sources};
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kb_contract::schema_tag::Tag;
-use kb_contract::{RebuildRequest, RebuildResponse, SnapshotState};
+use kb_contract::{NonEmpty, RebuildRequest, RebuildResponse, SnapshotState, SourceCheckpoint};
+use std::num::NonZeroU64;
 
 /// The largest rebuild body. A rebuild names a repository, a revision, a binding and a reason.
 const REBUILD_BODY_LIMIT: usize = 64 * 1024;
@@ -76,14 +77,39 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
     .await
     .map_err(db_error)?
     .ok_or(ApiError::NotFound)?;
+    // Read in the same transaction, so a failure here leaves no generation the caller never heard
+    // of. It is one short statement under the repository lock.
+    let recorded = sources(&principal.scope, &mut tx, bound, generation)
+        .await
+        .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
     let generation = u64::try_from(generation).map_err(|_| internal("rebuild_generation"))?;
     // Ids only: the reason and the names in the request are not logged.
     tracing::info!(repository_id = bound, generation, "rebuild requested");
+    response_body(generation, recorded)
+}
+
+fn response_body(generation: u64, recorded: Vec<SourceRow>) -> Result<Vec<u8>, ApiError> {
+    let sources = recorded
+        .into_iter()
+        .map(source_checkpoint)
+        .collect::<Result<Vec<_>, _>>()?;
     serde_json::to_vec(&RebuildResponse {
         schema: Tag::new(),
         generation,
         state: SnapshotState::Building,
+        sources: Some(sources),
     })
     .map_err(|_| internal("encode_error"))
+}
+
+/// A recorded cursor as the contract states it. Only an operator gets these (the response of the
+/// rebuild): the binding names are not for a reader.
+fn source_checkpoint(row: SourceRow) -> Result<SourceCheckpoint, ApiError> {
+    let bad = |_| internal("rebuild_source");
+    Ok(SourceCheckpoint {
+        binding: NonEmpty::parse(&row.binding_key).map_err(bad)?,
+        checkpoint: NonEmpty::parse(&row.position).map_err(bad)?,
+        seq: Some(NonZeroU64::new(row.seq).ok_or_else(|| internal("rebuild_source"))?),
+    })
 }

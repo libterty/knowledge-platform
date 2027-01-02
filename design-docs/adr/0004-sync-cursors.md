@@ -18,7 +18,7 @@ A connector reads its source in pages and sends each page as an ingest batch. Af
 4. **The position is opaque.** 1 to 1024 bytes of text. The service stores it and returns it unchanged; it never parses, orders or logs it.
 5. **The response proves it.** A response to a request with a checkpoint carries `checkpoint: {seq, position?}`. An older server ignores the unknown request field and writes the items unfenced and answers without one, so a connector must stop when the response lacks it. The error code `conflict` is reused, so the closed set of codes does not change.
 6. **Restore (pending owner sign-off).** The cursor table is part of the database and is rolled back by a restore. The proposal: replay is idempotent, so a connector resumes from the older cursor and sends pages again; the ledger is replayed first ([ADR 0003](0003-permission-and-revocation.md)), so evidence of revoked objects is written revoked at once. Whether cursors should instead be kept out of the restore is open on #6. A restore also renumbers: the restored row may say `seq` 5 for one position while the live service had already issued `seq` 5 for another, so one `seq` can stand for two positions, and a connector uses it only as the fence of the row it reads now, never as the name of a position.
-7. **Publishing is the operator's.** No webhook is received by `kb-api`, and the cursor does not publish anything: after a connector finishes, the operator asks for a rebuild.
+7. **Publishing is the operator's.** No webhook is received by `kb-api`, and the cursor does not publish anything: after a connector finishes, the operator asks for a rebuild. The rebuild records each binding's cursor with the generation and fixes its end exactly, so the cursor and the batches agree ([ADR 0005](0005-exact-snapshot-cutoff.md)).
 
 ### Consequences
 
@@ -45,7 +45,7 @@ connector 分頁讀取來源，每一頁送成一個匯入批次。當機後它�
 4. **position 是不透明字串。** 1 到 1024 個位元組的文字。服務原樣存、原樣回傳，不解析、不排序、不寫進 log。
 5. **回應就是證明。** 帶 checkpoint 的請求，回應會帶 `checkpoint: {seq, position?}`。舊版伺服器會忽略不認得的請求欄位，不加柵欄就寫入項目，回應也沒有這個欄位，所以 connector 看到回應沒有它就必須停下來。錯誤碼沿用 `conflict`，封閉的錯誤碼集合不變。
 6. **還原（待 owner 簽核）。** 游標表在資料庫裡，還原會一起倒退。提議的做法：重播是冪等的，所以 connector 從較舊的游標接續，重送那幾頁；撤權紀錄先重播（[ADR 0003](0003-permission-and-revocation.md)），所以已撤銷物件的證據一寫入就是已撤銷。游標是否該改成不跟著還原，仍在 #6 上待決定。還原也會讓編號對不上：還原後的那一列可能把 `seq` 5 對到某個位置，而正式環境早已把 `seq` 5 發給另一個位置，所以同一個 `seq` 可能代表兩個位置。connector 只能把 `seq` 當成它當下讀到的那一列的柵欄，不能拿它當位置的名字。
-7. **發布由維運人員觸發。** `kb-api` 不接 webhook，游標也不會發布任何東西：connector 跑完之後，由維運人員要求重建。
+7. **發布由維運人員觸發。** `kb-api` 不接 webhook，游標也不會發布任何東西：connector 跑完之後，由維運人員要求重建。重建會把每個 binding 的游標和世代一起記下來，並且確切地固定世代的截止點，所以游標和批次一定一致（[ADR 0005](0005-exact-snapshot-cutoff.md#繁體中文)）。
 
 ### 影響
 

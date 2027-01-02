@@ -30,21 +30,7 @@
     "sources": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "binding": {
-            "type": "string",
-            "minLength": 1
-          },
-          "checkpoint": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "required": [
-          "binding",
-          "checkpoint"
-        ]
+        "$ref": "common.schema.json#/$defs/snapshot_source"
       }
     },
     "index_version": {
