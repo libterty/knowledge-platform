@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use kb_contract::IngestRequest;
 use kb_contract::schema_tag::decode;
+use kb_contract::{IngestCheckpoint, IngestRequest};
 
 use crate::error::Error;
 
@@ -25,6 +25,8 @@ pub const MAX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
 pub struct Batch {
     pub name: String,
     pub items: usize,
+    /// The commit every item of the batch is at. It is the position of the build.
+    pub revision: String,
     path: PathBuf,
     digest: [u8; 32],
 }
@@ -95,10 +97,86 @@ pub fn read(dir: &Path) -> Result<Vec<Batch>, Error> {
         names.push((numbered, name));
     }
     names.sort();
-    names
+    let batches = names
         .into_iter()
         .map(|(_, name)| read_one(&dir.join(&name), name))
-        .collect()
+        .collect::<Result<Vec<_>, Error>>()?;
+    one_commit(&batches)?;
+    Ok(batches)
+}
+
+/// The commit of the whole directory: the position a run stores in the cursor. `None` for an
+/// empty directory. [`read`] has checked that there is only one.
+#[must_use]
+pub fn revision(batches: &[Batch]) -> Option<&str> {
+    batches.first().map(|batch| batch.revision.as_str())
+}
+
+/// A directory is one build of one commit. Two commits in it would leave a position that names
+/// only one of them.
+fn one_commit(batches: &[Batch]) -> Result<(), Error> {
+    let Some(first) = batches.first() else {
+        return Ok(());
+    };
+    match batches.iter().find(|b| b.revision != first.revision) {
+        None => Ok(()),
+        Some(other) => Err(Error::new(
+            &other.name,
+            format!(
+                "is at another revision than {}; a directory must hold one commit, so build it again with kb-graph",
+                first.name
+            ),
+        )),
+    }
+}
+
+/// The commit all items of a request are at. The position of a build comes from the items, which
+/// the contract already requires to be a full commit SHA for code objects, so no second source
+/// (a flag or a manifest) has to agree with them.
+fn request_revision(request: &IngestRequest) -> Result<String, &'static str> {
+    let mut revisions = request.items.iter().map(|item| {
+        item.object
+            .is_code()
+            .then(|| item.object.revision.as_str())
+            .ok_or("holds an item that is not a commit's code object, so it has no commit to be the position of the build")
+    });
+    let first = revisions.next().ok_or("holds no items")??;
+    for revision in revisions {
+        if revision? != first {
+            return Err("holds items at more than one revision");
+        }
+    }
+    Ok(first.to_owned())
+}
+
+/// `bytes` (a checked batch file) with `checkpoint` added to its JSON. Everything else is sent as
+/// it is.
+///
+/// # Errors
+/// The result is over the size the service accepts: `kb-graph` keeps a little room for this, so
+/// it means the directory was not built by it.
+pub fn with_checkpoint(
+    name: &str,
+    bytes: &[u8],
+    checkpoint: &IngestCheckpoint,
+) -> Result<Vec<u8>, Error> {
+    let fail = |why: &dyn std::fmt::Display| Error::new(name, why);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| fail(&"is not JSON any more"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| fail(&"is not a JSON object any more"))?;
+    object.insert(
+        "checkpoint".to_owned(),
+        serde_json::to_value(checkpoint).map_err(|err| fail(&err))?,
+    );
+    let body = serde_json::to_vec(&value).map_err(|err| fail(&err))?;
+    if u64::try_from(body.len()).map_or(true, |len| len > MAX_BATCH_BYTES) {
+        return Err(fail(
+            &"is over 8 MiB with its checkpoint added, which the service refuses; build it again with kb-graph",
+        ));
+    }
+    Ok(body)
 }
 
 fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
@@ -109,12 +187,19 @@ fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
         .map_err(|err| fail(&format!("is not JSON ({})", json_kind(&err))))?;
     let request =
         decode::<IngestRequest>(&value).map_err(|_| fail(&"is not a valid ingest-request/v1"))?;
+    if request.checkpoint.is_some() {
+        return Err(fail(
+            &"carries a checkpoint of its own; kb-graph writes none, and kb-graph-post adds the fence and the position itself",
+        ));
+    }
     if let Some(why) = service_rejects(&value, &request) {
         return Err(fail(&format!("would be rejected by the service ({why})")));
     }
+    let revision = request_revision(&request).map_err(|why| fail(&why))?;
     Ok(Batch {
         name,
         items: request.items.len(),
+        revision,
         path: path.to_owned(),
         digest: Sha256::digest(&bytes).into(),
     })

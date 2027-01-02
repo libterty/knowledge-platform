@@ -1,4 +1,4 @@
-//! One HTTP client for `POST /v1/ingest`, on ureq with rustls (ring) and the webpki roots.
+//! One HTTP client for `POST /v1/ingest` and `POST /v1/checkpoint`, on ureq with rustls (ring) and the webpki roots.
 //!
 //! Choices that matter for a client that holds a token:
 //! - No redirects. A 3xx would send the token to whatever host it names; it is an error here.
@@ -12,8 +12,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kb_contract::schema_tag::decode;
-use kb_contract::{ErrorCode, ErrorResponse, IngestResponse};
+use kb_contract::schema_tag::{Tag, decode};
+use kb_contract::{
+    CheckpointRequest, CheckpointResponse, ErrorCode, ErrorResponse, IngestResponse,
+};
 use ureq::tls::TlsConfig;
 
 use crate::endpoint::Endpoint;
@@ -23,13 +25,13 @@ use crate::token::Token;
 /// The service's answers are small: a line per item, at most 100 items.
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 
-/// What the service said to one batch.
+/// What the service said to a request. `T` is what a `200` carries.
 #[derive(Debug)]
-pub enum Reply {
-    /// `200`: a result per item.
-    Accepted(IngestResponse),
+pub enum Reply<T> {
+    /// `200` with a valid answer.
+    Accepted(T),
     /// Anything else. Only when `code` is set did the service itself answer with `error/v1`, and
-    /// then none of the batch's items were written (a batch is written entirely or not at all).
+    /// then nothing of the request was written (a batch is written entirely or not at all).
     /// Without it the answer may come from a proxy, or the body could not be read, and the batch
     /// may or may not have been applied.
     Refused {
@@ -43,7 +45,8 @@ pub enum Reply {
 
 pub struct Client {
     agent: ureq::Agent,
-    url: String,
+    ingest_url: String,
+    checkpoint_url: String,
     authorization: String,
 }
 
@@ -71,21 +74,48 @@ impl Client {
         }
         Ok(Self {
             agent: config.build().into(),
-            url: endpoint.url().to_owned(),
+            ingest_url: endpoint.url().to_owned(),
+            checkpoint_url: endpoint.checkpoint_url().to_owned(),
             authorization: token.header_value(),
         })
     }
 
-    /// Posts one batch file as it is.
+    /// Posts one batch (a file's JSON with its checkpoint).
     ///
     /// # Errors
     /// The request did not complete (connection, TLS, time limit), or the answer is not what
     /// `/v1/ingest` returns. The batch may or may not have been applied; posting it again is safe.
-    pub fn post(&self, body: &[u8]) -> Result<Reply, Error> {
-        let fail = |why: &dyn std::fmt::Display| Error::new(&self.url, why);
+    pub fn post(&self, body: &[u8]) -> Result<Reply<IngestResponse>, Error> {
+        self.exchange(&self.ingest_url, body, "ingest-response/v1", |v| {
+            decode::<IngestResponse>(v).ok()
+        })
+    }
+
+    /// Reads the cursor of the token's binding.
+    ///
+    /// # Errors
+    /// The request did not complete, or the answer is not `checkpoint-response/v1`.
+    pub fn checkpoint(&self) -> Result<Reply<CheckpointResponse>, Error> {
+        let body = serde_json::to_vec(&CheckpointRequest {
+            schema: Tag::default(),
+        })
+        .map_err(|err| Error::new(&self.checkpoint_url, err))?;
+        self.exchange(&self.checkpoint_url, &body, "checkpoint-response/v1", |v| {
+            decode::<CheckpointResponse>(v).ok()
+        })
+    }
+
+    fn exchange<T>(
+        &self,
+        url: &str,
+        body: &[u8],
+        schema: &str,
+        parse: impl FnOnce(&serde_json::Value) -> Option<T>,
+    ) -> Result<Reply<T>, Error> {
+        let fail = |why: &dyn std::fmt::Display| Error::new(url, why);
         let mut response = self
             .agent
-            .post(&self.url)
+            .post(url)
             .header("Authorization", &self.authorization)
             .header("Content-Type", "application/json")
             .send(body)
@@ -111,11 +141,9 @@ impl Client {
         };
         let value: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
         if status == 200 {
-            let answer = value
-                .and_then(|v| decode::<IngestResponse>(&v).ok())
-                .ok_or_else(|| {
-                    fail(&"answered 200 with something that is not ingest-response/v1")
-                })?;
+            let answer = value.and_then(|v| parse(&v)).ok_or_else(|| {
+                fail(&format!("answered 200 with something that is not {schema}"))
+            })?;
             return Ok(Reply::Accepted(answer));
         }
         let error = value.and_then(|v| decode::<ErrorResponse>(&v).ok());

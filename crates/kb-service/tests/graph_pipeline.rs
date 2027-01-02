@@ -13,7 +13,10 @@
 //! resolve stays unknown. The data is synthetic.
 
 mod common;
+use axum::extract::Request;
 use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::IntoResponse;
 use common::TestDb;
 use common::http::{post_json, query_request};
 use kb_contract::schema_tag::decode;
@@ -25,47 +28,58 @@ use kb_service::worker::{Outcome, run_once};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 
 const LIB: &str = "mod util;\npub fn run() { util::helper(); missing(); }\n";
 const UTIL: &str = "pub fn helper() {}\n";
 
+/// Runs git in `repo` with a fixed identity and date, and returns its trimmed stdout.
+fn git(repo: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    // An inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or the like would point git away
+    // from the fixture.
+    for (name, _) in std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("GIT_")) {
+        command.env_remove(name);
+    }
+    let out = command
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-01-02T09:00:00Z")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_DATE", "2026-01-02T09:00:00Z")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
 /// A repository with two Rust files in one commit. Returns the commit SHA.
 fn synthetic_repo(repo: &Path) -> String {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/lib.rs"), LIB).unwrap();
     std::fs::write(repo.join("src/util.rs"), UTIL).unwrap();
-    let git = |args: &[&str]| {
-        let mut command = Command::new("git");
-        // An inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE or the like would point git away
-        // from the fixture.
-        for (name, _) in
-            std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("GIT_"))
-        {
-            command.env_remove(name);
-        }
-        let out = command
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_AUTHOR_DATE", "2026-01-02T09:00:00Z")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_DATE", "2026-01-02T09:00:00Z")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-    git(&["init", "-q", "--initial-branch=main"]);
-    git(&["add", "--all"]);
-    git(&["commit", "-q", "-m", "m"]);
-    git(&["rev-parse", "HEAD"])
+    git(repo, &["init", "-q", "--initial-branch=main"]);
+    git(repo, &["add", "--all"]);
+    git(repo, &["commit", "-q", "-m", "m"]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+/// A new commit on top: `src/util.rs` gets one more function. Returns its SHA.
+fn next_commit(repo: &Path, n: usize) -> String {
+    let util = format!("{UTIL}pub fn extra_{n}() {{}}\n");
+    std::fs::write(repo.join("src/util.rs"), util).unwrap();
+    git(repo, &["add", "--all"]);
+    git(repo, &["commit", "-q", "-m", "next"]);
+    git(repo, &["rev-parse", "HEAD"])
 }
 
 fn build_options(repo: &Path, sha: &str, out: PathBuf) -> Options {
@@ -176,22 +190,23 @@ async fn a_commit_goes_from_git_to_a_calls_edge_the_service_can_answer_with() {
             batches: 1,
             items: 2,
             created: 2,
-            unchanged: 0
+            unchanged: 0,
+            cursor_seq: Some(1),
+            already_posted: false,
         }
     );
     let (evidence, sets) = (count(&db, "evidence").await, count(&db, "claim_sets").await);
     assert_eq!(evidence, 2);
     assert_eq!(sets, 2);
 
-    // Posting the same directory again is answered unchanged and writes nothing.
+    // Posting the same directory again finds the cursor at its commit and sends nothing.
     let again = post_dir(&out, &url, &token_file).await;
     assert_eq!(
         again,
         Report {
-            batches: 1,
-            items: 2,
-            created: 0,
-            unchanged: 2
+            cursor_seq: Some(1),
+            already_posted: true,
+            ..Report::default()
         }
     );
     assert_eq!(count(&db, "evidence").await, evidence);
@@ -285,7 +300,7 @@ async fn a_commit_goes_from_git_to_a_calls_edge_the_service_can_answer_with() {
 }
 
 #[tokio::test]
-async fn a_token_the_service_does_not_know_is_refused_on_the_first_batch() {
+async fn a_token_the_service_does_not_know_is_refused_when_the_cursor_is_read() {
     let db = TestDb::migrated().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
@@ -316,9 +331,233 @@ async fn a_token_the_service_does_not_know_is_refused_on_the_first_batch() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("401 unauthorized"), "{err}");
-    assert!(err.contains("0 of 1 batches were accepted"), "{err}");
+    assert!(err.contains("nothing was posted"), "{err}");
     assert!(!err.contains("not-a-known-token"), "{err}");
     assert_eq!(count(&db, "evidence").await, 0);
+    server.abort();
+    db.finish().await;
+}
+
+/// The stored cursor of the only binding: `(seq, position)`, or `None` before its first advance.
+async fn stored_cursor(db: &TestDb) -> Option<(i64, String)> {
+    sqlx::query_as("SELECT seq, position FROM sync_cursors")
+        .fetch_optional(&db.owner)
+        .await
+        .unwrap()
+}
+
+/// What a commit left in the database: per evidence the id, path and number of claim sets.
+async fn stored_at(db: &TestDb, sha: &str) -> Vec<(String, String, i64)> {
+    sqlx::query_as(
+        "SELECT e.evidence_id, e.native_id, count(c.claim_set) FROM evidence e \
+         LEFT JOIN claim_sets c ON c.evidence_id = e.evidence_id \
+         WHERE e.revision = $1 GROUP BY 1, 2 ORDER BY 1",
+    )
+    .bind(sha)
+    .fetch_all(&db.owner)
+    .await
+    .unwrap()
+}
+
+/// The real router on a loopback socket that answers 503 to `/v1/ingest` once `budget` requests
+/// have been let through: a poster that is killed after that many batches, as far as the service
+/// can tell. The budget is shared, so a test can open it again.
+async fn serve_with_budget(
+    db: &TestDb,
+    budget: Arc<AtomicUsize>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let gate = axum::middleware::from_fn(move |request: Request, next: Next| {
+        let budget = Arc::clone(&budget);
+        async move {
+            let spent = request.uri().path() == "/v1/ingest"
+                && budget
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_err();
+            if spent {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            next.run(request).await
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(AppState::new(db.api.clone(), 5000)).layer(gate);
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (url, handle)
+}
+
+/// A database with the repository, the binding and the connector's token written to `token_file`.
+async fn connected(work: &Path) -> (TestDb, PathBuf) {
+    let db = TestDb::migrated().await;
+    let repository = db
+        .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
+        .await;
+    let binding = db
+        .binding(repository, "git-main", ("git", "git.example.invalid"), 3600)
+        .await;
+    let connector = db.connector("tenant-a", binding).await;
+    let token_file = work.join("token");
+    std::fs::write(&token_file, format!("{connector}\n")).unwrap();
+    (db, token_file)
+}
+
+/// One file per batch, so a build of the synthetic repository has two batches.
+fn two_batches(repo: &Path, sha: &str, out: PathBuf) -> PathBuf {
+    let mut options = build_options(repo, sha, out.clone());
+    options.limits.max_items = 1;
+    let summary = kb_graph_cli::run(&options).unwrap();
+    assert_eq!(summary.files.len(), 2);
+    out
+}
+
+async fn try_post_dir(
+    dir: &Path,
+    url: &str,
+    token_file: &Path,
+) -> Result<Report, kb_graph_post::Error> {
+    let options = kb_graph_post::Options {
+        dir: dir.to_owned(),
+        endpoint: Endpoint::parse(url).unwrap(),
+        token: Token::from_file(token_file).unwrap(),
+        timeout: Duration::from_secs(30),
+    };
+    tokio::task::spawn_blocking(move || kb_graph_post::post_all(&options))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_cursor_follows_the_builds_and_a_killed_run_is_resumed_and_advances_once() {
+    let work = tempfile::tempdir().unwrap();
+    let (db, token_file) = connected(work.path()).await;
+    let budget = Arc::new(AtomicUsize::new(usize::MAX));
+    let (url, server) = serve_with_budget(&db, Arc::clone(&budget)).await;
+    let repo = work.path().join("repo");
+    let first = synthetic_repo(&repo);
+    assert_eq!(stored_cursor(&db).await, None);
+
+    // Build, post: the cursor is at seq 1 and holds the commit. Two batches, one advance.
+    let dir = two_batches(&repo, &first, work.path().join("b1"));
+    let first_dir = dir.clone();
+    let report = post_dir(&dir, &url, &token_file).await;
+    assert_eq!((report.batches, report.created), (2, 2));
+    assert_eq!(report.cursor_seq, Some(1));
+    assert_eq!(stored_cursor(&db).await, Some((1, first.clone())));
+
+    // The same directory again: the cursor already holds its commit, nothing is posted.
+    let evidence = count(&db, "evidence").await;
+    let again = post_dir(&dir, &url, &token_file).await;
+    assert!(again.already_posted);
+    assert_eq!(again.batches, 0);
+    assert_eq!(stored_cursor(&db).await, Some((1, first.clone())));
+    assert_eq!(count(&db, "evidence").await, evidence);
+
+    // A new commit: its build moves the cursor to seq 2.
+    let second = next_commit(&repo, 2);
+    let dir = two_batches(&repo, &second, work.path().join("b2"));
+    let report = post_dir(&dir, &url, &token_file).await;
+    assert_eq!(report.cursor_seq, Some(2));
+    assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
+
+    // A third commit, and a run that is killed after its first batch. That batch was written
+    // without advancing, so the cursor stays where it was.
+    let third = next_commit(&repo, 3);
+    let dir = two_batches(&repo, &third, work.path().join("b3"));
+    budget.store(1, Ordering::SeqCst);
+    let err = try_post_dir(&dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("1 of 2 batches were accepted"), "{err}");
+    assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
+    let written = stored_at(&db, &third).await;
+    assert_eq!(written.len(), 1, "the accepted batch is in: {written:?}");
+
+    // Run again: the first batch comes back unchanged, the second is written, and the cursor
+    // advances once, to seq 3.
+    budget.store(usize::MAX, Ordering::SeqCst);
+    let report = post_dir(&dir, &url, &token_file).await;
+    assert_eq!(
+        (report.batches, report.unchanged, report.created),
+        (2, 1, 1)
+    );
+    assert_eq!(report.cursor_seq, Some(3));
+    assert_eq!(stored_cursor(&db).await, Some((3, third.clone())));
+
+    // What the resumed run left is what a cold run of the same directory leaves.
+    let cold_dir = tempfile::tempdir().unwrap();
+    let (cold, cold_token) = connected(cold_dir.path()).await;
+    let (cold_url, cold_server) =
+        serve_with_budget(&cold, Arc::new(AtomicUsize::new(usize::MAX))).await;
+    post_dir(&dir, &cold_url, &cold_token).await;
+    assert_eq!(stored_cursor(&cold).await, Some((1, third.clone())));
+    let resumed = stored_at(&db, &third).await;
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed, stored_at(&cold, &third).await);
+
+    // The cursor is not a guard against an old directory: the first commit's directory is posted
+    // again (its items are unchanged) and the cursor goes back to that commit, one `seq` further.
+    let old = post_dir(&first_dir, &url, &token_file).await;
+    assert!(!old.already_posted);
+    assert_eq!((old.unchanged, old.created), (2, 0));
+    assert_eq!(stored_cursor(&db).await, Some((4, first.clone())));
+
+    server.abort();
+    cold_server.abort();
+    cold.finish().await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn a_cursor_moved_by_another_writer_refuses_the_batch_and_writes_nothing_of_it() {
+    let work = tempfile::tempdir().unwrap();
+    let (db, token_file) = connected(work.path()).await;
+    let repo = work.path().join("repo");
+    let sha = synthetic_repo(&repo);
+    let dir = two_batches(&repo, &sha, work.path().join("b1"));
+
+    // Another writer advances the cursor after the poster read it (seq 0), just before the first
+    // batch reaches the service.
+    let owner = db.owner.clone();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gate = axum::middleware::from_fn(move |request: Request, next: Next| {
+        let (owner, once) = (owner.clone(), Arc::clone(&once));
+        async move {
+            if request.uri().path() == "/v1/ingest" && once.swap(false, Ordering::SeqCst) {
+                sqlx::query(
+                    "INSERT INTO sync_cursors (binding_id, repository_id, seq, position) \
+                     SELECT binding_id, repository_id, 1, 'someone-else' FROM source_bindings",
+                )
+                .execute(&owner)
+                .await
+                .unwrap();
+            }
+            next.run(request).await
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(AppState::new(db.api.clone(), 5000)).layer(gate);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let err = try_post_dir(&dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("another writer advanced the cursor"), "{err}");
+    assert!(err.contains("0 of 2 batches were accepted"), "{err}");
+    assert_eq!(count(&db, "evidence").await, 0, "nothing of the batch");
+    assert_eq!(
+        stored_cursor(&db).await,
+        Some((1, "someone-else".to_owned()))
+    );
+
+    // Running it again reads the cursor again (seq 1) and goes through: the cursor moves to 2.
+    let report = post_dir(&dir, &url, &token_file).await;
+    assert_eq!((report.batches, report.created), (2, 2));
+    assert_eq!(stored_cursor(&db).await, Some((2, sha)));
     server.abort();
     db.finish().await;
 }
