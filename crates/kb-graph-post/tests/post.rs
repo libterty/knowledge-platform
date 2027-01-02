@@ -231,7 +231,7 @@ fn every_batch_is_posted_in_order_under_the_cursor_and_only_the_last_advances_it
             created: 2,
             unchanged: 1,
             cursor_seq: Some(1),
-            already_posted: false,
+            already_at_commit: false,
         }
     );
     let seen = server.seen();
@@ -279,22 +279,47 @@ fn a_cursor_that_was_advanced_before_is_the_fence_of_every_batch() {
 }
 
 #[test]
-fn a_cursor_already_at_this_position_means_already_posted_and_nothing_is_sent() {
+fn a_cursor_already_at_this_commit_is_posted_again_fence_only_and_not_advanced() {
+    // Posting again refreshes the permission checks and claims; the cursor stays where it is.
     let dir = batch_dir(2);
-    let server = serve(vec![cursor(1, Some(SHA)), ok(&["created"])]);
-    let report = post_all(&options(dir.path(), &server.url)).expect("nothing to do");
+    let server = serve(vec![
+        cursor(3, Some(SHA)),
+        ok_at(&["unchanged"], 3, Some(SHA)),
+        ok_at(&["unchanged"], 3, Some(SHA)),
+    ]);
+    let report = post_all(&options(dir.path(), &server.url)).expect("posted again");
     assert_eq!(
         report,
         Report {
-            cursor_seq: Some(1),
-            already_posted: true,
-            ..Report::default()
+            batches: 2,
+            items: 2,
+            created: 0,
+            unchanged: 2,
+            cursor_seq: Some(3),
+            already_at_commit: true,
         }
     );
-    std::thread::sleep(Duration::from_millis(100));
     let seen = server.seen();
-    assert_eq!(seen.len(), 1, "only the cursor was read");
-    assert_eq!(seen[0].path, "/v1/checkpoint");
+    assert_eq!(seen.len(), 3);
+    for request in &seen[1..] {
+        assert_eq!(
+            split_checkpoint(&request.body).1,
+            Some(serde_json::json!({"after": 3}))
+        );
+    }
+}
+
+#[test]
+fn a_cursor_that_moves_although_none_was_asked_for_stops_a_repost() {
+    let dir = batch_dir(1);
+    let server = serve(vec![
+        cursor(3, Some(SHA)),
+        ok_at(&["unchanged"], 4, Some(SHA)),
+    ]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("stopped")
+        .to_string();
+    assert!(err.contains("does not match"), "{err}");
 }
 
 #[test]
@@ -367,6 +392,10 @@ fn a_409_without_an_item_means_another_writer_moved_the_cursor_and_nothing_was_w
         .to_string();
     assert!(err.contains("batch-0002.json"), "{err}");
     assert!(err.contains("another writer advanced the cursor"), "{err}");
+    assert!(
+        err.contains("previous run of yours that is still in progress"),
+        "{err}"
+    );
     assert!(err.contains("nothing of this batch was written"), "{err}");
     assert!(err.contains("reads the cursor again"), "{err}");
     assert!(err.contains("1 of 3 batches were accepted"), "{err}");
@@ -546,7 +575,7 @@ fn a_redirect_is_not_followed_so_the_token_stays_with_the_configured_host() {
 }
 
 #[test]
-fn a_wrong_number_of_results_is_an_error() {
+fn a_wrong_number_of_results_after_the_cursor_advanced_says_to_check_the_service() {
     let dir = batch_dir(1);
     let server = serve(vec![
         cursor(0, None),
@@ -556,6 +585,82 @@ fn a_wrong_number_of_results_is_an_error() {
         .expect_err("mismatch")
         .to_string();
     assert!(err.contains("2 results for 1 items"), "{err}");
+    // The cursor moved with this batch, so posting again would not verify it again.
+    assert!(
+        err.contains("do not post again before the service is checked"),
+        "{err}"
+    );
+    assert!(err.contains("already advanced"), "{err}");
+}
+
+#[test]
+fn a_wrong_number_of_results_before_the_last_batch_can_be_posted_again() {
+    let dir = batch_dir(2);
+    let server = serve(vec![
+        cursor(0, None),
+        ok_at(&["created", "created"], 0, None),
+    ]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("mismatch")
+        .to_string();
+    assert!(err.contains("2 results for 1 items"), "{err}");
+    assert!(err.contains("post the same directory again"), "{err}");
+}
+
+#[test]
+fn a_redirect_from_ingest_is_not_followed_either() {
+    let dir = batch_dir(1);
+    let elsewhere = serve(vec![ok_at(&["created"], 1, Some(SHA))]);
+    let server = serve(vec![
+        cursor(0, None),
+        Answer {
+            status: 307,
+            headers: vec![("Location", format!("{}/v1/ingest", elsewhere.url))],
+            body: String::new(),
+        },
+    ]);
+    let err = post_all(&options(dir.path(), &server.url))
+        .expect_err("redirect")
+        .to_string();
+    assert!(err.contains("307"), "{err}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(elsewhere.seen().is_empty());
+}
+
+#[test]
+fn a_cursor_endpoint_that_is_not_found_says_the_service_may_be_too_old() {
+    for answer in [
+        error(404, "not_found", None),
+        Answer {
+            status: 404,
+            headers: Vec::new(),
+            body: "not found".to_owned(),
+        },
+    ] {
+        let dir = batch_dir(1);
+        let server = serve(vec![answer, ok(&["created"])]);
+        let err = post_all(&options(dir.path(), &server.url))
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains("404"), "{err}");
+        assert!(err.contains("too old for sync cursors"), "{err}");
+        assert!(err.contains("#135"), "{err}");
+        assert!(err.contains("nothing was posted"), "{err}");
+    }
+}
+
+#[test]
+fn a_batch_file_too_large_to_carry_its_checkpoint_sends_nothing() {
+    // Valid JSON padded to just under the limit: the checkpoint that is added would not fit.
+    let dir = batch_dir(2);
+    let path = dir.path().join("batch-0002.json");
+    let mut bytes = std::fs::read(&path).expect("read");
+    let room = usize::try_from(kb_graph_post::MAX_BATCH_BYTES).expect("fits") - 10;
+    bytes.resize(room, b' ');
+    std::fs::write(&path, bytes).expect("write");
+    let err = post_nothing_on(dir.path());
+    assert!(err.contains("batch-0002.json"), "{err}");
+    assert!(err.contains("8 MiB") && err.contains("checkpoint"), "{err}");
 }
 
 #[test]
@@ -831,7 +936,7 @@ fn the_binary_reads_the_token_from_a_file_and_prints_a_summary() {
     assert_eq!(summary["created"], 1);
     assert_eq!(summary["batches"], 1);
     assert_eq!(summary["checkpoint_seq"], 1);
-    assert_eq!(summary["already_posted"], false);
+    assert_eq!(summary["already_at_commit"], false);
     assert_eq!(
         server.seen()[0].authorization.as_deref(),
         Some(format!("Bearer {TOKEN}").as_str())
@@ -915,9 +1020,12 @@ fn a_missing_or_empty_token_source_is_a_clear_error_that_never_shows_a_value() {
 }
 
 #[test]
-fn the_binary_says_already_posted_and_succeeds_when_the_cursor_is_at_this_build() {
+fn the_binary_says_it_posted_again_without_advancing_when_the_cursor_is_at_this_build() {
     let dir = batch_dir(1);
-    let server = serve(vec![cursor(3, Some(SHA))]);
+    let server = serve(vec![
+        cursor(3, Some(SHA)),
+        ok_at(&["unchanged"], 3, Some(SHA)),
+    ]);
     let (_keep, path) = token_file();
     let out = kb_graph_post(
         dir.path(),
@@ -927,10 +1035,14 @@ fn the_binary_says_already_posted_and_succeeds_when_the_cursor_is_at_this_build(
     );
     assert!(out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("already posted"), "{stderr}");
+    assert!(
+        stderr.contains("already at this commit") && stderr.contains("not advanced"),
+        "{stderr}"
+    );
     let summary: Value = serde_json::from_slice(&out.stdout).expect("json");
-    assert_eq!(summary["already_posted"], true);
-    assert_eq!(summary["batches"], 0);
+    assert_eq!(summary["already_at_commit"], true);
+    assert_eq!(summary["batches"], 1);
+    assert_eq!(summary["unchanged"], 1);
     assert_eq!(summary["checkpoint_seq"], 3);
 }
 

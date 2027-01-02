@@ -20,6 +20,10 @@ use crate::error::Error;
 /// The service refuses a request body over 8 MiB with 413.
 pub const MAX_BATCH_BYTES: u64 = 8 * 1024 * 1024;
 
+/// More than the `checkpoint` added to a batch can take: `,"checkpoint":{"after":9007199254740991,
+/// "advance_to":"<64 hex>"}` is about 120 bytes.
+const CHECKPOINT_ROOM: u64 = 256;
+
 /// A batch file that passed the checks. It holds no content, only what identifies it.
 #[derive(Debug)]
 pub struct Batch {
@@ -185,6 +189,11 @@ fn read_one(path: &Path, name: String) -> Result<Batch, Error> {
     // The error of serde or the contract can repeat content, so it is not shown.
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|err| fail(&format!("is not JSON ({})", json_kind(&err))))?;
+    if u64::try_from(bytes.len()).map_or(true, |len| len + CHECKPOINT_ROOM > MAX_BATCH_BYTES) {
+        return Err(fail(
+            &"is too large to carry its checkpoint under the 8 MiB the service accepts; build it again with kb-graph",
+        ));
+    }
     let request =
         decode::<IngestRequest>(&value).map_err(|_| fail(&"is not a valid ingest-request/v1"))?;
     if request.checkpoint.is_some() {

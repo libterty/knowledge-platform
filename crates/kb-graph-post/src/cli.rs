@@ -15,14 +15,14 @@ const EXIT_USAGE: u8 = 2;
 
 /// Posts the batches `kb-graph` wrote to `/v1/ingest` of a knowledge platform service, in order,
 /// and stops at the first failure. It reads the binding's sync cursor first, sends it as the fence
-/// of every batch and advances it to the commit of the build with the last batch; when the cursor
-/// already holds that commit it posts nothing. Running it again on the same directory is safe: an
-/// item the service already has comes back `unchanged` (no content rewritten, no new claim set,
-/// nothing queued; one permission-check record). A service without the sync cursor is an error,
-/// not a fallback. Replaying the directory of an older commit moves the cursor back to it (claims
-/// that differ from the service's are appended as the newest claim set): post the newest build
-/// only. It never reads a
-/// repository: build the batches with `kb-graph` first.
+/// of every batch and advances it to the commit of the build with the last batch. When the cursor
+/// already holds that commit, the batches are posted again without advancing it. Running it again
+/// on the same directory is safe: an item the service already has comes back `unchanged` (no
+/// content rewritten, no new claim set, nothing queued; one permission-check record). A service
+/// without the sync cursor is an error, not a fallback. Replaying the directory of an older commit
+/// moves the cursor back to it (claims that differ from the service's are appended as the newest
+/// claim set): post the newest build only. It never reads a repository: build the batches with
+/// `kb-graph` first.
 ///
 /// The token is read from a file or from an environment variable, never from an argument.
 #[derive(Debug, Parser)]
@@ -76,9 +76,9 @@ where
     };
     match options(cli).and_then(|options| post_all(&options)) {
         Ok(report) => {
-            if report.already_posted {
+            if report.already_at_commit {
                 eprintln!(
-                    "kb-graph-post: already posted (the cursor already holds this commit); nothing was posted"
+                    "kb-graph-post: the cursor was already at this commit, so the batches were posted again to refresh permission checks and the cursor was not advanced"
                 );
             } else if report.batches == 0 {
                 eprintln!(
@@ -93,7 +93,7 @@ where
                     "created": report.created,
                     "unchanged": report.unchanged,
                     "checkpoint_seq": report.cursor_seq,
-                    "already_posted": report.already_posted,
+                    "already_at_commit": report.already_at_commit,
                 })
             );
             ExitCode::SUCCESS

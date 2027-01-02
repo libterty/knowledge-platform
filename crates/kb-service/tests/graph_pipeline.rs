@@ -132,6 +132,7 @@ async fn count(db: &TestDb, table: &str) -> i64 {
     let sql = match table {
         "evidence" => "SELECT count(*) FROM evidence",
         "claim_sets" => "SELECT count(*) FROM claim_sets",
+        "acl_checks" => "SELECT count(*) FROM acl_checks",
         other => panic!("no count query for {other}"),
     };
     sqlx::query_scalar(sql).fetch_one(&db.owner).await.unwrap()
@@ -192,25 +193,33 @@ async fn a_commit_goes_from_git_to_a_calls_edge_the_service_can_answer_with() {
             created: 2,
             unchanged: 0,
             cursor_seq: Some(1),
-            already_posted: false,
+            already_at_commit: false,
         }
     );
     let (evidence, sets) = (count(&db, "evidence").await, count(&db, "claim_sets").await);
     assert_eq!(evidence, 2);
     assert_eq!(sets, 2);
 
-    // Posting the same directory again finds the cursor at its commit and sends nothing.
+    // Posting the same directory again finds the cursor at its commit: the batches are posted
+    // fence-only, so the items are unchanged, each gets a new permission check, and `seq` stays.
+    let checks = count(&db, "acl_checks").await;
+    assert_eq!(checks, 2);
     let again = post_dir(&out, &url, &token_file).await;
     assert_eq!(
         again,
         Report {
+            batches: 1,
+            items: 2,
+            created: 0,
+            unchanged: 2,
             cursor_seq: Some(1),
-            already_posted: true,
-            ..Report::default()
+            already_at_commit: true,
         }
     );
     assert_eq!(count(&db, "evidence").await, evidence);
     assert_eq!(count(&db, "claim_sets").await, sets);
+    assert_eq!(count(&db, "acl_checks").await, checks + 2);
+    assert_eq!(stored_cursor(&db).await, Some((1, sha.clone())));
 
     // 3. Rebuild at the SHA; the worker materializes the claims into relations.
     let app = common::http::app(&db, 5000);
@@ -360,8 +369,8 @@ async fn stored_at(db: &TestDb, sha: &str) -> Vec<(String, String, i64)> {
 }
 
 /// The real router on a loopback socket that answers 503 to `/v1/ingest` once `budget` requests
-/// have been let through: a poster that is killed after that many batches, as far as the service
-/// can tell. The budget is shared, so a test can open it again.
+/// have been let through: a poster whose run stops with a 503 after that many batches. The budget
+/// is shared, so a test can open it again.
 async fn serve_with_budget(
     db: &TestDb,
     budget: Arc<AtomicUsize>,
@@ -429,7 +438,7 @@ async fn try_post_dir(
 }
 
 #[tokio::test]
-async fn the_cursor_follows_the_builds_and_a_killed_run_is_resumed_and_advances_once() {
+async fn the_cursor_follows_the_builds_and_a_stopped_run_is_resumed_and_advances_once() {
     let work = tempfile::tempdir().unwrap();
     let (db, token_file) = connected(work.path()).await;
     let budget = Arc::new(AtomicUsize::new(usize::MAX));
@@ -446,11 +455,12 @@ async fn the_cursor_follows_the_builds_and_a_killed_run_is_resumed_and_advances_
     assert_eq!(report.cursor_seq, Some(1));
     assert_eq!(stored_cursor(&db).await, Some((1, first.clone())));
 
-    // The same directory again: the cursor already holds its commit, nothing is posted.
+    // The same directory again: the cursor already holds its commit, so it is posted fence-only
+    // and the cursor does not move.
     let evidence = count(&db, "evidence").await;
     let again = post_dir(&dir, &url, &token_file).await;
-    assert!(again.already_posted);
-    assert_eq!(again.batches, 0);
+    assert!(again.already_at_commit);
+    assert_eq!((again.batches, again.unchanged), (2, 2));
     assert_eq!(stored_cursor(&db).await, Some((1, first.clone())));
     assert_eq!(count(&db, "evidence").await, evidence);
 
@@ -461,7 +471,7 @@ async fn the_cursor_follows_the_builds_and_a_killed_run_is_resumed_and_advances_
     assert_eq!(report.cursor_seq, Some(2));
     assert_eq!(stored_cursor(&db).await, Some((2, second.clone())));
 
-    // A third commit, and a run that is killed after its first batch. That batch was written
+    // A third commit, and a run that a 503 stops after its first batch. That batch was written
     // without advancing, so the cursor stays where it was.
     let third = next_commit(&repo, 3);
     let dir = two_batches(&repo, &third, work.path().join("b3"));
@@ -500,7 +510,7 @@ async fn the_cursor_follows_the_builds_and_a_killed_run_is_resumed_and_advances_
     // The cursor is not a guard against an old directory: the first commit's directory is posted
     // again (its items are unchanged) and the cursor goes back to that commit, one `seq` further.
     let old = post_dir(&first_dir, &url, &token_file).await;
-    assert!(!old.already_posted);
+    assert!(!old.already_at_commit);
     assert_eq!((old.unchanged, old.created), (2, 0));
     assert_eq!(stored_cursor(&db).await, Some((4, first.clone())));
 
@@ -558,6 +568,72 @@ async fn a_cursor_moved_by_another_writer_refuses_the_batch_and_writes_nothing_o
     let report = post_dir(&dir, &url, &token_file).await;
     assert_eq!((report.batches, report.created), (2, 2));
     assert_eq!(stored_cursor(&db).await, Some((2, sha)));
+    server.abort();
+    db.finish().await;
+}
+
+/// The real router on a loopback socket that handles the `lose`th `/v1/ingest` request (from 0)
+/// completely, commit included, and then answers 503: the response is lost.
+async fn serve_losing_one_response(
+    db: &TestDb,
+    lose: usize,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let gate = axum::middleware::from_fn(move |request: Request, next: Next| {
+        let seen = Arc::clone(&seen);
+        async move {
+            let ingest = request.uri().path() == "/v1/ingest";
+            let n = if ingest {
+                seen.fetch_add(1, Ordering::SeqCst)
+            } else {
+                usize::MAX
+            };
+            let answer = next.run(request).await;
+            if n == lose {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            answer
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(AppState::new(db.api.clone(), 5000)).layer(gate);
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (url, handle)
+}
+
+#[tokio::test]
+async fn a_lost_response_of_the_last_batch_is_reposted_fence_only_and_seq_stays() {
+    let work = tempfile::tempdir().unwrap();
+    let (db, token_file) = connected(work.path()).await;
+    let repo = work.path().join("repo");
+    let sha = synthetic_repo(&repo);
+    let dir = two_batches(&repo, &sha, work.path().join("b1"));
+    let (url, server) = serve_losing_one_response(&db, 1).await;
+
+    // The last batch is committed, with the advance, and the answer never arrives.
+    let err = try_post_dir(&dir, &url, &token_file)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("503"), "{err}");
+    assert!(err.contains("1 of 2 batches were accepted"), "{err}");
+    assert_eq!(stored_cursor(&db).await, Some((1, sha.clone())));
+    let checks = count(&db, "acl_checks").await;
+
+    // Running it again finds the cursor at this commit and posts both batches fence-only: the
+    // items are unchanged, permission checks are recorded again, and `seq` stays 1.
+    let report = post_dir(&dir, &url, &token_file).await;
+    assert!(report.already_at_commit);
+    assert_eq!(
+        (report.batches, report.unchanged, report.created),
+        (2, 2, 0)
+    );
+    assert_eq!(report.cursor_seq, Some(1));
+    assert_eq!(stored_cursor(&db).await, Some((1, sha)));
+    assert_eq!(count(&db, "acl_checks").await, checks + 2);
     server.abort();
     db.finish().await;
 }
