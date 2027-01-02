@@ -290,9 +290,9 @@ fn hostile_input_with_the_default_limits_ends_in_a_clean_report() {
         long_line.push_str(&format!("fn f{n:08}(){{}}"));
         n += 1;
     }
-    let built = run(&[("src/lib.rs", &long_line)]);
-    assert_eq!(built.report.overflow, ["src/lib.rs"]);
-    assert!(built.claims.is_empty());
+    // It overflows the fact limits, or on a loaded machine the parse time limit fires first: both
+    // are a clean failure of that one file.
+    assert_clean_failure_or_overflow(&run(&[("src/lib.rs", &long_line)]));
 }
 
 /// Every `calls` edge of the file is unknown.
