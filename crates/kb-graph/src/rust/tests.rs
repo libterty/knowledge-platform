@@ -118,5 +118,39 @@ fn calls_in_macros_and_nested_fns_are_attributed_or_left_out() {
     let found = facts("fn outer() { fn inner() { a(); } println!(\"{}\", b()); }\n");
     assert_eq!(found.defs.len(), 1);
     assert_eq!(found.calls.len(), 1);
-    assert_eq!(found.calls[0].caller.as_deref(), Some("outer"));
+    assert_eq!(found.calls[0].caller, Some(0));
+    assert_eq!(found.callers, ["outer"]);
+}
+
+/// One function with a long name and many calls: the facts grow with the input, not with the
+/// product of the name length and the number of calls.
+#[test]
+fn a_long_caller_name_is_kept_once_however_many_calls_it_makes() {
+    let name = "n".repeat(4096);
+    let calls = 10_000;
+    let source = format!("fn {name}() {{\n{}}}\n", "f();\n".repeat(calls));
+    // A large file: parse without the default time limit, so a busy machine does not time it out.
+    let limits = Limits {
+        parse_timeout: std::time::Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let found = extract(&source, &limits).unwrap();
+    assert_eq!(found.calls.len(), calls);
+    assert_eq!(found.callers, [name]);
+    assert!(found.calls.iter().all(|c| c.caller == Some(0)));
+    let size = serde_json::to_string(&found).unwrap().len();
+    assert!(
+        size < source.len() * 100,
+        "facts are {size} bytes for a {} byte file",
+        source.len()
+    );
+}
+
+/// An event call is a call, so it points to its caller by index too.
+#[test]
+fn an_event_site_points_to_its_caller_by_index() {
+    let found = facts("fn run() { bus.publish(\"order.created\"); }\n");
+    assert_eq!(found.events.len(), 1);
+    assert_eq!(found.events[0].call.caller, Some(0));
+    assert_eq!(found.callers, ["run"]);
 }

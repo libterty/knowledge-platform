@@ -350,6 +350,25 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_index_outside_the_names_of_the_file_is_refused() {
+        let (key, _) = stored();
+        let json = facts_json(&key);
+        assert!(json.contains("\"caller\":0"), "{json}");
+        assert!(json.contains("\"callers\":[\"a\"]"), "{json}");
+        for broken in [
+            json.replacen("\"caller\":0", "\"caller\":1", 1),
+            json.replacen("\"callers\":[\"a\"]", "\"callers\":[]", 1),
+        ] {
+            assert_ne!(json, broken);
+            assert!(!ParseCache::default().load(
+                key.clone(),
+                &forged(&key, broken),
+                SOURCE.as_bytes()
+            ));
+        }
+    }
+
+    #[test]
     fn a_line_past_the_end_of_the_file_is_refused() {
         let (key, _) = stored();
         // SOURCE has two lines (three counting the empty one after the last newline).
@@ -448,5 +467,5 @@ mod tests {
     }
 
     const PINNED_FACTS_HASH: &str =
-        "ed3a9b5e177ed45f2175aad62c6be7f69bb9478b14d8e5ac73f8b4e265d255d1";
+        "6eefabc211a66a4d70f093662ab544465519f476deca80bf2a137461dbf6347a";
 }

@@ -190,6 +190,19 @@ impl Walker<'_> {
         }
     }
 
+    /// The index in `facts.callers` of the definition `ctx` is in, adding the name the first
+    /// time; `None` outside any function. The name is kept once per file, not once per site.
+    fn caller_id(&mut self, ctx: usize) -> Option<usize> {
+        let name = self.ctxs.get(ctx)?.caller.as_deref()?;
+        if let Some(&id) = self.caller_ids.get(name) {
+            return Some(id);
+        }
+        let id = self.facts.callers.len();
+        self.facts.callers.push(name.to_owned());
+        self.caller_ids.insert(name.to_owned(), id);
+        Some(id)
+    }
+
     /// A whole plain string literal, which may name a contract. `include` marks the argument of
     /// `include_str!` or `include_bytes!`. Any other node gives nothing, and the attributes are
     /// never read for literals (`#[doc = ".."]`, `#[cfg(feature = "..")]` are text for the
@@ -201,16 +214,7 @@ impl Walker<'_> {
         let Some(text) = literal_name(node.utf8_text(self.src).unwrap_or_default()) else {
             return;
         };
-        let caller = self.ctxs.get(ctx).and_then(|c| c.caller.as_deref());
-        let caller = caller.map(|name| match self.caller_ids.get(name) {
-            Some(&id) => id,
-            None => {
-                let id = self.facts.callers.len();
-                self.facts.callers.push(name.to_owned());
-                self.caller_ids.insert(name.to_owned(), id);
-                id
-            }
-        });
+        let caller = self.caller_id(ctx);
         self.facts.literals.push(Literal {
             text: text.to_owned(),
             caller,
@@ -315,21 +319,29 @@ impl Walker<'_> {
         else {
             return;
         };
-        let here = self.ctx(ctx);
+        // Only the fields a call keeps are copied: the caller's name is kept once per file, not
+        // copied per call (a long name with many calls would cost their product).
+        let (scope, fn_id, impl_type, local_mod) = self.ctxs.get(ctx).map_or_else(
+            || (Vec::new(), None, None, false),
+            |here| {
+                let impl_type = match &here.impl_kind {
+                    ImplKind::Named(ty, _) => Some(ty.clone()),
+                    _ => None,
+                };
+                (here.scope.clone(), here.fn_id, impl_type, here.local_mod)
+            },
+        );
         let callee = match callee {
-            Callee::Path(segs) if here.local_mod => Callee::Member {
+            Callee::Path(segs) if local_mod => Callee::Member {
                 name: segs.join("::"),
             },
             other => other,
         };
         let call = Call {
-            scope: here.scope,
-            fn_id: here.fn_id,
-            impl_type: match here.impl_kind {
-                ImplKind::Named(ty, _) => Some(ty),
-                _ => None,
-            },
-            caller: here.caller,
+            scope,
+            fn_id,
+            impl_type,
+            caller: self.caller_id(ctx),
             callee,
             lines: lines_of(node),
         };
