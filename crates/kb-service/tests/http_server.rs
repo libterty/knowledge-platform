@@ -114,7 +114,7 @@ async fn slow_query(
 }
 
 #[tokio::test]
-async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_touches_no_database() {
+async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_not_an_answer() {
     let db = TestDb::migrated().await;
     let repository = db
         .repository("tenant-a", "example-org", "scm.example.invalid", "repo-17")
@@ -122,12 +122,20 @@ async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_touche
     let token = db
         .reader("tenant-a", repository, &["review"], &["self"])
         .await;
-    // A pool that is closed fails any query, so a 503 (not a 500) shows no query was issued.
+    // The caller is looked up before the body is read. The pool is closed after that lookup and
+    // before the body is complete, so any query after the late body fails as a 500; the 503 shows
+    // none was issued.
     let pool = db.api_pool(1);
-    pool.close().await;
+    let closer = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            pool.close().await;
+        })
+    };
     let request = common::http::query_request("repo-17", &serde_json::json!({"deadline_ms": 200}));
     let (answer, elapsed) = slow_query(
-        AppState::new(pool, 5000),
+        AppState::new(pool.clone(), 5000),
         &token,
         &request,
         Duration::from_millis(600),
@@ -143,6 +151,7 @@ async fn a_body_that_arrives_after_the_requests_own_deadline_is_a_503_and_touche
         elapsed >= Duration::from_millis(550),
         "answered before the body was complete: {elapsed:?}"
     );
+    closer.await.unwrap();
     db.finish().await;
 }
 

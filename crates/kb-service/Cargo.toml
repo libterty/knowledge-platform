@@ -40,3 +40,5 @@ tower = { version = "0.5.3", default-features = false, features = ["util"] }
 kb-graph-cli = { path = "../kb-graph-cli" }
 kb-graph-post = { path = "../kb-graph-post" }
 tempfile = "3.27.0"
+# A request body that records whether the service polled it (tests/http_query.rs).
+futures-util = { version = "0.3.34", default-features = false }
