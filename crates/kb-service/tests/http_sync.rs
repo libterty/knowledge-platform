@@ -252,7 +252,7 @@ async fn a_digest_conflict_leaves_the_cursor_and_the_items_where_they_were() {
 }
 
 #[tokio::test]
-async fn a_revoked_binding_answers_403_first_and_its_cursor_stays() {
+async fn a_revoked_binding_answers_403_first_on_ingest_and_on_checkpoint_and_its_cursor_stays() {
     let w = world().await;
     advance(&w, &[item("1")], 0, "page-1").await;
     let (status, body) = post_json(
@@ -274,9 +274,11 @@ async fn a_revoked_binding_answers_403_first_and_its_cursor_stays() {
     }
     assert_eq!(counts(&w).await, before);
     assert_eq!(cursor_row(&w, w.east_id).await, Some((1, "page-1".into())));
-    // Reading the cursor of a revoked binding is not a way to keep going, and reveals nothing new.
-    let (status, _) = read_checkpoint(&w, &w.east).await;
-    assert_eq!(status, StatusCode::OK);
+    // The position is connector-written and may carry source information: a revoked binding does
+    // not get it back either.
+    let (status, body) = read_checkpoint(&w, &w.east).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!body.to_string().contains("page-1"));
     w.db.finish().await;
 }
 
@@ -620,5 +622,63 @@ async fn an_opaque_position_is_stored_as_text_and_never_interpreted() {
     let (_, body) = read_checkpoint(&w, &w.east).await;
     assert_eq!(body["position"], json!(odd));
     assert_eq!(counts(&w).await[0], 1);
+    w.db.finish().await;
+}
+
+/// How many sessions wait for the advisory lock that serialises the cursor of `binding`.
+async fn waiting_for_the_cursor(w: &World, binding: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+           AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('kb.cursor:' || current_schema() || ':' || $1::text, 0)",
+    )
+    .bind(binding)
+    .fetch_one(&w.db.owner)
+    .await
+    .unwrap()
+}
+
+/// Polls until `want` sessions wait. The poll only orders the test: which request goes first is
+/// decided by the lock queue, not by how long anything sleeps.
+async fn wait_for_waiters(w: &World, binding: i64, want: i64) {
+    for _ in 0..500 {
+        if waiting_for_the_cursor(w, binding).await >= want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no {want} request waits for the cursor lock of the binding");
+}
+
+#[tokio::test]
+async fn a_fence_check_on_a_binding_with_no_row_waits_for_a_first_advance_and_is_then_refused() {
+    let w = world().await;
+    // Hold the per-binding lock, as a writer in the middle of its batch does.
+    let mut holder = w.db.owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.cursor:' || current_schema() || ':' || $1::text, 0))")
+        .bind(w.east_id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let spawn = |body: Value| {
+        let (router, token) = (w.router.clone(), w.east.clone());
+        tokio::spawn(async move { post_json(&router, "/v1/ingest", Some(&token), &body).await })
+    };
+    // The first advance queues for the lock first, the stale check queues behind it.
+    let first_advance = spawn(request(&[item("adv")], 0, Some("page-1")));
+    wait_for_waiters(&w, w.east_id, 1).await;
+    let stale_check = spawn(request(&[item("chk")], 0, None));
+    wait_for_waiters(&w, w.east_id, 2).await;
+    holder.commit().await.unwrap();
+    let (advance_status, advance_body) = first_advance.await.unwrap();
+    let (check_status, check_body) = stale_check.await.unwrap();
+    assert_eq!(advance_status, StatusCode::OK, "{advance_body}");
+    assert_eq!(check_status, StatusCode::CONFLICT, "{check_body}");
+    // Only the advance wrote anything.
+    let names: Vec<String> = sqlx::query_scalar("SELECT native_id FROM evidence ORDER BY 1")
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+    assert_eq!(names, ["adv"]);
+    assert_eq!(cursor_row(&w, w.east_id).await, Some((1, "page-1".into())));
     w.db.finish().await;
 }

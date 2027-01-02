@@ -84,7 +84,7 @@ async fn a_cursor_starts_at_one_and_moves_by_one() {
     for seq in [0, 2] {
         assert_eq!(
             code(insert(&f.db.api, &f, seq, "p").await).as_deref(),
-            Some(DENIED),
+            Some(CHECK_VIOLATION),
             "seq {seq}"
         );
     }
@@ -101,7 +101,7 @@ async fn a_cursor_starts_at_one_and_moves_by_one() {
     // The owner is held to the same rule.
     assert_eq!(
         code(update(&f.db.owner, &f, 4, "x").await).as_deref(),
-        Some(DENIED)
+        Some(CHECK_VIOLATION)
     );
     assert_eq!(state(&f).await, (2, "page-2".to_owned()));
     f.db.finish().await;
@@ -175,7 +175,7 @@ async fn the_binding_and_the_repository_of_a_cursor_never_change() {
     .execute(&f.db.owner)
     .await
     .unwrap_err();
-    assert_eq!(sqlstate(&moved).as_deref(), Some(DENIED));
+    assert_eq!(sqlstate(&moved).as_deref(), Some(CHECK_VIOLATION));
     let moved = sqlx::query("UPDATE sync_cursors SET repository_id = $1, seq = 2")
         .bind(other_repository)
         .execute(&f.db.owner)

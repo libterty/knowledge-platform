@@ -14,6 +14,14 @@
 //! canonical projection that leaves out what is order-dependent on purpose (row ids, the time a row
 //! was written, the epoch it was written at).
 //!
+//! A second family of runs carries a checkpoint: every ingest is one logical commit that advances
+//! the cursor of its binding, as a connector does, and one variant sends each request again after
+//! a "lost response" (a check sent twice, an advance sent twice and refused the second time, then
+//! the cursor is read and the connector goes on). The cursor must end at one step per commit.
+//!
+//! The harness is not a guarantee beyond its precondition. `two_claim_lists_for_one_identity_are_
+//! order_dependent_on_purpose` shows what happens without it.
+//!
 //! The log is built so that the events of one identity and digest carry the same claims: claim sets
 //! are versioned and the newest wins, so two different claim lists for one evidence are an order
 //! on purpose. A permission recheck only tightens and every check has its own time, because the
@@ -210,6 +218,67 @@ async fn apply(w: &World, op: &Op) {
     assert_eq!(status, StatusCode::OK, "{op:?}: {body}");
 }
 
+/// How the events are sent.
+#[derive(Debug, Clone, Copy)]
+enum Mode {
+    /// One plain ingest request per event, no checkpoint.
+    Plain,
+    /// Each ingest is a logical commit with a checkpoint that advances the binding's cursor. With
+    /// `resend`, every request is sent again as after a lost response.
+    Checkpointed { resend: bool },
+}
+
+/// What a connector remembers: the `seq` it last read, per binding (east, west).
+#[derive(Debug, Default)]
+struct Connector {
+    after: [u64; 2],
+}
+
+impl Connector {
+    async fn ingest(&mut self, w: &World, west: bool, item: &Value, resend: bool) {
+        let which = usize::from(west);
+        let token = if west { &w.west } else { &w.east };
+        let after = self.after[which];
+        let position = format!("commit-{}-{}", which, after + 1);
+        let send = |advance_to: Option<&str>| {
+            let mut request = ingest_request(std::slice::from_ref(item));
+            request["checkpoint"] = json!({"after": after});
+            if let Some(position) = advance_to {
+                request["checkpoint"]["advance_to"] = json!(position);
+            }
+            request
+        };
+        // An intermediate batch: only the fence.
+        let check = send(None);
+        for time in 0..if resend { 2 } else { 1 } {
+            let (status, body) = post_json(&w.router, "/v1/ingest", Some(token), &check).await;
+            assert_eq!(status, StatusCode::OK, "check {time}: {body}");
+            assert_eq!(body["checkpoint"]["seq"], json!(after), "{body}");
+        }
+        // The last batch: advance.
+        let advance = send(Some(&position));
+        let (status, body) = post_json(&w.router, "/v1/ingest", Some(token), &advance).await;
+        assert_eq!(status, StatusCode::OK, "advance: {body}");
+        assert_eq!(body["checkpoint"]["seq"], json!(after + 1), "{body}");
+        self.after[which] = after + 1;
+        if resend {
+            // The answer was lost: the same request is refused, and the cursor says it went in.
+            let (status, body) = post_json(&w.router, "/v1/ingest", Some(token), &advance).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            let (status, body) = post_json(
+                &w.router,
+                "/v1/checkpoint",
+                Some(token),
+                &json!({"schema": "checkpoint-request/v1"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["seq"], json!(after + 1), "{body}");
+            assert_eq!(body["position"], json!(position), "{body}");
+        }
+    }
+}
+
 async fn drain_worker(w: &World) {
     loop {
         match run_once(&w.db.worker).await.unwrap() {
@@ -359,52 +428,162 @@ fn same(got: &Projection, want: &Projection, what: &str) {
 }
 
 /// Applies `ops` to a fresh database, rebuilds the default branch, runs the worker dry and reads
-/// the result.
-async fn run(ops: &[Op]) -> Projection {
+/// the result. With checkpoints, the cursors must end at one step per logical commit.
+async fn run_with(ops: &[Op], mode: Mode) -> Projection {
     let w = world().await;
+    let mut connector = Connector::default();
+    let mut commits = [0_u64; 2];
     for op in ops {
-        apply(&w, op).await;
+        match (mode, op) {
+            (Mode::Checkpointed { resend }, Op::Ingest { west, item }) => {
+                connector.ingest(&w, *west, item, resend).await;
+                commits[usize::from(*west)] += 1;
+            }
+            _ => apply(&w, op).await,
+        }
     }
     drain_worker(&w).await;
+    if matches!(mode, Mode::Checkpointed { .. }) {
+        let cursors: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT c.seq, c.position FROM sync_cursors c \
+             JOIN source_bindings b ON b.binding_id = c.binding_id ORDER BY b.binding_key",
+        )
+        .fetch_all(&w.db.owner)
+        .await
+        .unwrap();
+        let want: Vec<(i64, String)> = [(0, 0), (1, 1)]
+            .iter()
+            .map(|&(which, index)| {
+                let seq = commits[which];
+                (i64::try_from(seq).unwrap(), format!("commit-{index}-{seq}"))
+            })
+            .collect();
+        assert_eq!(cursors, want, "one step per logical commit");
+    }
     let generation = rebuild(&w).await;
     let projection = project(&w, generation).await;
     w.db.finish().await;
     projection
 }
 
-#[tokio::test]
-async fn the_same_events_in_order_twice_over_or_shuffled_leave_the_same_state() {
-    let log = log();
-    let in_order = run(&log).await;
+async fn run(ops: &[Op]) -> Projection {
+    run_with(ops, Mode::Plain).await
+}
 
-    // The projection is not empty: the comparison below is about something.
-    assert_eq!(in_order.evidence.len(), 8);
-    assert_eq!(in_order.revoked.len(), 2);
-    assert_eq!(in_order.relations.len(), 4);
+/// The log, then the whole log again: the duplicates are not next to each other.
+fn repeated(ops: &[Op]) -> Vec<Op> {
+    ops.iter().chain(ops).cloned().collect()
+}
+
+fn names(ops: &[Op]) -> Vec<String> {
+    ops.iter().map(|op| format!("{op:?}")).collect()
+}
+
+/// Five seeds, each a different order from the log and from each other.
+fn seeded_orders(log: &[Op]) -> Vec<Vec<Op>> {
+    let orders: Vec<Vec<Op>> = (1..=5_u64)
+        .map(|n| permute(log, n.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+        .collect();
+    for (i, order) in orders.iter().enumerate() {
+        assert_ne!(names(order), names(log), "seed {i} gives the log itself");
+        assert!(
+            orders[..i].iter().all(|other| names(other) != names(order)),
+            "seed {i} repeats an earlier order"
+        );
+    }
+    orders
+}
+
+fn assert_not_empty(projection: &Projection) {
+    assert_eq!(projection.evidence.len(), 8);
+    assert_eq!(projection.revoked.len(), 2);
+    assert_eq!(projection.relations.len(), 4);
     assert_eq!(
-        in_order.claims.len(),
+        projection.claims.len(),
         4,
         "only evidence with edges, and not the revoked ones"
     );
-    assert!(in_order.acl.iter().any(|row| row.2 == "confidential"));
-    assert!(in_order.answers.iter().any(|answer| {
+    assert!(projection.acl.iter().any(|row| row.2 == "confidential"));
+    assert!(projection.answers.iter().any(|answer| {
         answer["items"]
             .as_array()
             .is_some_and(|items| !items.is_empty())
     }));
+}
 
-    let shuffled = permute(&log, 0x9E37_79B9_7F4A_7C15);
-    assert_ne!(
-        shuffled
-            .iter()
-            .map(|o| format!("{o:?}"))
-            .collect::<Vec<_>>(),
-        log.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>(),
-        "the seed must give another order"
+#[tokio::test]
+async fn the_same_events_sent_twice_or_in_another_order_leave_the_same_state() {
+    let log = log();
+    let in_order = run(&log).await;
+    // The projection is not empty: the comparisons below are about something.
+    assert_not_empty(&in_order);
+
+    same(
+        &run(&twice(&log)).await,
+        &in_order,
+        "every event sent twice, next to each other",
     );
-    let (doubled, permuted) = (run(&twice(&log)).await, run(&shuffled).await);
-    same(&doubled, &in_order, "every event sent twice");
-    same(&permuted, &in_order, "a seeded permutation");
+    same(
+        &run(&repeated(&log)).await,
+        &in_order,
+        "the whole log again, after it",
+    );
+    for (seed, order) in seeded_orders(&log).iter().enumerate() {
+        same(&run(order).await, &in_order, &format!("permutation {seed}"));
+    }
+}
+
+#[tokio::test]
+async fn the_same_events_with_checkpoints_leave_the_same_state_and_one_cursor_step_per_commit() {
+    let log = log();
+    let in_order = run(&log).await;
+    for resend in [false, true] {
+        let mode = Mode::Checkpointed { resend };
+        same(
+            &run_with(&log, mode).await,
+            &in_order,
+            &format!("in order, {mode:?}"),
+        );
+    }
+    let resend = Mode::Checkpointed { resend: true };
+    same(
+        &run_with(&repeated(&log), resend).await,
+        &in_order,
+        "the log again, resending",
+    );
+    same(
+        &run_with(&twice(&log), resend).await,
+        &in_order,
+        "each twice, resending",
+    );
+    for (seed, order) in seeded_orders(&log).iter().enumerate().take(3) {
+        same(
+            &run_with(order, resend).await,
+            &in_order,
+            &format!("permutation {seed}, resending"),
+        );
+    }
+}
+
+/// The precondition of the tests above is that the events of one identity and digest carry the
+/// same claims. Without it, order matters: claim sets are versioned and the newest wins, so the
+/// claims an evidence ends with are the last ones sent. This is on purpose, and this test keeps
+/// the tests above from being read as a guarantee about input that breaks the precondition.
+#[tokio::test]
+async fn two_claim_lists_for_one_identity_are_order_dependent_on_purpose() {
+    let one = issue(false, "1", "3", 'a', &[("1", "2")]);
+    let other = issue(false, "1", "3", 'a', &[("1", "3")]);
+    let forward = run(&[one.clone(), other.clone()]).await;
+    let backward = run(&[other, one]).await;
+    assert_eq!(
+        forward.evidence, backward.evidence,
+        "the evidence is the same"
+    );
+    assert_ne!(
+        forward.claims, backward.claims,
+        "the newest claim set differs"
+    );
+    assert_ne!(forward.relations, backward.relations, "so do the relations");
 }
 
 #[tokio::test]

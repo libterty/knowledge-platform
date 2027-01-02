@@ -173,6 +173,14 @@ pub struct IngestResponse {
     pub checkpoint: Option<Cursor>,
 }
 
+fn check_position(seq: u64, position: Option<&CursorPosition>) -> Result<(), ContractError> {
+    match (seq, position) {
+        (0, Some(_)) => Err(invalid("a cursor with seq 0 has no position")),
+        (1.., None) => Err(invalid("a cursor with seq above 0 has a position")),
+        _ => Ok(()),
+    }
+}
+
 /// A binding's sync cursor as the service holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -190,6 +198,21 @@ pub struct Cursor {
 
 impl Record for IngestResponse {
     const SCHEMA: &'static str = "ingest-response/v1";
+
+    fn validate(&self) -> Result<(), ContractError> {
+        self.checkpoint.iter().try_for_each(Cursor::validate)
+    }
+}
+
+impl Cursor {
+    /// A position is present exactly when `seq` is above 0. JSON Schema says it with
+    /// `if`/`then`/`else`, and so does Rust.
+    ///
+    /// # Errors
+    /// [`ContractError::Invalid`] when it is not.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        check_position(self.seq, self.position.as_ref())
+    }
 }
 
 // ---- checkpoint ----
@@ -220,6 +243,10 @@ pub struct CheckpointResponse {
 
 impl Record for CheckpointResponse {
     const SCHEMA: &'static str = "checkpoint-response/v1";
+
+    fn validate(&self) -> Result<(), ContractError> {
+        check_position(self.seq, self.position.as_ref())
+    }
 }
 
 // ---- query ----

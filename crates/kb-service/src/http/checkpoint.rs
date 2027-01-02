@@ -1,13 +1,14 @@
 //! `POST /v1/checkpoint`: a connector reads the sync cursor of the binding it is bound to.
 //!
 //! The binding comes from the client row, never from the body, so a connector can read its own
-//! cursor and no other. Nothing else is read or written. A binding that was never advanced answers
-//! `seq` 0 with no position, and so does a binding of another tenant, which the lookup does not
-//! see.
+//! cursor and no other, and a revoked binding is refused with 403 as on ingest. Nothing else is
+//! read or written. A binding that was never advanced answers `seq` 0 with no position, and so
+//! does a binding of another tenant, which the lookup does not see.
 
 use super::error::internal;
 use super::{ApiError, AppState, decode_request, principal, read_body};
 use crate::auth::Role;
+use crate::db::evidence::binding_is_revoked;
 use crate::db::sync::{Cursor, read_cursor};
 use axum::body::Body;
 use axum::extract::State;
@@ -53,6 +54,14 @@ async fn run(state: &AppState, headers: &HeaderMap, body: Body) -> Result<Vec<u8
         .acquire()
         .await
         .map_err(|_| internal("checkpoint_db_error"))?;
+    // Like ingest: the position is connector-written and may carry source information, and a
+    // revocation covers what is derived from the binding.
+    if binding_is_revoked(&mut conn, binding_id)
+        .await
+        .map_err(|_| internal("checkpoint_db_error"))?
+    {
+        return Err(ApiError::Forbidden);
+    }
     let cursor = read_cursor(&principal.scope, &mut conn, binding_id)
         .await
         .map_err(|_| internal("checkpoint_db_error"))?

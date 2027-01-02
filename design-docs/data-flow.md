@@ -2,7 +2,7 @@
 
 [English](#english) · [繁體中文](#繁體中文) · [Design index](README.md) · [Issue #2](https://github.com/libterty/knowledge-platform/issues/2) · [Issue #3](https://github.com/libterty/knowledge-platform/issues/3) · [Issue #9](https://github.com/libterty/knowledge-platform/issues/9)
 
-As implemented through migrations 0001–0005 (PRs #47–#51 and #54).
+As implemented through migrations 0001–0009 (first PRs #47–#51 and #54; the sync cursor of migration 0009 is #6).
 
 ```mermaid
 flowchart LR
@@ -68,7 +68,7 @@ Every client is a row in `api_clients`, found by the SHA-256 of its bearer token
 
 Derived evidence (an item with a `derivation`) is never less sensitive than anything it was built from. The sensitivity in effect, the one `acl_state` holds and every read and the sharing rule use, is the strictest of the levels recorded for the item itself and the level in effect of each item in its basis, at any depth of the lineage (`unknown` ranks with `restricted`, as for any other level). The database keeps this on write: a new basis edge makes the derived item take its basis's level, and every later tightening of an item is pushed to everything built from it, in the same transaction. A looser check never loosens anything, and a derived item never tightens its own basis. So a summary of `restricted` evidence that its connector calls `internal` gets no excerpt, and evidence whose basis is tightened later loses its excerpt at once. Revoking a basis still revokes everything built from it. Only the sensitivity is inherited; permission age, `valid_to` and `expires_at` are not.
 
-The sync cursor. Each binding has at most one row in `sync_cursors`: `seq`, how many times it has advanced, and `position`, text of 1 to 1,024 bytes that the connector chose and the service never interprets. An ingest request may carry `checkpoint: {after, advance_to?}`. The service locks the binding's cursor row after the repository lock and before the first item, and answers `409 conflict` without `item` and writes nothing when `after` is not the row's `seq` (no row counts as 0). With `advance_to` it writes the items and then moves the cursor to `after + 1` and that position, the last statement before the commit, so a failed cursor write rolls the items back and a failed item leaves the cursor as it was. A revoked binding is answered `403` before the cursor is looked at. The answer carries `checkpoint: {seq, position?}` exactly when the request did, and `POST /v1/checkpoint` returns the caller's own cursor, `seq` 0 with no position before the first advance. A cursor records ingestion progress and says nothing about permissions ([ADR 0004](adr/0004-sync-cursors.md)).
+The sync cursor. Each binding has at most one row in `sync_cursors`: `seq`, how many times it has advanced, and `position`, text of 1 to 1,024 bytes that the connector chose and the service never interprets. An ingest request may carry `checkpoint: {after, advance_to?}`. The service takes a per-binding advisory lock and then locks the binding's cursor row, after the repository's shared lock and before the first item (every request with a checkpoint, a fence check too, waits at that lock), and answers `409 conflict` without `item` and writes nothing when `after` is not the row's `seq` (no row counts as 0). With `advance_to` it writes the items and then moves the cursor to `after + 1` and that position, the last statement before the commit, so a failed cursor write rolls the items back and a failed item leaves the cursor as it was. A revoked binding is answered `403` before the cursor is looked at, by `POST /v1/checkpoint` as well. The answer carries `checkpoint: {seq, position?}` exactly when the request did, and `POST /v1/checkpoint` returns the caller's own cursor, `seq` 0 with no position before the first advance. A cursor records ingestion progress and says nothing about permissions ([ADR 0004](adr/0004-sync-cursors.md)).
 
 Only the reader endpoint returns content. A reader gets an excerpt only after the second permission check and the sharing rules ([ADR 0003](adr/0003-permission-and-revocation.md)). The connector and policy endpoints return IDs, statuses and the policy epoch; the rebuild endpoint returns the new generation and the state `building`.
 
@@ -80,7 +80,7 @@ A reader with objects in its query also gets the evidence one hop away in the ge
 
 ### Database privileges
 
-From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on any table or function; the database-level revoke is deployment step 1 ([operations](operations.md#deploy)), not a migration. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`, a snapshot's generation, state, cutoff and times) and a caller cannot choose them.
+From the `GRANT` statements of migrations 0001–0009. `PUBLIC` has nothing on any table or function; the database-level revoke is deployment step 1 ([operations](operations.md#deploy)), not a migration. "cols" means a column grant: columns left out are set by the database (IDs, `recorded_at`, `policy_epoch` of a revocation, outbox `state`, a snapshot's generation, state, cutoff and times) and a caller cannot choose them.
 
 | Table | `kb_api` | `kb_worker` | Guard beyond grants |
 |---|---|---|---|
@@ -99,7 +99,7 @@ From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on a
 | `evidence_basis` | SELECT, INSERT | — | no UPDATE, DELETE or TRUNCATE, owner included |
 | `claim_sets` | SELECT, INSERT (cols, not `recorded_at`) | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
 | `relation_candidates` | SELECT, INSERT (cols, not `candidate_pk`) | SELECT | no UPDATE or TRUNCATE; DELETE only once the evidence is revoked |
-| `sync_cursors` | SELECT, INSERT (`binding_id`, `repository_id`, `seq`, `position`), UPDATE (`seq`, `position`) | — | the first row has `seq` 1 and every update moves it by one, for every role; the ids never change; `updated_at` is the database clock's; `position` is 1 to 1,024 bytes; no DELETE or TRUNCATE, owner included |
+| `sync_cursors` | SELECT, INSERT (`binding_id`, `repository_id`, `seq`, `position`), UPDATE (`seq`, `position`) | — | the first row has `seq` 1 and every update moves it by one, for every role; the ids never change; `updated_at` is the database clock's; `position` is 1 to 1,024 bytes; no DELETE or TRUNCATE for any role, and only DDL (disabling the trigger) gets past that |
 
 | Function | Who may execute | What it does |
 |---|---|---|
@@ -112,7 +112,7 @@ From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on a
 
 ## 繁體中文
 
-以 migration 0001–0005（PR #47–#51 和 #54）的實作為準，資料流向見本頁最上方的圖。同步游標（migration 0009，#6）的部分另外說明。
+以 migration 0001–0009 的實作為準（最早的 PR 是 #47–#51 和 #54；migration 0009 的同步游標是 #6），資料流向見本頁最上方的圖。
 
 ### 誰呼叫什麼
 
@@ -130,7 +130,7 @@ From the `GRANT` statements of migrations 0001–0005. `PUBLIC` has nothing on a
 
 衍生證據（帶有 `derivation` 的項目）的敏感度不會低於它的任何一個基礎證據。實際生效的敏感度，也就是 `acl_state` 存的那個、每一次讀取和分享規則用的那個，是下面兩者中最嚴格的：項目自己記錄過的各級，以及基礎證據在整條衍生關係（不限層數）上各自生效的敏感度（`unknown` 和其他級別一樣，排在 `restricted` 那一級）。資料庫在寫入時就維護它：新增一條基礎關係時，衍生項目取基礎證據的級別；之後任何一個項目被收緊，同一個 transaction 裡就會推給所有由它衍生的項目。較寬鬆的檢查不會放寬任何東西，衍生項目也不會反過來收緊自己的基礎證據。所以連接器把 `restricted` 證據的摘要標成 `internal`，照樣拿不到摘錄；基礎證據事後被收緊，衍生證據的摘錄也立刻被擋下。撤銷基礎證據仍然會撤銷所有由它衍生的內容。只有敏感度會繼承，權限檢查的時間、`valid_to` 和 `expires_at` 不會。
 
-同步游標。每個 binding 在 `sync_cursors` 最多有一列：`seq` 是它前進過幾次，`position` 是 connector 自己決定、服務不解讀的文字，1 到 1,024 個位元組。匯入請求可以帶 `checkpoint: {after, advance_to?}`。服務在 repo 鎖之後、第一個項目之前，先鎖住這個 binding 的游標那一列；`after` 不等於那一列的 `seq`（沒有資料列算 0）時，回 `409 conflict`，不帶 `item`，什麼都不寫。有 `advance_to` 時，先寫項目，最後一個語句才把游標改成 `after + 1` 和那個 position，然後提交；游標寫入失敗，項目一起回滾，項目失敗，游標維持原樣。已撤銷的 binding 先回 `403`，不會去看游標。請求帶了 checkpoint，回應才會帶 `checkpoint: {seq, position?}`；`POST /v1/checkpoint` 回傳呼叫者自己的游標，第一次前進之前是 `seq` 0、沒有 position。游標只記匯入進度，和權限無關（[ADR 0004](adr/0004-sync-cursors.md#繁體中文)）。
+同步游標。每個 binding 在 `sync_cursors` 最多有一列：`seq` 是它前進過幾次，`position` 是 connector 自己決定、服務不解讀的文字，1 到 1,024 個位元組。匯入請求可以帶 `checkpoint: {after, advance_to?}`。服務在 repo 的共用鎖之後、第一個項目之前，先取這個 binding 的 advisory lock，再鎖住游標那一列（每個帶 checkpoint 的請求，只檢查柵欄的也一樣，都在這個鎖排隊）；`after` 不等於那一列的 `seq`（沒有資料列算 0）時，回 `409 conflict`，不帶 `item`，什麼都不寫。有 `advance_to` 時，先寫項目，最後一個語句才把游標改成 `after + 1` 和那個 position，然後提交；游標寫入失敗，項目一起回滾，項目失敗，游標維持原樣。已撤銷的 binding 先回 `403`，不會去看游標，`POST /v1/checkpoint` 也一樣。請求帶了 checkpoint，回應才會帶 `checkpoint: {seq, position?}`；`POST /v1/checkpoint` 回傳呼叫者自己的游標，第一次前進之前是 `seq` 0、沒有 position。游標只記匯入進度，和權限無關（[ADR 0004](adr/0004-sync-cursors.md#繁體中文)）。
 
 只有 reader 端點會回傳內容。reader 要通過第二次權限檢查和分享規則，才拿得到摘錄（[ADR 0003](adr/0003-permission-and-revocation.md#繁體中文)）。connector 和 policy 端點只回 ID、狀態和 policy epoch；重建端點只回新的世代編號和狀態 `building`。
 
@@ -142,7 +142,7 @@ reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的�
 
 ### 資料庫權限
 
-整理自 migration 0001–0005 的 `GRANT` 語句。`PUBLIC` 在資料表和函式上都沒有權限；資料庫層級的撤權是部署步驟 1 的工作（見[維運](operations.md#部署)），不在 migration 裡。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`、快照的世代編號、狀態、截止時間和各個時間），呼叫端不能自己指定。
+整理自 migration 0001–0009 的 `GRANT` 語句。`PUBLIC` 在資料表和函式上都沒有權限；資料庫層級的撤權是部署步驟 1 的工作（見[維運](operations.md#部署)），不在 migration 裡。「指定欄位」表示只授權部分欄位：沒列的欄位由資料庫填（ID、`recorded_at`、撤權的 `policy_epoch`、outbox 的 `state`、快照的世代編號、狀態、截止時間和各個時間），呼叫端不能自己指定。
 
 | 資料表 | `kb_api` | `kb_worker` | 權限以外的保護 |
 |---|---|---|---|
@@ -161,7 +161,7 @@ reader 查詢指定物件時，也會拿到它讀取的世代中相隔一步的�
 | `evidence_basis` | SELECT、INSERT | — | 不能 UPDATE、DELETE、TRUNCATE，owner 也一樣 |
 | `claim_sets` | SELECT、INSERT（指定欄位，不含 `recorded_at`） | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |
 | `relation_candidates` | SELECT、INSERT（指定欄位，不含 `candidate_pk`） | SELECT | 不能 UPDATE、TRUNCATE；證據撤銷後才能 DELETE |
-| `sync_cursors` | SELECT、INSERT（`binding_id`、`repository_id`、`seq`、`position`）、UPDATE（`seq`、`position`） | — | 第一列的 `seq` 是 1，之後每次更新都加一，任何角色都一樣；ID 不能改；`updated_at` 由資料庫時鐘填；`position` 是 1 到 1,024 個位元組；不能 DELETE、TRUNCATE，owner 也一樣 |
+| `sync_cursors` | SELECT、INSERT（`binding_id`、`repository_id`、`seq`、`position`）、UPDATE（`seq`、`position`） | — | 第一列的 `seq` 是 1，之後每次更新都加一，任何角色都一樣；ID 不能改；`updated_at` 由資料庫時鐘填；`position` 是 1 到 1,024 個位元組；任何角色都不能 DELETE、TRUNCATE，只有 DDL（停用 trigger）才能繞過 |
 
 | 函式 | 誰能執行 | 做什麼 |
 |---|---|---|

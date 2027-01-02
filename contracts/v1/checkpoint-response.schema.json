@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.knowledge-platform.example/v1/checkpoint-response.schema.json",
   "title": "CheckpointResponse",
-  "description": "The sync cursor of the connector's binding. seq 0 and no position: it was never advanced. A position is the text the connector last stored, returned unchanged.",
+  "description": "The sync cursor of the connector's binding. seq 0 and no position: it was never advanced. A position is the text the connector last stored, returned unchanged. A position is present exactly when seq is above 0.",
   "type": "object",
   "properties": {
     "schema": {
@@ -18,5 +18,27 @@
   "required": [
     "schema",
     "seq"
-  ]
+  ],
+  "if": {
+    "properties": {
+      "seq": {
+        "const": 0
+      }
+    },
+    "required": [
+      "seq"
+    ]
+  },
+  "then": {
+    "not": {
+      "required": [
+        "position"
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "position"
+    ]
+  }
 }

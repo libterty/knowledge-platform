@@ -1837,3 +1837,52 @@ fn a_checkpoint_conflict_is_a_conflict_without_an_item() {
     assert!(validator("error", &registry()).is_valid(&doc));
     assert!(decode::<ErrorResponse>(&doc).is_ok());
 }
+
+fn holder<'a>(doc: &'a mut Value, parent: &str) -> &'a mut Map<String, Value> {
+    if parent.is_empty() {
+        doc.as_object_mut().unwrap()
+    } else {
+        doc.pointer_mut(parent).unwrap().as_object_mut().unwrap()
+    }
+}
+
+/// A cursor has a position exactly when it has advanced: seq 0 and no position, or seq 1 or more
+/// and a position. The schema says it with if/then/else and Rust checks it, so both agree.
+#[test]
+fn a_cursor_has_a_position_exactly_when_its_seq_is_above_zero() {
+    let registry = registry();
+    for (file, parent) in [
+        ("ingest-response.checkpoint.json", "/checkpoint"),
+        ("checkpoint-response.json", ""),
+    ] {
+        let base = example(file);
+        let kind = kind_of(&base);
+        let schema = validator(&kind, &registry);
+        // seq above 0 with a position: as the example is. Without it: refused.
+        let mut without = base.clone();
+        holder(&mut without, parent).remove("position");
+        assert!(
+            !schema.is_valid(&without),
+            "schema {file}: seq > 0, no position"
+        );
+        assert!(
+            !rust_accepts(&kind, &without),
+            "Rust {file}: seq > 0, no position"
+        );
+        // seq 0 without a position: fine. With one: refused.
+        let mut never = without.clone();
+        holder(&mut never, parent).insert("seq".into(), json!(0));
+        assert!(schema.is_valid(&never), "schema {file}: seq 0");
+        assert!(rust_accepts(&kind, &never), "Rust {file}: seq 0");
+        let mut odd = base.clone();
+        holder(&mut odd, parent).insert("seq".into(), json!(0));
+        assert!(
+            !schema.is_valid(&odd),
+            "schema {file}: seq 0 with a position"
+        );
+        assert!(
+            !rust_accepts(&kind, &odd),
+            "Rust {file}: seq 0 with a position"
+        );
+    }
+}

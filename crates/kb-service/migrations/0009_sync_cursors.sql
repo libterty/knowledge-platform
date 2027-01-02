@@ -12,7 +12,7 @@
 -- advance that already happened fails the comparison instead of moving the cursor twice.
 --
 -- A binding with no row has never been advanced (seq 0). The first row has seq 1, and every update
--- moves seq by exactly one. The ids never change, a row is never deleted (restore and replay are
+-- moves seq by exactly one. The ids never change, a row is not deleted without DDL (restore and replay are
 -- documented in design-docs/operations.md), and the time of a change is the database clock's.
 -- A checkpoint records ingestion progress only: it says nothing about permissions.
 --
@@ -44,15 +44,15 @@ BEGIN
             IF TG_OP = 'INSERT' THEN
                 IF NEW.seq <> 1 THEN
                     RAISE EXCEPTION 'the first cursor of a binding has seq 1'
-                        USING ERRCODE = 'insufficient_privilege';
+                        USING ERRCODE = 'check_violation';
                 END IF;
             ELSIF NEW.binding_id IS DISTINCT FROM OLD.binding_id
                OR NEW.repository_id IS DISTINCT FROM OLD.repository_id THEN
                 RAISE EXCEPTION 'the binding of a cursor can not change'
-                    USING ERRCODE = 'insufficient_privilege';
+                    USING ERRCODE = 'check_violation';
             ELSIF NEW.seq <> OLD.seq + 1 THEN
                 RAISE EXCEPTION 'a cursor moves by one'
-                    USING ERRCODE = 'insufficient_privilege';
+                    USING ERRCODE = 'check_violation';
             END IF;
             NEW.updated_at := date_trunc('second', now());
             RETURN NEW;
@@ -65,8 +65,10 @@ BEGIN
         'FOR EACH ROW EXECUTE FUNCTION %I.sync_cursors_keep_order()',
         current_schema(), current_schema());
 
-    -- A cursor is never deleted, not even by the owner: dropping it would make a connector start
-    -- over and read the whole source again.
+    -- DELETE and TRUNCATE are refused for every role, and only DDL (disabling the trigger) gets
+    -- past it: deleting a cursor would make a connector start over and read the whole source again.
+    -- (A break of the numbering above raises check_violation, not a privilege error: it is a bad
+    -- value. The service never sends one, because its update is guarded by the row lock.)
     EXECUTE format(
         'CREATE TRIGGER keep_append_only BEFORE DELETE ON %I.sync_cursors '
         'FOR EACH ROW EXECUTE FUNCTION %I.keep_append_only()',

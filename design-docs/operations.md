@@ -52,7 +52,7 @@ The database holds source content (`evidence.body`), token hashes, the lineage a
 
 **Current state.** Not implemented. The ledger lives in the same database as the data and is part of every full backup. A plain restore of an older backup brings back evidence revoked since then, with its body, search entry, candidates and relations, and lowers each repository's `policy_epoch` and `last_generation`. A snapshot fenced or purged since the backup comes back in its older state, `ready` included. Migration 0003 records this as a known limit.
 
-**Sync cursors (pending owner sign-off; not decided).** `sync_cursors` is in the same database, so a restore rolls each cursor back to its state in the backup. The proposal: a connector reads its cursor (`POST /v1/checkpoint`), finds it older than it remembers, takes the service's value as the truth and reads the source again from that position. Its resent items are safe: an item with the same identity and digest is `unchanged`, claims that equal the newest claim set write nothing, and a permission recheck only tightens. The ledger is replayed first (the procedure below), so evidence of an object revoked since the backup is written revoked at once when it is sent again, and its content never comes back. A connector whose `after` is higher than the restored `seq` gets `409` once and then resumes from the value it reads. The alternative, keeping cursors out of the restore so that they keep their live value, would skip the pages whose items the restore lost, so it is not proposed. Whether cursors roll back with a restore is open on #6 until the owner signs off; do not treat this paragraph as a decision.
+**Sync cursors (pending owner sign-off; not decided).** `sync_cursors` is in the same database, so a restore rolls each cursor back to its state in the backup. The proposal: a connector reads its cursor (`POST /v1/checkpoint`), finds it older than it remembers, takes the service's value as the truth and reads the source again from that position. Its resent items are safe: an item with the same identity and digest is `unchanged`, claims that equal the newest claim set write nothing, and a permission recheck only tightens. The ledger is replayed first (the procedure below), so evidence of an object revoked since the backup is written revoked at once when it is sent again, and its content never comes back. A connector whose `after` is higher than the restored `seq` gets `409` once and then resumes from the value it reads. The alternative, keeping cursors out of the restore so that they keep their live value, would skip the pages whose items the restore lost, so it is not proposed. A restore also renumbers: the restored row may say `seq` 5 for one position while the live service had already issued `seq` 5 for another, so one `seq` can stand for two positions; a connector uses `seq` only as the fence of the row it reads now, never as the name of a position. Whether cursors roll back with a restore is open on #6 until the owner signs off; do not treat this paragraph as a decision.
 
 **Manual procedure until it is implemented** (not automated, not tested):
 
@@ -138,8 +138,8 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - Not measured: the cost of the newest-claim-set query of a build and of the neighbor query.
 - No connector exists, so a stale permission is denied but never rechecked live against a source.
 - There is no cache.
-- A request whose checkpoint only checks the fence (no `advance_to`) on a binding that has no cursor row yet takes no lock, because there is no row to lock, so it can pass while a first advance is in flight. An advance is always exact: the insert at the end of the transaction decides, and a loser is rolled back.
-- A revoked binding can still read its own cursor with `POST /v1/checkpoint`. It can no longer ingest, and the cursor is the connector's own progress, not content.
+- Every request that carries a checkpoint, a fence check too, takes a per-binding advisory lock (after the repository's shared lock, before the cursor row), so two such requests of one binding run one after the other for the length of a batch. Requests of other bindings, and requests without a checkpoint, do not wait for it. The insert of a first cursor row is a second line of defence behind it.
+- A revoked binding is refused `403` by `POST /v1/checkpoint` as by ingest: the position is written by the connector and may carry source information, and a revocation covers what is derived from the binding. Its cursor row stays.
 - `sync_cursors.updated_at` is the start of the transaction cut to the second, like the other times.
 - The append-only triggers stop accidents, not a table owner who disables them.
 - The lineage walk holds an exclusive lock per repository; its production cost is unmeasured.
@@ -195,7 +195,7 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 
 **目前狀況。** 還沒實作。撤權紀錄和資料在同一個資料庫，每次完整備份都會包含它。直接還原舊備份，會讓之後撤銷的證據連同內文、搜尋索引、候選邊和關係邊一起回來，各 repo 的 `policy_epoch` 和 `last_generation` 也會變小。備份之後才封存或清除的快照，會回到備份當時的狀態，可能又是 `ready`。migration 0003 已把這點列為已知限制。
 
-**同步游標（待 owner 簽核，尚未決定）。** `sync_cursors` 在同一個資料庫裡，還原會讓每個游標回到備份當時的狀態。提議的做法：connector 讀游標（`POST /v1/checkpoint`），發現比自己記得的舊，就以服務的值為準，從那個位置重新讀來源。它重送的項目是安全的：身分和摘要相同的項目是 `unchanged`，宣告和最新宣告集合相同就不寫，權限重新檢查只會收緊。撤權紀錄會先重播（見下面的程序），所以備份之後才撤銷的物件，再送來的證據一寫入就是已撤銷，內容不會回來。connector 的 `after` 比還原後的 `seq` 大時，會收到一次 `409`，之後從它讀到的值接續。另一種做法是讓游標不跟著還原、保留正式環境的值，但這會跳過還原時遺失項目的那幾頁，所以不提議採用。游標是否跟著還原倒退，在 owner 簽核之前都還在 #6 上待決定，不要把這一段當成已經決定。
+**同步游標（待 owner 簽核，尚未決定）。** `sync_cursors` 在同一個資料庫裡，還原會讓每個游標回到備份當時的狀態。提議的做法：connector 讀游標（`POST /v1/checkpoint`），發現比自己記得的舊，就以服務的值為準，從那個位置重新讀來源。它重送的項目是安全的：身分和摘要相同的項目是 `unchanged`，宣告和最新宣告集合相同就不寫，權限重新檢查只會收緊。撤權紀錄會先重播（見下面的程序），所以備份之後才撤銷的物件，再送來的證據一寫入就是已撤銷，內容不會回來。connector 的 `after` 比還原後的 `seq` 大時，會收到一次 `409`，之後從它讀到的值接續。另一種做法是讓游標不跟著還原、保留正式環境的值，但這會跳過還原時遺失項目的那幾頁，所以不提議採用。還原也會讓編號對不上：還原後的那一列可能把 `seq` 5 對到某個位置，而正式環境早已把 `seq` 5 發給另一個位置，所以同一個 `seq` 可能代表兩個位置；connector 只能把 `seq` 當成它當下讀到的那一列的柵欄，不能拿它當位置的名字。游標是否跟著還原倒退，在 owner 簽核之前都還在 #6 上待決定，不要把這一段當成已經決定。
 
 **實作前的手動程序**（沒有自動化，也沒有測試）：
 
@@ -281,8 +281,8 @@ WHERE repository_id = <repository_id> AND generation = <generation> AND state = 
 - 還沒量過：建置時找最新宣告集合的查詢，以及相鄰證據查詢的成本。
 - 還沒有 connector，權限過期時只會拒絕，不會即時向來源重新確認。
 - 沒有快取。
-- 游標那一列還不存在時，只檢查柵欄（沒有 `advance_to`）的請求沒有東西可鎖，第一次前進進行中時它可能通過。前進本身永遠是精確的：由交易最後的 insert 決定，輸的那個回滾。
-- 已撤銷的 binding 仍然可以用 `POST /v1/checkpoint` 讀自己的游標。它不能再匯入，而游標是 connector 自己的進度，不是內容。
+- 每個帶 checkpoint 的請求（只檢查柵欄的也一樣）都會取 binding 層級的 advisory lock（在 repo 的共用鎖之後、游標那一列之前），所以同一個 binding 的兩個這類請求會一個接一個執行，各等對方一個批次的時間。其他 binding 的請求，以及沒帶 checkpoint 的請求，都不用等它。第一列游標的 insert 是它後面的第二道防線。
+- 已撤銷的 binding 呼叫 `POST /v1/checkpoint` 會和匯入一樣回 `403`：position 是 connector 寫的，可能帶著來源資訊，而撤權涵蓋從這個 binding 衍生的內容。它的游標那一列仍然保留。
 - `sync_cursors.updated_at` 是交易開始的時間，取到秒，和其他時間一樣。
 - 只能新增的 trigger 防的是失誤，擋不住會停用 trigger 的資料表擁有者。
 - 尋找衍生證據時，每個 repo 會持有一個獨占鎖；正式環境的成本還沒量過。

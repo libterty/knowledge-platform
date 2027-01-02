@@ -82,13 +82,25 @@ pub async fn read_cursor(
     row.map(CursorRow::into_cursor).transpose()
 }
 
-/// Locks the row of the binding's cursor for the rest of the transaction and returns it; a binding
-/// with no row is [`Cursor::none_yet`], and there is nothing to lock. The caller has already
-/// checked the binding against its tenant.
+/// Serialises the requests that carry a checkpoint for this binding, then locks the cursor row and
+/// returns it. A binding with no row is [`Cursor::none_yet`].
+///
+/// The advisory lock comes first because a missing row has nothing to lock: without it a stale
+/// `after: 0` check could commit beside another writer's first advance. Its key space
+/// (`kb.cursor:`, and the schema, so two schemas of one database, as in the tests, do not wait for
+/// each other) is its own, apart from the repository's (`kb.revocation:`) and the claims'
+/// (`kb.claims:`). The order everywhere is the repository's shared lock, this lock, the row. Both
+/// statements are separate on purpose: the row is read after the wait, by a new snapshot, so it
+/// shows what the writer in front committed. The caller has already checked the binding against
+/// its tenant.
 pub(super) async fn lock_cursor(
     conn: &mut PgConnection,
     binding_id: i64,
 ) -> Result<Cursor, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('kb.cursor:' || current_schema() || ':' || $1::text, 0))")
+        .bind(binding_id)
+        .execute(&mut *conn)
+        .await?;
     let row: Option<CursorRow> =
         sqlx::query_as("SELECT seq, position FROM sync_cursors WHERE binding_id = $1 FOR UPDATE")
             .bind(binding_id)

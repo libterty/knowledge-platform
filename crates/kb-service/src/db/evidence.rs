@@ -336,7 +336,10 @@ async fn current_epoch(conn: &mut PgConnection, repository_id: i64) -> Result<i6
     )
 }
 
-async fn binding_is_revoked(conn: &mut PgConnection, binding_id: i64) -> Result<bool, WriteError> {
+pub(crate) async fn binding_is_revoked(
+    conn: &mut PgConnection,
+    binding_id: i64,
+) -> Result<bool, WriteError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM revocations WHERE binding_id = $1 AND target = 'binding')",
     )
