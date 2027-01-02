@@ -1,7 +1,9 @@
 //! Reads the tree of one commit into memory: `git ls-tree -r -z`, `git cat-file --batch-check` for
-//! the sizes of Rust files, then `git cat-file --batch` for their bytes.
+//! the sizes of Rust and JSON files, then `git cat-file --batch` for their bytes.
 //!
-//! Only regular blobs of Rust files that fit an item are read. Symlinks and submodules are never
+//! Only regular blobs of Rust and JSON files (`.rs`, `.json`) that fit an item are read. A JSON
+//! file is read because it may be a contract (`kb-graph` decides); the same caps and the same
+//! reader apply to both. Symlinks and submodules are never
 //! followed, only listed. Repository code is data here: nothing is built, run or checked out.
 //!
 //! A tree can list a huge number of entries from few objects (subtrees shared at each level), so
@@ -10,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use kb_contract::{CodeRevision, MAX_CONTENT_BYTES, Timestamp};
-use kb_graph::SourceFile;
+use kb_graph::{Language, SourceFile};
 
 use crate::error::Error;
 use crate::git::{Cap, Git, Output};
@@ -31,7 +33,7 @@ const TIME_RANGE: std::ops::RangeInclusive<i64> = -62_167_219_200..=253_402_300_
 /// What bounds a read.
 #[derive(Debug, Clone, Copy)]
 pub struct Caps {
-    /// Most bytes of Rust source held in memory.
+    /// Most bytes of Rust and JSON source held in memory.
     pub max_total_bytes: usize,
     /// Most entries the recursive listing may have.
     pub max_entries: usize,
@@ -42,13 +44,13 @@ pub struct Caps {
 pub struct Skipped {
     pub symlinks: Vec<String>,
     pub submodules: Vec<String>,
-    /// Rust files over [`MAX_CONTENT_BYTES`].
+    /// Rust and JSON files over [`MAX_CONTENT_BYTES`].
     pub too_large: Vec<String>,
-    /// Rust files that are not UTF-8 text: an item's content is a string.
+    /// Rust and JSON files that are not UTF-8 text: an item's content is a string.
     pub not_utf8: Vec<String>,
     /// Entries whose path is not UTF-8. A path cannot be a JSON string or a node id.
     pub path_not_utf8: usize,
-    /// Regular files that are not Rust. No other language is built yet.
+    /// Regular files that are neither Rust nor JSON. No other language is built yet.
     pub other_language: usize,
 }
 
@@ -57,7 +59,7 @@ pub struct Commit {
     pub revision: CodeRevision,
     /// Committer time, used as `valid_from`.
     pub time: Timestamp,
-    /// Rust files by path, in git's order.
+    /// Rust and JSON files by path, in git's order.
     pub files: Vec<SourceFile>,
     /// Object id of every regular file by path, whatever its language or size. Lets a caller
     /// tell which files differ between two commits without reading them.
@@ -97,7 +99,7 @@ pub struct Listing {
     /// Symlinks, submodules and entries whose path is not UTF-8, by path: `<mode> <oid>`.
     pub others: BTreeMap<String, String>,
     pub skipped: Skipped,
-    /// Regular Rust files, not yet sized or read.
+    /// Regular Rust and JSON files, not yet sized or read.
     candidates: Vec<Entry>,
 }
 
@@ -226,7 +228,7 @@ fn is_unsafe_path(path: &str) -> bool {
         .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
 }
 
-/// Sorts every `ls-tree` entry into skipped or candidate (a regular Rust file). The line is
+/// Sorts every `ls-tree` entry into skipped or candidate (a regular Rust or JSON file). The line is
 /// `<mode> SP <type> SP <oid> TAB <path>`.
 fn classify(
     listing: &[u8],
@@ -277,7 +279,7 @@ fn classify(
     Ok(candidates)
 }
 
-/// Files an entry under skipped, or returns it when it is a regular Rust file to read.
+/// Files an entry under skipped, or returns it when it is a regular Rust or JSON file to read.
 fn sort_entry(
     (kind, mode, oid, path): (&str, &str, &str, &str),
     at: &str,
@@ -294,7 +296,7 @@ fn sort_entry(
             index.others.insert(path.to_owned(), link);
             skipped.symlinks.push(path.to_owned());
         }
-        ("blob", _) if mode.starts_with("100") && path.ends_with(".rs") => {
+        ("blob", _) if mode.starts_with("100") && Language::of(path).is_some() => {
             return Ok(Some(Entry {
                 oid: oid.to_owned(),
                 path: path.to_owned(),
@@ -356,7 +358,7 @@ fn check_sizes(
         if total > max_total_bytes {
             return Err(Error::new(
                 at,
-                format!("the Rust files total over {max_total_bytes} bytes, the limit"),
+                format!("the Rust and JSON files total over {max_total_bytes} bytes, the limit"),
             ));
         }
     }

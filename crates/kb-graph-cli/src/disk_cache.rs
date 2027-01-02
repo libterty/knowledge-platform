@@ -342,12 +342,9 @@ impl Session {
     ) {
         let mut seen = HashSet::new();
         for file in files {
-            let key = CacheKey::new(
-                &file.bytes,
-                &config.grammar_version,
-                config.config_version,
-                config.limits.max_depth,
-            );
+            let Some(key) = CacheKey::of_file(file, config) else {
+                continue;
+            };
             if !seen.insert(key.clone()) {
                 continue;
             }

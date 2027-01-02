@@ -33,6 +33,8 @@ pub enum ParseFailure {
     Syntax,
     TooDeep,
     Timeout,
+    /// A JSON file that is not one valid JSON document (or nests deeper than JSON parsers allow).
+    InvalidJson,
     Panic,
     /// The path appears twice in the tree.
     DuplicatePath,
@@ -47,6 +49,7 @@ impl ParseFailure {
             Self::Syntax => "syntax",
             Self::TooDeep => "too_deep",
             Self::Timeout => "timeout",
+            Self::InvalidJson => "invalid_json",
             Self::Panic => "panic",
             Self::DuplicatePath => "duplicate_path",
         }

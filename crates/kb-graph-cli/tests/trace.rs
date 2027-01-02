@@ -587,3 +587,63 @@ fn a_changed_publisher_lists_its_subscribers_as_inferred_consumers() {
     let again = fixture.binary(&base, &head).output().expect("kb-graph");
     assert_eq!(out.stdout, again.stdout);
 }
+
+#[test]
+fn a_changed_contract_file_lists_the_code_that_names_it() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "src/lib.rs",
+        "pub fn load() {\n    read(\"schemas/order.schema.json\");\n}\n",
+    );
+    fixture.write(
+        "schemas/order.schema.json",
+        "{\n  \"type\": \"object\"\n}\n",
+    );
+    fixture.write(
+        "schemas/parent.schema.json",
+        "{\n  \"$ref\": \"order.schema.json\"\n}\n",
+    );
+    fixture.write("data/plain.json", "{\"a\": 1}\n");
+    let base = fixture.commit();
+    fixture.write("schemas/order.schema.json", "{\n  \"type\": \"array\"\n}\n");
+    fixture.write("data/plain.json", "{\"a\": 2}\n");
+    let head = fixture.commit();
+    let out = fixture.binary(&base, &head).output().expect("kb-graph");
+    let trace = json(&out);
+    let contracts = trace["changed_contracts"].as_array().expect("array");
+    assert_eq!(contracts.len(), 1, "{trace}");
+    let order = &contracts[0];
+    assert_eq!(order["path"], "schemas/order.schema.json");
+    assert_eq!(order["contract"], "contract:schemas/order.schema.json");
+    assert_eq!(
+        consumers(order, "consumers"),
+        [
+            "1 contract:schemas/parent.schema.json schemas/parent.schema.json:2",
+            "1 src/lib.rs::load src/lib.rs:2",
+        ]
+    );
+    assert_eq!(order["consumers"][1]["resolution"], "inferred");
+    assert_eq!(order["consumers"][1]["relation"], "references");
+    // Plain JSON that changed is data we read: no gap.
+    assert!(
+        trace["unanalyzed"].as_array().expect("array").is_empty(),
+        "{trace}"
+    );
+    let again = fixture.binary(&base, &head).output().expect("kb-graph");
+    assert_eq!(out.stdout, again.stdout);
+}
+
+#[test]
+fn a_contract_that_is_over_the_content_limit_is_a_gap() {
+    let fixture = Fixture::new();
+    fixture.write("src/lib.rs", "pub fn f() {}\n");
+    fixture.write("schemas/a.schema.json", "{}\n");
+    let base = fixture.commit();
+    let big = format!("{{\"pad\": \"{}\"}}\n", "x".repeat(600 * 1024));
+    fixture.write("schemas/a.schema.json", &big);
+    let head = fixture.commit();
+    let trace = json(&fixture.binary(&base, &head).output().expect("kb-graph"));
+    let gaps = trace["unanalyzed"].as_array().expect("array");
+    assert_eq!(gaps.len(), 1, "{trace}");
+    assert_eq!(gaps[0]["path"], "schemas/a.schema.json");
+}

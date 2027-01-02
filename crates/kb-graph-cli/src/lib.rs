@@ -38,7 +38,7 @@ pub struct Options {
     pub out_dir: PathBuf,
     pub meta: Meta,
     pub limits: BatchLimits,
-    /// Most bytes of Rust source one run reads into memory. Above it the run fails before
+    /// Most bytes of Rust and JSON source one run reads into memory. Above it the run fails before
     /// reading any blob. See [`DEFAULT_MAX_TOTAL_BYTES`].
     pub max_total_bytes: usize,
     /// Most entries the commit's recursive tree listing may have. See
@@ -131,12 +131,7 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     let items = batch::items(&source.files, &build, &revision, commit.time, &options.meta)?;
     let claims = build.claims.values().map(Vec::len).sum();
     let count = items.len();
-    let withheld = source
-        .files
-        .iter()
-        .filter(|file| !build.claims.contains_key(&file.path))
-        .map(|file| file.path.clone())
-        .collect();
+    let withheld = withheld(&source.files, &build);
     let batches = batch::split(items, options.limits)?;
     let files = output::write(&options.out_dir, &batches)?;
     Ok(Summary {
@@ -150,6 +145,22 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
         update,
         cache,
     })
+}
+
+/// Files read but given no item, because they gave no claims (parse error or overflow). Plain
+/// JSON is valid data that is no contract: read, and nothing to keep or to retract.
+fn withheld(files: &[kb_graph::SourceFile], build: &Build) -> Vec<String> {
+    let plain = &build.report.not_contracts;
+    files
+        .iter()
+        .filter(|file| !build.claims.contains_key(&file.path))
+        .filter(|file| {
+            plain
+                .binary_search_by(|p| p.as_str().cmp(&file.path))
+                .is_err()
+        })
+        .map(|file| file.path.clone())
+        .collect()
 }
 
 /// Everything that can be refused before the repository is touched. Returns the commit.

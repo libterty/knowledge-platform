@@ -16,7 +16,9 @@
 
 use crate::bindings::{Bindings, identifiers};
 use crate::event::{dynamic_is_unknown, literal_name, role_of};
-use crate::facts::{Call, Callee, DefKind, EventSite, FileFacts, Lines, Origin, Use, unraw};
+use crate::facts::{
+    Call, Callee, DefKind, EventSite, FileFacts, Lines, Literal, Origin, Use, unraw,
+};
 use crate::parse::{Limits, ParseFailure, parse_rust};
 use crate::use_tree::{expand_use, segments};
 use std::num::NonZeroU32;
@@ -167,6 +169,7 @@ impl Walker<'_> {
     /// The arguments of a macro are token trees: any identifier in them may bind or use a name,
     /// and outside a function the macro may define items in this scope.
     fn macro_call(&mut self, node: Node, ctx: usize) {
+        self.include_literal(node, ctx);
         let key = self.fn_key(ctx);
         if key.is_none() {
             self.facts.macro_scopes.push(self.ctx(ctx).scope);
@@ -180,6 +183,51 @@ impl Walker<'_> {
             .is_some_and(|p| matches!(p.kind(), "expression_statement" | "block"));
         if let (Some(id), true) = (key, as_statement) {
             self.bindings.glob(id);
+        }
+    }
+
+    /// A whole plain string literal, which may name a contract. `include` marks the argument of
+    /// `include_str!` or `include_bytes!`. Any other node gives nothing, and the attributes are
+    /// never read for literals (`#[doc = ".."]`, `#[cfg(feature = "..")]` are text for the
+    /// compiler, not names): the caller skips their children.
+    fn literal(&mut self, node: Node, ctx: usize, include: bool) {
+        if !matches!(node.kind(), "string_literal" | "raw_string_literal") {
+            return;
+        }
+        let Some(text) = literal_name(node.utf8_text(self.src).unwrap_or_default()) else {
+            return;
+        };
+        let caller = self.ctxs.get(ctx).and_then(|c| c.caller.clone());
+        self.facts.literals.push(Literal {
+            text: text.to_owned(),
+            caller,
+            include,
+            lines: lines_of(node),
+        });
+    }
+
+    /// The only literal of an `include_str!` or `include_bytes!` is a path to a file. No other
+    /// macro gives a literal: its arguments are token trees we do not read.
+    fn include_literal(&mut self, node: Node, ctx: usize) {
+        let named = node
+            .child_by_field_name("macro")
+            .map(|name| self.text(name).rsplit("::").next().unwrap_or_default());
+        if !matches!(named, Some("include_str" | "include_bytes")) {
+            return;
+        }
+        let mut cursor = node.walk();
+        let Some(tokens) = node
+            .children(&mut cursor)
+            .find(|c| c.kind() == "token_tree")
+        else {
+            return;
+        };
+        let mut inner = tokens.walk();
+        let mut args = tokens
+            .named_children(&mut inner)
+            .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"));
+        if let (Some(only), None) = (args.next(), args.next()) {
+            self.literal(only, ctx, true);
         }
     }
 
@@ -202,12 +250,7 @@ impl Walker<'_> {
                 Some(self.impl_block(node, ctx))
             }
             "mod_item" => Some(self.module(node, ctx)),
-            "struct_item" | "enum_item" => {
-                self.define(node, ctx, DefKind::Type);
-                self.bind_item(node, ctx);
-                Some(ctx)
-            }
-            "union_item" | "type_item" => {
+            "struct_item" | "enum_item" | "union_item" | "type_item" => {
                 self.define(node, ctx, DefKind::Type);
                 self.bind_item(node, ctx);
                 Some(ctx)
@@ -231,6 +274,10 @@ impl Walker<'_> {
             }
             "macro_invocation" => {
                 self.macro_call(node, ctx);
+                None
+            }
+            "attribute_item" | "inner_attribute_item" | "string_literal" | "raw_string_literal" => {
+                self.literal(node, ctx, false);
                 None
             }
             _ => Some(ctx),
