@@ -20,6 +20,7 @@ const REV2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 fn tree_at(revision: &str, files: &[(&str, &str)]) -> Tree {
     Tree {
         revision: CodeRevision::parse(revision).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {

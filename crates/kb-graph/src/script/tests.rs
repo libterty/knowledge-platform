@@ -89,7 +89,7 @@ fn imports_and_exports_are_listed_by_what_they_bind() {
                 ImportBinding::Namespace { local: "n".into() }
             ),
             ("./z".to_owned(), ImportBinding::Nothing),
-            ("./t".to_owned(), named("T", "T")),
+            ("./t".to_owned(), ImportBinding::Nothing),
             ("./w".to_owned(), ImportBinding::Nothing),
             ("./v".to_owned(), ImportBinding::Nothing),
             ("./r".to_owned(), ImportBinding::Nothing),

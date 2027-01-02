@@ -351,9 +351,23 @@ impl<'a> View<'a> {
             .find(|candidate| self.build.claims.contains_key(candidate))
     }
 
-    /// Unresolved calls whose target ends in `name`, in a fixed order. Never followed further.
-    pub(super) fn possible_calls(&self, name: &str) -> &[&'a RelationClaim] {
-        self.unknown_by_name.get(name).map_or(&[], Vec::as_slice)
+    /// Unresolved calls whose target ends in `name`, in a fixed order, from a file of the same
+    /// language family as `path` (Rust, or JavaScript and TypeScript): a method name says nothing
+    /// about a call across languages. Never followed further.
+    pub(super) fn possible_calls<'s>(
+        &'s self,
+        name: &str,
+        path: &'s str,
+    ) -> impl Iterator<Item = &'s &'a RelationClaim> + 's {
+        let script = is_script_path(path);
+        self.unknown_by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(move |claim| {
+                let from = claim.location.as_ref().map(|l| l.path.as_str());
+                from.is_some_and(|p| is_script_path(p) == script)
+            })
     }
 
     pub(super) fn possible_of(&self, claim: &RelationClaim) -> Option<Possible> {
@@ -399,6 +413,11 @@ impl<'a> View<'a> {
             touched_by_diff: self.touched(at.path.as_str(), range),
         })
     }
+}
+
+/// Whether `path` is a JavaScript or TypeScript file.
+fn is_script_path(path: &str) -> bool {
+    crate::Language::of(path).is_some_and(crate::Language::is_script)
 }
 
 /// `x.test.ts`, `x.spec.js`: a test file by the name the common runners look for.

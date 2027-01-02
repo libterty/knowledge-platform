@@ -17,7 +17,7 @@
 //! unknown, as in Rust.
 
 use super::Facts;
-use super::contract::{dir_of, resolve};
+use super::contract::{dir_of, fold};
 use crate::claim::{Target, make_claim, node_ref, rule, sort_key};
 use crate::facts::{
     Callee, DefKind, EventRole, FileFacts, ImportBinding, Lines, Origin, ScriptFacts,
@@ -140,7 +140,7 @@ impl<'a> Scripts<'a> {
         if !relative {
             return Module::External;
         }
-        let Some(base) = resolve(dir_of(from), spec) else {
+        let Some(base) = fold(dir_of(from), spec) else {
             return Module::Missing;
         };
         // A specifier that names a directory only ever leads to its `index`.
@@ -158,7 +158,13 @@ impl<'a> Scripts<'a> {
                 }
             }
         }
-        candidates.extend(EXTENSIONS.iter().map(|ext| format!("{base}/index.{ext}")));
+        // A directory specifier may be the repository root, whose path is empty.
+        let prefix = if base.is_empty() {
+            String::new()
+        } else {
+            format!("{base}/")
+        };
+        candidates.extend(EXTENSIONS.iter().map(|ext| format!("{prefix}index.{ext}")));
         // A file that was refused or skipped still is the file: it makes the specifier ambiguous.
         let mut found: Vec<&str> = candidates
             .iter()

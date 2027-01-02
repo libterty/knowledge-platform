@@ -69,7 +69,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Bump when the facts or the linking rules change, so no older cache entry is reused.
-pub const CONFIG_VERSION: u32 = 17;
+pub const CONFIG_VERSION: u32 = 18;
 
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -80,6 +80,10 @@ pub struct SourceFile {
 #[derive(Debug, Clone)]
 pub struct Tree {
     pub revision: CodeRevision,
+    /// Paths of files the tree has but the caller did not give (too large, not UTF-8 text, a
+    /// symlink). Only their names count: a script specifier that one of them could be is unknown,
+    /// never another file.
+    pub unread: Vec<String>,
     pub files: Vec<SourceFile>,
 }
 
@@ -225,6 +229,7 @@ fn script_paths(tree: &Tree) -> BTreeSet<String> {
         .iter()
         .filter(|f| Language::of(&f.path).is_some_and(Language::is_script))
         .map(|f| f.path.clone())
+        .chain(tree.unread.iter().cloned())
         .collect()
 }
 

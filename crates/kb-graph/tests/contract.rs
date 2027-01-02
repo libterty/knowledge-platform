@@ -17,6 +17,7 @@ const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn tree_of(files: &[(&str, &str)]) -> Tree {
     Tree {
         revision: CodeRevision::parse(REV).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {

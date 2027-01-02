@@ -136,10 +136,12 @@ pub fn run_trace(options: &TraceOptions) -> Result<Trace, Error> {
     let (base_tree, head_tree) = (
         Tree {
             revision: base_rev,
+            unread: base.skipped.unread_scripts(),
             files: base.files,
         },
         Tree {
             revision: head_rev,
+            unread: head.skipped.unread_scripts(),
             files: head.files,
         },
     );

@@ -126,6 +126,7 @@ pub fn run(options: &Options) -> Result<Summary, Error> {
     )?;
     let source = kb_graph::Tree {
         revision: revision.clone(),
+        unread: commit.skipped.unread_scripts(),
         files: commit.files,
     };
     let (build, cache) = build_reusing(&source, &update, options)?;

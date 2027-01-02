@@ -19,6 +19,7 @@ const REV2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 fn tree_at(revision: &str, files: &[(&str, &str)]) -> Tree {
     Tree {
         revision: CodeRevision::parse(revision).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {
@@ -790,6 +791,78 @@ fn a_long_var_of_arrow_functions_is_read_in_linear_time() {
     );
     // Over the claim cap, so it is a gap; what matters is that every declarator was read.
     assert_eq!(built.report.overflow, ["min.js"]);
+}
+
+#[test]
+fn a_directory_specifier_can_reach_an_index_at_the_repository_root() {
+    let built = run(&[
+        (
+            "src/main.ts",
+            "import { f } from '..';\nimport { g } from '../';\nf();\n",
+        ),
+        ("index.ts", "export function f() {}\n"),
+    ]);
+    assert_eq!(
+        claims(&built, "src/main.ts", &["imports"]),
+        [
+            "imports file:src/main.ts -> module:index.ts Resolved 1-1",
+            "imports file:src/main.ts -> module:index.ts Resolved 2-2",
+        ]
+    );
+    assert_eq!(
+        calls(&built, "src/main.ts"),
+        ["calls file:src/main.ts -> symbol:index.ts::f Resolved 3-3"]
+    );
+    // From a file at the root, `.` is the root too.
+    let at_root = run(&[
+        ("main.ts", "import { f } from '.';\n"),
+        ("index.ts", "export function f() {}\n"),
+    ]);
+    assert_eq!(
+        claims(&at_root, "main.ts", &["imports"]),
+        ["imports file:main.ts -> module:index.ts Resolved 1-1"]
+    );
+}
+
+#[test]
+fn type_only_imports_and_exports_bind_and_offer_nothing() {
+    let lib = "export function a() {}\nexport function b() {}\nexport function c() {}\nexport function d() {}\nfunction e() {}\nfunction h() {}\nexport type { e };\nexport { type h };\nexport { type h as i };\n";
+    let app = "import type { a } from './lib';\nimport { type b, c } from './lib';\nimport type d from './lib';\nimport { e } from './lib';\nimport { h, i } from './lib';\na(); b(); c(); d(); e(); h(); i();\n";
+    let built = run(&[("lib.ts", lib), ("app.ts", app)]);
+    assert_eq!(
+        calls(&built, "app.ts"),
+        [
+            "calls file:app.ts -> name:a Unknown 6-6",
+            "calls file:app.ts -> name:b Unknown 6-6",
+            "calls file:app.ts -> name:d Unknown 6-6",
+            "calls file:app.ts -> name:e Unknown 6-6",
+            "calls file:app.ts -> name:h Unknown 6-6",
+            "calls file:app.ts -> name:i Unknown 6-6",
+            "calls file:app.ts -> symbol:lib.ts::c Resolved 6-6",
+        ]
+    );
+    // Each is still a dependency on the module.
+    assert_eq!(claims(&built, "app.ts", &["imports"]).len(), 5);
+}
+
+#[test]
+fn a_script_that_the_caller_did_not_give_still_blocks_the_specifier() {
+    let mut tree = tree_at(
+        REV,
+        &[
+            ("lib/api/index.ts", "export function f() {}\n"),
+            ("lib/use.ts", "import { f } from './api';\nf();\n"),
+        ],
+    );
+    let given = build(&tree, &Config::default(), &mut ParseCache::default());
+    assert!(calls(&given, "lib/use.ts")[0].contains("Resolved"));
+    tree.unread = vec!["lib/api.js".to_owned()];
+    let blocked = build(&tree, &Config::default(), &mut ParseCache::default());
+    assert_eq!(
+        claims(&blocked, "lib/use.ts", &["imports"]),
+        ["imports file:lib/use.ts -> name:./api Unknown 1-1"]
+    );
+    no_resolved_call(&blocked, "lib/use.ts");
 }
 
 #[test]

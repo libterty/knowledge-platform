@@ -61,6 +61,23 @@ pub struct Skipped {
     pub other_language: usize,
 }
 
+impl Skipped {
+    /// The JavaScript and TypeScript paths the tree has and the build was not given: the builder
+    /// must know they exist, or a specifier could fall through to another file.
+    #[must_use]
+    pub fn unread_scripts(&self) -> Vec<String> {
+        let all = self
+            .symlinks
+            .iter()
+            .chain(&self.submodules)
+            .chain(&self.too_large)
+            .chain(&self.not_utf8);
+        all.filter(|p| Language::of(p).is_some_and(Language::is_script))
+            .cloned()
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub struct Commit {
     pub revision: CodeRevision,

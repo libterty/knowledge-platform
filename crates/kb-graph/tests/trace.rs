@@ -22,6 +22,7 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 fn tree(revision: &str, files: Files) -> Tree {
     Tree {
         revision: CodeRevision::parse(revision).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {
@@ -735,6 +736,49 @@ fn many_call_sites_of_one_popular_event_stay_within_the_budget() {
         create.consumers,
         symbol(&again, "src/pubs.rs::create").consumers
     );
+}
+
+#[test]
+fn possible_consumers_by_name_stay_inside_one_language_family() {
+    let rust_lib = "pub fn map() {\n    let a = 1;\n}\n";
+    let rust_lib_base = "pub fn map() {\n}\n";
+    let rust_user = "pub fn go(x: X) {\n    x.map();\n}\n";
+    let ts_user = "export function go(arr: number[]) {\n  arr.map(f);\n}\n";
+    let ts_lib = "export function map() {\n  return 1;\n}\n";
+    let ts_lib_base = "export function map() {\n}\n";
+    let paths = |trace: &Trace, id: &str| -> Vec<String> {
+        symbol(trace, id)
+            .possible
+            .iter()
+            .map(|p| p.path.clone())
+            .collect()
+    };
+    let rust_change = run(
+        &[
+            ("src/lib.rs", rust_lib_base),
+            ("src/user.rs", rust_user),
+            ("web/user.ts", ts_user),
+        ],
+        &[
+            ("src/lib.rs", rust_lib),
+            ("src/user.rs", rust_user),
+            ("web/user.ts", ts_user),
+        ],
+    );
+    assert_eq!(paths(&rust_change, "src/lib.rs::map"), ["src/user.rs"]);
+    let ts_change = run(
+        &[
+            ("web/lib.ts", ts_lib_base),
+            ("src/user.rs", rust_user),
+            ("web/user.ts", ts_user),
+        ],
+        &[
+            ("web/lib.ts", ts_lib),
+            ("src/user.rs", rust_user),
+            ("web/user.ts", ts_user),
+        ],
+    );
+    assert_eq!(paths(&ts_change, "web/lib.ts::map"), ["web/user.ts"]);
 }
 
 const WEB_SUB: &str = "export function wire(bus: Bus) {\n  bus.on('order.created', () => {});\n}\n";

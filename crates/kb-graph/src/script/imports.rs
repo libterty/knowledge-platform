@@ -5,6 +5,12 @@ use crate::event::script_literal_name;
 use crate::facts::{Export, Import, ImportBinding};
 use tree_sitter::Node;
 
+/// `import type`, `{ type X }`, `export type`: a name that only exists for the type checker.
+fn is_type_only(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|c| c.kind() == "type")
+}
+
 impl Walker<'_> {
     /// The specifier of a module when it is a plain string.
     fn spec(&self, node: Node) -> Option<String> {
@@ -52,7 +58,7 @@ impl Walker<'_> {
         let mut cursor = named.walk();
         named
             .named_children(&mut cursor)
-            .filter(|s| s.kind() == "import_specifier")
+            .filter(|s| s.kind() == "import_specifier" && !is_type_only(*s))
             .filter_map(|s| {
                 let name = self.identifier_text(s.child_by_field_name("name"))?;
                 let local = match s.child_by_field_name("alias") {
@@ -71,10 +77,12 @@ impl Walker<'_> {
         else {
             return;
         };
+        // A type-only import is a dependency that binds nothing at run time.
+        let type_only = is_type_only(node);
         let mut cursor = node.walk();
         let mut bindings: Vec<ImportBinding> = node
             .named_children(&mut cursor)
-            .filter(|c| c.kind() == "import_clause")
+            .filter(|c| c.kind() == "import_clause" && !type_only)
             .flat_map(|clause| self.clause_bindings(clause))
             .collect();
         if bindings.is_empty() {
@@ -148,7 +156,7 @@ impl Walker<'_> {
         let mut cursor = clause.walk();
         for specifier in clause
             .named_children(&mut cursor)
-            .filter(|s| s.kind() == "export_specifier")
+            .filter(|s| s.kind() == "export_specifier" && !is_type_only(*s))
         {
             let local = self.identifier_text(specifier.child_by_field_name("name"));
             let exported = match specifier.child_by_field_name("alias") {
@@ -168,6 +176,9 @@ impl Walker<'_> {
             if let Some(spec) = self.spec(source) {
                 self.add_import(&spec, ImportBinding::Nothing, node);
             }
+            return;
+        }
+        if is_type_only(node) {
             return;
         }
         let mut cursor = node.walk();

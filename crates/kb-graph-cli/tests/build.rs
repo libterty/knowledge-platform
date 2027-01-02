@@ -187,6 +187,7 @@ fn batches_validate_and_claims_equal_the_in_memory_build() {
 
     let tree = kb_graph::Tree {
         revision: CodeRevision::parse(&sha).expect("sha"),
+        unread: Vec::new(),
         files: vec![
             kb_graph::SourceFile {
                 path: "src/lib.rs".into(),
@@ -380,6 +381,35 @@ fn large_and_non_utf8_rust_files_are_skipped_and_reported() {
     assert_eq!(names(&summary.skipped.too_large), ["big.rs"]);
     assert_eq!(names(&summary.skipped.not_utf8), ["bin.rs"]);
     assert_eq!(summary.items, 2);
+}
+
+#[test]
+fn a_script_the_reader_dropped_still_blocks_the_specifier_from_reaching_another_file() {
+    let fixture = Fixture::new();
+    // `./api` could be the large api.js (dropped) or api/index.ts: which one is unknown.
+    fixture.write(
+        "lib/api.js",
+        "// x\n".repeat(MAX_CONTENT_BYTES / 4).as_bytes(),
+    );
+    fixture.write("lib/api/index.ts", b"export function f() {}\n");
+    fixture.write("lib/use.ts", b"import { f } from './api';\nf();\n");
+    let sha = fixture.commit();
+    let summary = run(&fixture.options(&sha, "out")).expect("run");
+    assert_eq!(names(&summary.skipped.too_large), ["lib/api.js"]);
+    let text = String::from_utf8(
+        summary
+            .files
+            .iter()
+            .flat_map(|p| std::fs::read(p).expect("read"))
+            .collect(),
+    )
+    .expect("utf8");
+    assert!(text.contains("lib/use.ts"), "the importer is in the output");
+    assert!(
+        text.contains("\"to\":{\"kind\":\"name\",\"id\":\"./api\"}"),
+        "{text}"
+    );
+    assert!(!text.contains("\"kind\":\"module\""), "{text}");
 }
 
 #[test]
