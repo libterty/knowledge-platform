@@ -21,12 +21,17 @@ pub(super) struct Contracts<'a> {
     by_id: BTreeMap<&'a str, Vec<&'a str>>,
 }
 
-fn dir_of(path: &str) -> &str {
+pub(super) fn dir_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// `rel` against `dir`, with `.` and `..` folded. `None` when it is absolute or leaves the tree.
-fn resolve(dir: &str, rel: &str) -> Option<String> {
+pub(super) fn resolve(dir: &str, rel: &str) -> Option<String> {
+    fold(dir, rel).filter(|path| !path.is_empty())
+}
+
+/// Like [`resolve`], but the repository root is the empty path.
+pub(super) fn fold(dir: &str, rel: &str) -> Option<String> {
     if rel.is_empty() || rel.starts_with('/') {
         return None;
     }
@@ -40,7 +45,7 @@ fn resolve(dir: &str, rel: &str) -> Option<String> {
             other => parts.push(other),
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts.join("/"))
 }
 
 /// `scheme:` in front, as in `https://..` or `urn:..`.

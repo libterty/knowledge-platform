@@ -267,14 +267,17 @@ impl<'a> View<'a> {
         self.ranges(path).iter().any(|r| r.overlaps(range))
     }
 
-    /// Test code by path (a `tests` directory, a file named `tests.rs`) or by lines (inside a
-    /// `#[test]` or `#[cfg(test)]` item).
+    /// Test code by path (a `tests` or `__tests__` directory, a file named `tests.rs`, a script
+    /// named `x.test.ts` or `x.spec.js`) or by lines (inside a `#[test]` or `#[cfg(test)]` item,
+    /// or a `describe`, `it` or `test` block at the top of a script).
     pub(super) fn is_test(&self, path: &str, range: LineRange) -> bool {
         let mut parts = path.split('/');
         let file = parts.next_back().unwrap_or_default();
-        let in_dir = parts.any(|part| part == "tests");
+        let script = crate::Language::of(file).is_some_and(crate::Language::is_script);
+        let in_dir = parts.any(|part| part == "tests" || (script && part == "__tests__"));
         in_dir
             || file == "tests.rs"
+            || is_script_test_name(file)
             || self
                 .build
                 .shapes
@@ -348,9 +351,23 @@ impl<'a> View<'a> {
             .find(|candidate| self.build.claims.contains_key(candidate))
     }
 
-    /// Unresolved calls whose target ends in `name`, in a fixed order. Never followed further.
-    pub(super) fn possible_calls(&self, name: &str) -> &[&'a RelationClaim] {
-        self.unknown_by_name.get(name).map_or(&[], Vec::as_slice)
+    /// Unresolved calls whose target ends in `name`, in a fixed order, from a file of the same
+    /// language family as `path` (Rust, or JavaScript and TypeScript): a method name says nothing
+    /// about a call across languages. Never followed further.
+    pub(super) fn possible_calls<'s>(
+        &'s self,
+        name: &str,
+        path: &'s str,
+    ) -> impl Iterator<Item = &'s &'a RelationClaim> + 's {
+        let script = is_script_path(path);
+        self.unknown_by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(move |claim| {
+                let from = claim.location.as_ref().map(|l| l.path.as_str());
+                from.is_some_and(|p| is_script_path(p) == script)
+            })
     }
 
     pub(super) fn possible_of(&self, claim: &RelationClaim) -> Option<Possible> {
@@ -396,4 +413,19 @@ impl<'a> View<'a> {
             touched_by_diff: self.touched(at.path.as_str(), range),
         })
     }
+}
+
+/// Whether `path` is a JavaScript or TypeScript file.
+fn is_script_path(path: &str) -> bool {
+    crate::Language::of(path).is_some_and(crate::Language::is_script)
+}
+
+/// `x.test.ts`, `x.spec.js`: a test file by the name the common runners look for.
+fn is_script_test_name(file: &str) -> bool {
+    let mut parts = file.rsplit('.');
+    let extension = parts.next().unwrap_or_default();
+    let marker = parts.next().unwrap_or_default();
+    parts.next().is_some()
+        && matches!(marker, "test" | "spec")
+        && matches!(extension, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx")
 }

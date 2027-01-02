@@ -21,10 +21,13 @@ use std::sync::Arc;
 
 pub type Facts = BTreeMap<String, Arc<FileFacts>>;
 
-/// The claims of the Rust files in `files` and of the contract files in `contracts`, by path.
+/// The claims of the Rust files in `files`, of the JavaScript and TypeScript files in `scripts`
+/// and of the contract files in `contracts`, by path.
 #[must_use]
 pub fn link(
     files: &Facts,
+    scripts: &Facts,
+    script_paths: &BTreeSet<String>,
     contracts: &Facts,
     revision: &CodeRevision,
 ) -> BTreeMap<String, Vec<RelationClaim>> {
@@ -34,12 +37,16 @@ pub fn link(
         .values()
         .map(|info| (info.path.to_owned(), index.claims(info, revision)))
         .collect();
+    claims.extend(Scripts::new(scripts, script_paths).own_claims(revision));
     claims.extend(index.contracts.own_claims(revision));
     claims
 }
 
 mod contract;
 use contract::Contracts;
+
+mod script;
+use script::Scripts;
 
 mod info;
 use info::{FileInfo, file_info};

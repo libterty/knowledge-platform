@@ -62,16 +62,25 @@ pub fn guarded<T>(work: impl FnOnce() -> Result<T, ParseFailure>) -> Result<T, P
     std::panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(ParseFailure::Panic))
 }
 
-/// Parses Rust `source`, giving up after `limits.parse_timeout`. A tree with a syntax error is a
-/// failure: it has no reliable edges.
+/// Parses Rust `source`, see [`parse_with`].
 pub fn parse_rust(source: &str, limits: &Limits) -> Result<Tree, ParseFailure> {
+    parse_with(source, &tree_sitter_rust::LANGUAGE.into(), limits)
+}
+
+/// Parses `source` with `grammar`, giving up after `limits.parse_timeout`. A tree with a syntax
+/// error is a failure: it has no reliable edges.
+pub fn parse_with(
+    source: &str,
+    grammar: &tree_sitter::Language,
+    limits: &Limits,
+) -> Result<Tree, ParseFailure> {
     // The parser reads offsets as u32.
     if u32::try_from(source.len()).is_err() {
         return Err(ParseFailure::Syntax);
     }
     let mut parser = Parser::new();
     parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .set_language(grammar)
         .map_err(|_| ParseFailure::Syntax)?;
     let bytes = source.as_bytes();
     let started = Instant::now();

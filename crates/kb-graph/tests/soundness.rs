@@ -18,6 +18,7 @@ const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn run(files: &[(&str, &str)]) -> Build {
     let tree = Tree {
         revision: CodeRevision::parse(REV).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {

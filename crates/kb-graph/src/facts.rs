@@ -56,7 +56,8 @@ pub struct Def {
     pub kind: DefKind,
     pub origin: Origin,
     /// Under `#[cfg(..)]` or `#[cfg_attr(..)]` (its own, or an enclosing item's): it may not
-    /// exist, or may be another item, in a given build.
+    /// exist, or may be another item, in a given build. In a JavaScript or TypeScript file: its
+    /// name is also assigned or bound to something else, so a call of the name may not reach it.
     pub cfg: bool,
     pub lines: Lines,
     /// First line of the item with the attributes and doc comments right above it.
@@ -172,6 +173,49 @@ pub struct ContractFacts {
     pub refs: Vec<ContractRef>,
 }
 
+/// What an `import` declaration binds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ImportBinding {
+    /// `import { name as local }`.
+    Named { name: String, local: String },
+    /// `import local from`.
+    Default { local: String },
+    /// `import * as local from`.
+    Namespace { local: String },
+    /// Binds nothing we follow: `import "x"`, `export .. from "x"`, `require("x")`, `import("x")`.
+    Nothing,
+}
+
+/// A module the file reads, by the text of its specifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    pub spec: String,
+    pub bound: ImportBinding,
+    pub lines: Lines,
+}
+
+/// A name a file exports for a function or class it defines: `export function f`,
+/// `export { f as g }`, `export default f`. Re-exports are not listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// `default` for the default export.
+    pub name: String,
+    /// The name of the definition in this file.
+    pub local: String,
+}
+
+/// What a JavaScript or TypeScript file has besides the parts of [`FileFacts`] it shares with
+/// Rust: its definitions are `defs`, its calls `calls`, and a test block `test_spans`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptFacts {
+    pub imports: Vec<Import>,
+    pub exports: Vec<Export>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileFacts {
@@ -193,11 +237,13 @@ pub struct FileFacts {
     /// Set for a JSON file, whose facts have nothing else: the language in the cache key says
     /// which parser made them.
     pub contract: Option<ContractFacts>,
+    /// Set for a JavaScript or TypeScript file.
+    pub script: Option<ScriptFacts>,
 }
 
 /// Bump when any type in this file changes shape. `cache.rs` puts it in every cache key and
 /// entry, and a test pins a hash of this file's code so a change cannot go unnoticed.
-pub const FACTS_SCHEMA: u32 = 6;
+pub const FACTS_SCHEMA: u32 = 7;
 
 impl FileFacts {
     /// Whether facts read back from a cache could have come from parsing `source`: every line
@@ -271,5 +317,35 @@ impl FileFacts {
                         .all(|r| ok(&r.lines) && is_valid_name(&r.target))
                     && c.id.as_ref().is_none_or(|id| is_valid_name(id))
             })
+            && self
+                .script
+                .as_ref()
+                .is_none_or(|s| s.is_plausible(last, max_items, max_text))
+    }
+}
+
+impl ScriptFacts {
+    /// Same bounds as [`FileFacts::is_plausible_for`]: `last` is the last line of the source,
+    /// `max_items` the most items and `max_text` the longest text it could hold.
+    fn is_plausible(&self, last: u32, max_items: usize, max_text: usize) -> bool {
+        let ok = |lines: &Lines| lines.start <= lines.end && lines.end.get() <= last;
+        let short = |text: &String| text.len() <= max_text;
+        self.imports.len() <= max_items
+            && self.imports.iter().all(|i| {
+                ok(&i.lines)
+                    && short(&i.spec)
+                    && match &i.bound {
+                        ImportBinding::Named { name, local } => short(name) && short(local),
+                        ImportBinding::Default { local } | ImportBinding::Namespace { local } => {
+                            short(local)
+                        }
+                        ImportBinding::Nothing => true,
+                    }
+            })
+            && self.exports.len() <= max_items
+            && self
+                .exports
+                .iter()
+                .all(|e| short(&e.name) && short(&e.local))
     }
 }

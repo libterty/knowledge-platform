@@ -23,6 +23,7 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 fn tree(revision: &str, files: Files) -> Tree {
     Tree {
         revision: CodeRevision::parse(revision).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {

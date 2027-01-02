@@ -316,7 +316,7 @@ fn add_contract_consumers(entry: &mut ChangedContract, views: Views, budget: &mu
 /// Lists the unresolved calls that may reach the symbol, as far as the budget goes.
 fn fill_possible(entry: &mut ChangedSymbol, views: Views, budget: &mut Budget) {
     let view = pick(views, entry.traced_in);
-    for claim in view.possible_calls(&entry.name) {
+    for claim in view.possible_calls(&entry.name, &entry.path) {
         if !budget.take() {
             entry.truncated = true;
             break;

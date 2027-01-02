@@ -19,10 +19,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What parses a file. It is part of the cache key: the same bytes are not the same facts under
-/// two parsers.
+/// two parsers, and each language has the version of its own grammar, so moving one grammar
+/// reuses nothing of the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Rust,
+    /// `.js`, `.mjs` and `.cjs`.
+    JavaScript,
+    /// `.ts`.
+    TypeScript,
+    /// `.tsx` and `.jsx`: the TSX grammar, which reads JSX.
+    Tsx,
     /// JSON, read for contracts (`contract.rs`).
     Json,
 }
@@ -31,20 +38,60 @@ impl Language {
     /// By the extension of the path; `None` for a file nothing here reads.
     #[must_use]
     pub fn of(path: &str) -> Option<Self> {
-        if path.ends_with(".rs") {
-            Some(Self::Rust)
-        } else if crate::contract::is_json(path) {
-            Some(Self::Json)
-        } else {
-            None
+        match path.rsplit_once('.')?.1 {
+            "rs" => Some(Self::Rust),
+            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
+            "ts" => Some(Self::TypeScript),
+            "tsx" | "jsx" => Some(Self::Tsx),
+            _ if crate::contract::is_json(path) => Some(Self::Json),
+            _ => None,
         }
+    }
+
+    /// Whether the script extractor (`script.rs`) reads this language.
+    #[must_use]
+    pub const fn is_script(self) -> bool {
+        matches!(self, Self::JavaScript | Self::TypeScript | Self::Tsx)
     }
 
     const fn tag(self) -> &'static str {
         match self {
             Self::Rust => "rust",
+            Self::JavaScript => "javascript",
+            Self::TypeScript => "typescript",
+            Self::Tsx => "tsx",
             Self::Json => "json",
         }
+    }
+
+    /// The parser crate and its exact version, as the cache key has it. A test keeps each one
+    /// equal to `Cargo.toml`.
+    #[must_use]
+    pub const fn grammar_version(self) -> &'static str {
+        match self {
+            Self::Rust => "tree-sitter-rust 0.24.2",
+            Self::JavaScript => "tree-sitter-javascript 0.25.0",
+            Self::TypeScript | Self::Tsx => "tree-sitter-typescript 0.23.2",
+            Self::Json => "serde_json 1",
+        }
+    }
+
+    /// The start of the `method` of a claim found in a file of this language, for example
+    /// `tree-sitter/typescript@0.23.2`. `None` for JSON, whose claims name their own method.
+    #[must_use]
+    pub fn method_prefix(self) -> Option<String> {
+        let name = match self {
+            Self::Rust => "rust",
+            Self::JavaScript => "javascript",
+            Self::TypeScript | Self::Tsx => "typescript",
+            Self::Json => return None,
+        };
+        let version = self
+            .grammar_version()
+            .rsplit(' ')
+            .next()
+            .unwrap_or_default();
+        Some(format!("tree-sitter/{name}@{version}"))
     }
 }
 
@@ -79,10 +126,11 @@ impl CacheKey {
     /// The key of `file` under `config`; `None` for a file that is not read (see [`Language::of`]).
     #[must_use]
     pub fn of_file(file: &crate::SourceFile, config: &crate::Config) -> Option<Self> {
+        let language = Language::of(&file.path)?;
         Some(Self::with_language(
-            Language::of(&file.path)?,
+            language,
             &file.bytes,
-            &config.grammar_version,
+            language.grammar_version(),
             config.config_version,
             config.limits.max_depth,
         ))
@@ -467,5 +515,5 @@ mod tests {
     }
 
     const PINNED_FACTS_HASH: &str =
-        "6eefabc211a66a4d70f093662ab544465519f476deca80bf2a137461dbf6347a";
+        "8922cdcaea03219ca00d2365a53a653aeaa900ed8f859e5093e24685f3a16c93";
 }

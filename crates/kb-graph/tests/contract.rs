@@ -17,6 +17,7 @@ const REV: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn tree_of(files: &[(&str, &str)]) -> Tree {
     Tree {
         revision: CodeRevision::parse(REV).unwrap(),
+        unread: Vec::new(),
         files: files
             .iter()
             .map(|(path, text)| SourceFile {
@@ -622,7 +623,7 @@ fn the_facts_of_a_file_do_not_grow_with_the_length_of_the_name_of_its_function()
         assert_eq!(built.report.parsed, 1);
         let key = kb_graph::CacheKey::new(
             source.as_bytes(),
-            &Config::default().grammar_version,
+            kb_graph::Language::Rust.grammar_version(),
             Config::default().config_version,
             Config::default().limits.max_depth,
         );
